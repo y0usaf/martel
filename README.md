@@ -1,10 +1,10 @@
 # martel
 
-**A 100% pure-Lean 4 monorepo containing a self-hosting native x86-64 compiler, a POSIX/Bash 5.3 shell, a formally verified comment/hygiene linter, a verified SIMD grep engine, and compile-time-proved Linux OS laws.**
+**A 100% pure-Lean 4 monorepo containing a self-hosting native x86-64 compiler (tested, not proven correct), a POSIX/Bash 5.3 shell, a formally verified comment/hygiene linter, a verified SIMD grep engine, and compile-time-proved Linux OS laws.**
 
 - **Toolchain:** Lean `4.35.0` / Lake `5.0.0` (`lean-toolchain`), `warningAsError := true` with 28 strict linters enabled identically across all 6 `lakefile.lean`s.
 - **Codebase:** 131 `.lean` files, 53,298 LOC, **0 tracked non-Lean code files**, **0 comments** (`--`/`/-`), **0** `sorry`/`admit`/`native_decide`/`axiom`/`unsafe`/`dbg_trace`.
-- **Verification:** **684** kernel-verified declarations audited with `#print axioms` (standard axioms `propext`, `Classical.choice`, `Quot.sound` only), plus 7/7 automated workspace gates (`lake exe leanos-check`).
+- **Verification:** machine-checked declarations per package, audited with `#print axioms` (standard axioms `propext`, `Classical.choice`, `Quot.sound` only): `leash` **412**, `leanos` **120**, `lean-grep` **88**, `cleanker` **64**, `martel` **0** audited. `martel` has 6 small theorems, all about ELF header sizes and offsets. **No theorem says that code compiled by `martel` behaves like its Lean source**; that rests on the tests below. The proofs in the other packages are about their Lean definitions, not about the binaries `martel` builds from them. 7/7 automated workspace gates (`lake exe leanos-check`).
 - **License:** [Apache-2.0](LICENSE) (matching `leanprover/lean4`).
 
 ## Modular Workspace Layout
@@ -13,7 +13,7 @@ All five packages under `packages/` are **standalone Lake packages with zero cro
 
 | Package | Path | Files / LOC | Executables | Role |
 |---|---|---:|---|---|
-| **martel** | `packages/martel/` | 38 / 18,416 | `martel`, `martel-ir-export`, `martel-core-check`, `martel-x86-selftest` | Self-hosting Lean 4 LIR1 → native static zero-libc x86-64 ELF64 compiler, register allocator, optimizer, runtime, and LIR1 exporter (`MartelExport` + `MartelKernel`). Zero references to sibling packages; target hooks are passed via CLI (`--override`, `--pin`, `--shell-jobctl`). |
+| **martel** | `packages/martel/` | 38 / 18,416 | `martel`, `martel-ir-export`, `martel-core-check`, `martel-x86-selftest` | Self-hosting Lean 4 LIR1 → native static zero-libc x86-64 ELF64 compiler, register allocator, optimizer, runtime, and LIR1 exporter (`MartelExport` + `MartelKernel`). Not verified: 6 theorems, all about ELF header layout. Zero references to sibling packages; target hooks are passed via CLI (`--override`, `--pin`, `--shell-jobctl`). |
 | **leash** | `packages/leash/` | 23 / 17,787 | `leash` | Pure-Lean POSIX + Bash 5.3 compatible shell with interactive TTY/plugins, NDJSON `--repl --json` agent protocol, sandboxed file builtins, and **412** proved theorems (0 `partial` defs). |
 | **cleanker** | `packages/cleanker/` | 18 / 4,591 | `cleanker` | Formally verified multi-language comment stripper and repository hygiene linter with **64** proved theorems (idempotence, comment-freeness, shebang/string/nested-block preservation, ByteArray fast-skip soundness). |
 | **lean-grep** | `packages/lean-grep/` | 13 / 2,419 | `lean-grep-ref`, `lean-grep-emit`, `lean-grep-pure` | Formally verified fixed-string / SWAR / AVX-512 grep engine (**88** proved theorems). |
@@ -28,7 +28,7 @@ All timings below are wall-clock medians measured on x86-64 Linux (microseconds 
 - **3-stage bootstrap fixed point:** `martel-stage1` → `martel-stage2` → `martel-stage3` achieves **`sha256(martel-stage1) == sha256(martel-stage2) == sha256(martel-stage3)`** (`1,607,552 B` static zero-libc ELF64).
 - **Self-compile time (`martel-stage2` compiling `martel.lir` → `martel-stage3`):** `500,904 µs` (`0.50 s`, 4,214 fdecls / 2,677,913 B LIR).
 - **Stage 2 M1 (native `martel-ir-export`):** `martel-stage2` compiles `MartelKernel` + `MartelExport.IrExport` (7,496 fdecls, 184 module inits) into a standalone `1,333,544 B` static zero-libc ELF64 in `500,445 µs`. Running `martel-ir-export-native --module Leash.Main --entry main` exports a **bit-identical** `2,545,073 B` `leash.lir` in `171,521 µs` median (matching/beating the Lean/C-compiled exporter at `183,394 µs`, and `0.908×` vs `clang`-built baseline).
-- **x86-64 encoder & IR checks:** `martel-x86-selftest` verifies `157/157` encodings against GNU `as` (`58.58 µs` median emit, `2,656 B` static ELF64); `martel-core-check --ir` verifies all 5 optimizer/register-allocator invariants in `232 µs`.
+- **x86-64 encoder & IR checks:** `martel-x86-selftest` verifies `157/157` encodings against GNU `as` (`58.58 µs` median emit, `2,656 B` static ELF64); `martel-core-check --ir` checks 5 optimizer/register-allocator invariants on sample functions in `232 µs` (a test, not a proof).
 - **Workspace driver (`martel build all -j 8`):** `104,960 µs` warm no-op median (`1,008,057 µs` 1-leaf incremental rebuild median).
 
 ### 2. `leash` Compiled Natively by `martel`
@@ -81,6 +81,21 @@ lake env packages/martel/.lake/build/bin/martel-ir-export \
 packages/martel/.lake/build/bin/martel lean-build /tmp/cleanker.lir -o /tmp/cleanker
 ```
 
+### Compare `martel` with the stock Lean compiler on random programs
+
+`DiffTest.lean` generates well-typed, terminating programs from fixed seeds, builds each with `martel` and with stock Lean's C backend, and compares stdout, stderr, exit code, crashes and memory growth. `cases` holds the smallest program for each mismatch it has found.
+
+```sh
+cd packages/martel/scripts
+lean DiffTest.lean -c DiffTest.c && leanc -O2 DiffTest.c -o /tmp/difftest
+cd ../../..
+/tmp/difftest --work /tmp/difftest-work run 0 1000
+/tmp/difftest --work /tmp/difftest-work cases packages/martel/scripts/cases
+/tmp/difftest --work /tmp/difftest-work shrink 526
+```
+
+Known differences from stock Lean: `martel` rejects programs that use runtime calls it lacks (for example `Array.swapIfInBounds` and `Float.toString`); it evaluates top-level constants on first use instead of before `main`; it writes stdout unbuffered; `IO.FS.Handle.read` on a pipe may return fewer bytes than asked for before end of file; a file path containing a NUL byte is cut at that byte instead of being refused; and child processes get the default `SIGPIPE` action instead of inheriting an ignored one.
+
 ### Compare `leash` with Bash on bytes and stdin
 
 ```sh
@@ -98,7 +113,7 @@ LEANOS_KERNEL=/path/to/bzImage lake exe leanos-check
 `lake exe leanos-check` enforces all 7 gates:
 - **Gate 0:** Package boundaries (5/5 standalone builds, 0 cross-package imports, 0 `Leash.`/`LeanOS.` refs in `martel`, 6/6 identical `lean-toolchain` and strict `leanOptions`).
 - **Gate 1:** Hard repo purity (`git ls-files` allowlist, 0 comments, 0 forbidden tokens, 0 `partial` in `leash`).
-- **Gate 2:** Axiom audit across all 6 axiom scripts (684 declarations, standard axioms only).
+- **Gate 2:** Axiom audit across all 6 axiom scripts (684 declarations across `leash`, `leanos`, `lean-grep` and `cleanker`; none in `martel`; standard axioms only).
 - **Gate 3:** 7/7 negative compile-time law tests rejected by `decide`.
 - **Gate 4:** 4/4 zero-C static x86-64 ELF64 host execution tests.
 - **Gate 5:** Pure-Lean `leash` CLI, streaming, memory-safety, NDJSON `--json`, and `--sandbox` E2E tests.

@@ -1106,7 +1106,9 @@ def genProg (seed : Nat) (ops : Array Op) : Prog := Id.run do
     for _ in [0:3] do let _ ← rand 2
     let mut ds := #[]
     for _ in [0:← rand 4] do ds := ds.push (← genUser)
-    for _ in [0:2 + (← rand (if io then 3 else 6))] do ds := ds.push (← genFn)
+    let small := seed ≥ 1000000
+    let nFns ← rand (if small then 2 else if io then 3 else 6)
+    for _ in [0:nFns + (if small then 1 else 2)] do ds := ds.push (← genFn)
     modify fun g => { g with mult := 1, cost := 1, vars := [("z", .nat)], muts := [] }
     if io then
       let b ← ioStmts 2
@@ -1528,6 +1530,8 @@ def cmdRecheck (c : Cfg) : IO UInt32 := do
     unless ← System.FilePath.pathExists s!"{dir}/r" do return
     let ks := (← System.FilePath.readDir s!"{dir}/r").filterMap fun e =>
       if e.fileName.startsWith "stock." then (e.fileName.drop 6).toString.toNat? else none
+    let src ← IO.FS.readFile s!"{dir}/B.lean"
+    let ks := ks.filter fun k => src.contains s!"\nnamespace P{k}\n"
     let m ← shell dir martelStep (#[c.exporter, c.martel] ++ c.flags)
     let vs ← if m.exitCode != 0 then pure (ks.map fun k => (k, Verdict.bad "compiler" s!"exit {m.exitCode}")) else do
       let _ ← shell dir (runStep.replace "in stock martel;" "in martel;") (ks.map toString)
