@@ -3,7 +3,7 @@
 **A 100% pure-Lean 4 monorepo containing a self-hosting native x86-64 compiler, a POSIX/Bash 5.3 shell, a formally verified comment/hygiene linter, a verified SIMD grep engine, and compile-time-proved Linux OS laws.**
 
 - **Toolchain:** Lean `4.35.0` / Lake `5.0.0` (`lean-toolchain`), `warningAsError := true` with 28 strict linters enabled identically across all 7 `lakefile.lean`s.
-- **Codebase:** 131 `.lean` files, 53,298 LOC, **0 tracked non-Lean code files**, **0 comments** (`--`/`/-`), **0** `sorry`/`admit`/`native_decide`/`axiom`/`unsafe`/`dbg_trace`.
+- **Codebase:** 151 `.lean` files, 56,427 LOC, **0 tracked non-Lean code files**, **0 comments** (`--`/`/-`), **0** `sorry`/`admit`/`native_decide`/`axiom`/`unsafe`/`dbg_trace`.
 - **Verification:** **696** kernel-verified declarations audited with `#print axioms` (standard axioms `propext`, `Classical.choice`, `Quot.sound` only), plus 7/7 automated workspace gates (`lake exe leanos-check`).
 - **License:** [Apache-2.0](LICENSE) (matching `leanprover/lean4`).
 
@@ -13,12 +13,12 @@ All six packages under `packages/` are **standalone Lake packages with zero cros
 
 | Package | Path | Files / LOC | Executables | Role |
 |---|---|---:|---|---|
-| **martel** | `packages/martel/` | 38 / 18,416 | `martel`, `martel-ir-export`, `martel-core-check`, `martel-x86-selftest` | Self-hosting Lean 4 LIR1 → native static zero-libc x86-64 ELF64 compiler, register allocator, optimizer, runtime, and LIR1 exporter (`MartelExport` + `MartelKernel`). Zero references to sibling packages; target hooks are passed via CLI (`--override`, `--pin`, `--shell-jobctl`). |
-| **leash** | `packages/leash/` | 23 / 17,787 | `leash` | Pure-Lean POSIX + Bash 5.3 compatible shell with interactive TTY/plugins, NDJSON `--repl --json` agent protocol, sandboxed file builtins, and **412** proved theorems (0 `partial` defs). |
+| **martel** | `packages/martel/` | 38 / 18,495 | `martel`, `martel-ir-export`, `martel-core-check`, `martel-x86-selftest` | Self-hosting Lean 4 LIR1 → native static zero-libc x86-64 ELF64 compiler, register allocator, optimizer, runtime, and LIR1 exporter (`MartelExport` + `MartelKernel`). Zero references to sibling packages; target hooks are passed via CLI (`--override`, `--pin`, `--shell-jobctl`). |
+| **leash** | `packages/leash/` | 26 / 18,112 | `leash` | Pure-Lean POSIX + Bash 5.3 compatible shell with interactive TTY/plugins, NDJSON `--repl --json` agent protocol, sandboxed file builtins, and **412** proved theorems (0 `partial` defs). |
 | **cleanker** | `packages/cleanker/` | 18 / 4,591 | `cleanker` | Formally verified multi-language comment stripper and repository hygiene linter with **64** proved theorems (idempotence, comment-freeness, shebang/string/nested-block preservation, ByteArray fast-skip soundness). |
 | **lean-grep** | `packages/lean-grep/` | 13 / 2,419 | `lean-grep-ref`, `lean-grep-emit`, `lean-grep-pure` | Formally verified fixed-string / SWAR / AVX-512 grep engine (**88** proved theorems). |
-| **tsp** | `packages/tsp/` | 17 / 2,721 | `tsp-demo` | Typed library for Tern surface apps: a view built only from Tern's standard kinds, props, tones and span tokens, encoded at run time, with a plain-text fallback. Chunking, APC sealing and frame credits are proved. |
-| **leanos** | `packages/leanos/` | 37 / 10,033 | `leanos-plan`, `leanos-emit`, `leanos-x86-emit`, `leanos-build`, `leanos-check` | Compile-time OS configuration laws (mount disjointness, port uniqueness, service DAG topological sort, sealed-cell/persist/mutable containment), direct zero-C x86-64 ELF64 emitter (**120** proved theorems), QEMU/KVM E2E harness, and 7-gate workspace verifier. |
+| **tsp** | `packages/tsp/` | 17 / 2,722 | `tsp-demo` | Typed library for Tern surface apps: a view built only from Tern's standard kinds, props, tones and span tokens, encoded at run time, with a plain-text fallback. Chunking, APC sealing and frame credits are proved. |
+| **leanos** | `packages/leanos/` | 37 / 10,035 | `leanos-plan`, `leanos-emit`, `leanos-x86-emit`, `leanos-build`, `leanos-check` | Compile-time OS configuration laws (mount disjointness, port uniqueness, service DAG topological sort, sealed-cell/persist/mutable containment), direct zero-C x86-64 ELF64 emitter (**120** proved theorems), QEMU/KVM E2E harness, and 7-gate workspace verifier. |
 
 ## Verified Results & Benchmarks
 
