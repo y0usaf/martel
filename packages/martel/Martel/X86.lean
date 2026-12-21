@@ -118,6 +118,7 @@ structure Asm where
   localBranches : Array LocalBranch
   longBranches : Array Bool
   stats : Array FuncStat
+  retSites : Array (Nat × Nat) := #[]
 
 def Asm.new (nRt nFuncs : Nat) (cap : Nat := 4096) : Asm :=
   { code := ByteBuf.withCap cap
@@ -646,6 +647,183 @@ def patchLocal (fidx : Nat) : AsmM Bool := do
     i := i + 1
   modify fun s => { s with longBranches := longs }
   return ovf
+
+def recordRet (p len : Nat) : AsmM Unit :=
+  modify fun a => { a with retSites := a.retSites.push (p, len) }
+
+structure RItem where
+  start : Nat
+  len1 : Nat
+  br : Bool
+  op : UInt8
+  target : Nat
+  deriving Inhabited
+
+def mergeItems (brs : Array LocalBranch) (fn : Array UInt8) (fnStart : Nat) (rets : Array (Nat × Nat))
+    (i j : Nat) (out : Array RItem) : Array RItem :=
+  if hi : i < brs.size then
+    let b := brs[i]
+    let bi : RItem := { start := b.pos - 1, len1 := 2, br := true, op := arrGetD fn (b.pos - 1 - fnStart) 0,
+                        target := b.target }
+    if hj : j < rets.size then
+      let r := rets[j]
+      if r.1 < bi.start then
+        mergeItems brs fn fnStart rets i (j + 1) (out.push { start := r.1, len1 := r.2, br := false, op := 0, target := 0 })
+      else mergeItems brs fn fnStart rets (i + 1) j (out.push bi)
+    else mergeItems brs fn fnStart rets (i + 1) j (out.push bi)
+  else if hj : j < rets.size then
+    let r := rets[j]
+    mergeItems brs fn fnStart rets i (j + 1) (out.push { start := r.1, len1 := r.2, br := false, op := 0, target := 0 })
+  else out
+  termination_by (brs.size - i) + (rets.size - j)
+
+def simGo (items : Array RItem) (longs : Array Bool) (eLen : Nat) (i k prevOldEnd prevNewEnd epi : Nat)
+    (hasEpi : Bool) (starts lens : Array Nat) (kinds : Array UInt8) (eps : Array Nat) :
+    Array Nat × Array Nat × Array UInt8 × Array Nat :=
+  if h : i < items.size then
+    let it := items[i]
+    let p := prevNewEnd + (it.start - prevOldEnd)
+    let oe := it.start + it.len1
+    if it.br then
+      let lg := arrGetD longs k false
+      let len := if lg then (if it.op == 0xeb then 5 else 6) else 2
+      simGo items longs eLen (i + 1) (k + 1) oe (p + len) epi hasEpi (starts.push p) (lens.push len)
+        (kinds.push (if lg then 1 else 0)) (eps.push 0)
+    else if hasEpi && eLen > 2 && p + 2 - epi ≤ 128 then
+      simGo items longs eLen (i + 1) k oe (p + 2) epi hasEpi (starts.push p) (lens.push 2) (kinds.push 2) (eps.push epi)
+    else if hasEpi && eLen > 5 then
+      simGo items longs eLen (i + 1) k oe (p + 5) epi hasEpi (starts.push p) (lens.push 5) (kinds.push 3) (eps.push epi)
+    else
+      simGo items longs eLen (i + 1) k oe (p + eLen) p true (starts.push p) (lens.push eLen) (kinds.push 4) (eps.push p)
+  else (starts, lens, kinds, eps)
+  termination_by items.size - i
+
+def countBelow (items : Array RItem) (q lo hi : Nat) : Nat → Nat
+  | 0 => lo
+  | fuel + 1 =>
+    if lo < hi then
+      let mid := (lo + hi) / 2
+      if (arrGetD items mid default).start < q then countBelow items q (mid + 1) hi fuel
+      else countBelow items q lo mid fuel
+    else lo
+
+@[inline] def mapPos (items : Array RItem) (starts lens : Array Nat) (q : Nat) : Nat :=
+  let c := countBelow items q 0 items.size 64
+  if c == 0 then q
+  else
+    let it := arrGetD items (c - 1) default
+    arrGetD starts (c - 1) 0 + arrGetD lens (c - 1) 0 + (q - (it.start + it.len1))
+
+def checkGo (fidx : Nat) (items : Array RItem) (brIdx : Array Nat) (labels : Array (Option Nat))
+    (starts lens : Array Nat) (k : Nat) (longs : Array Bool) (ovf : Bool) (rels : Array Int) :
+    Except String (Array Bool × Bool × Array Int) :=
+  if h : k < brIdx.size then
+    let ii := brIdx[k]
+    let it := arrGetD items ii default
+    let short := !arrGetD longs k false
+    let relPos := arrGetD starts ii 0 + (if short then 1 else if it.op == 0xeb then 1 else 2)
+    match labels[it.target]? with
+    | some (some t) =>
+      let tgt := mapPos items starts lens t
+      let rel : Int := (tgt : Int) - (relPos + if short then 1 else 4)
+      if short then
+        if fitsI8 rel then checkGo fidx items brIdx labels starts lens (k + 1) longs ovf (rels.push rel)
+        else checkGo fidx items brIdx labels starts lens (k + 1) (aset longs k true) true (rels.push rel)
+      else if !fitsI32 rel then .error "rel32 overflow"
+      else checkGo fidx items brIdx labels starts lens (k + 1) longs ovf (rels.push rel)
+    | _ => .error s!"unresolved local label L_{fidx}_{it.target}"
+  else .ok (longs, ovf, rels)
+  termination_by brIdx.size - k
+
+def copySeg (src : Array UInt8) (i stop : Nat) (out : Array UInt8) : Array UInt8 :=
+  if h : i < stop then
+    if h2 : i < src.size then copySeg src (i + 1) stop (out.push src[i]) else out
+  else out
+  termination_by stop - i
+
+@[inline] def pushU32LE (out : Array UInt8) (v : UInt32) : Array UInt8 :=
+  out.push v.toUInt8 |>.push (v >>> 8).toUInt8 |>.push (v >>> 16).toUInt8 |>.push (v >>> 24).toUInt8
+
+def genGo (fn : Array UInt8) (fnStart : Nat) (items : Array RItem) (starts lens : Array Nat) (kinds : Array UInt8)
+    (eps : Array Nat) (rels : Array Int) (eBytes : Array UInt8) (i k prevOldEnd : Nat) (out : Array UInt8) :
+    Array UInt8 :=
+  if h : i < items.size then
+    let it := items[i]
+    let out := copySeg fn (prevOldEnd - fnStart) (it.start - fnStart) out
+    let p := arrGetD starts i 0
+    let kind := arrGetD kinds i 0
+    let oe := it.start + it.len1
+    if it.br then
+      let rel := arrGetD rels k 0
+      let out := if kind == 0 then (out.push it.op).push (toU8 rel)
+        else if it.op == 0xeb then pushU32LE (out.push 0xe9) (toU32 rel)
+        else pushU32LE ((out.push 0x0f).push (it.op + 0x10)) (toU32 rel)
+      genGo fn fnStart items starts lens kinds eps rels eBytes (i + 1) (k + 1) oe out
+    else
+      let ep := arrGetD eps i 0
+      let out := if kind == 2 then (out.push 0xeb).push (toU8 ((ep : Int) - (p + 2)))
+        else if kind == 3 then pushU32LE (out.push 0xe9) (toU32 ((ep : Int) - (p + 5)))
+        else copySeg eBytes 0 eBytes.size out
+      genGo fn fnStart items starts lens kinds eps rels eBytes (i + 1) k oe out
+  else copySeg fn (prevOldEnd - fnStart) fn.size out
+  termination_by items.size - i
+
+def lensMatch (items : Array RItem) (lens : Array Nat) (i : Nat) : Bool :=
+  if h : i < items.size then
+    if items[i].len1 == arrGetD lens i 0 then lensMatch items lens (i + 1) else false
+  else true
+  termination_by items.size - i
+
+def relaxSim (fidx : Nat) (items : Array RItem) (brIdx : Array Nat) (labels : Array (Option Nat)) (eLen fnStart : Nat)
+    (longs : Array Bool) (passes : Nat) :
+    Nat → Except String (Array Bool × Nat × Array Nat × Array Nat × Array UInt8 × Array Nat × Array Int)
+  | 0 => .error s!"branch relaxation of fn #{fidx} did not converge"
+  | fuel + 1 =>
+    let (starts, lens, kinds, eps) := simGo items longs eLen 0 0 fnStart fnStart 0 false #[] #[] #[] #[]
+    match checkGo fidx items brIdx labels starts lens 0 longs false #[] with
+    | .error e => .error e
+    | .ok (longs', ovf, rels) =>
+      if ovf then relaxSim fidx items brIdx labels eLen fnStart longs' (passes + 1) fuel
+      else .ok (longs', passes, starts, lens, kinds, eps, rels)
+
+def fixShift (items : Array RItem) (starts lens : Array Nat) (k n : Nat) (fx : Array Fixup) : Array Fixup :=
+  if h : k < n then
+    let f := arrGetD fx k default
+    fixShift items starts lens (k + 1) n (aset fx k { f with pos := mapPos items starts lens f.pos })
+  else fx
+  termination_by n - k
+
+def popTo (d : Array UInt8) (n : Nat) : Nat → Array UInt8
+  | 0 => d
+  | fuel + 1 => if n < d.size then popTo d.pop n fuel else d
+
+def relaxVirtual (fidx start fstart : Nat) (a : Asm) : Option (Except String Nat) × Asm :=
+  match a with
+  | ⟨code, base, rtLabels, funcLabels, fixups, localLabels, localBranches, longBranches, stats, retSites⟩ =>
+    let fnOff := start - base
+    let fn := code.data.extract fnOff code.data.size
+    let items := mergeItems localBranches fn start retSites 0 0 #[]
+    let firstRet := items.find? (fun it => !it.br)
+    let eLen := match firstRet with
+      | some it => it.len1
+      | none => 0
+    let eBytes := match firstRet with
+      | some it => fn.extract (it.start - start) (it.start - start + it.len1)
+      | none => #[]
+    let (_, lens0, _, _) := simGo items #[] eLen 0 0 start start 0 false #[] #[] #[] #[]
+    let brIdx := (arrZipIdx items).foldl (fun acc (it, i) => if it.br then acc.push i else acc) #[]
+    if !lensMatch items lens0 0 || brIdx.size != localBranches.size then
+      (none, ⟨code, base, rtLabels, funcLabels, fixups, localLabels, localBranches, longBranches, stats, retSites⟩)
+    else
+      match relaxSim fidx items brIdx localLabels eLen start longBranches 2 (localBranches.size + 1) with
+      | .error e =>
+        (some (.error e), ⟨code, base, rtLabels, funcLabels, fixups, localLabels, localBranches, longBranches, stats, retSites⟩)
+      | .ok (longs, passes, starts, lens, kinds, eps, rels) =>
+        let out := genGo fn start items starts lens kinds eps rels eBytes 0 0 start (popTo code.data fnOff code.data.size)
+        let fixups := fixShift items starts lens fstart fixups.size fixups
+        let lbs := (arrZipIdx localBranches).foldl (fun acc (b, k) =>
+          acc.push { b with short := !arrGetD longs k false }) (Array.mkEmpty localBranches.size)
+        (some (.ok passes), ⟨⟨out⟩, base, rtLabels, funcLabels, fixups, localLabels, lbs, longs, stats, retSites⟩)
 
 def resetPass (fstart : Nat) : AsmM Unit :=
   modify fun a =>

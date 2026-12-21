@@ -39,28 +39,38 @@ def arrZipIdx {α : Type} (a : Array α) : Array (α × Nat) := Id.run do
       out := out.push (a[i], i)
   return out
 
-def mergeSorted {α : Type} (lt : α → α → Bool) : List α → List α → List α
-  | [], ys => ys
-  | xs, [] => xs
-  | x :: xs, y :: ys =>
-    if lt y x then y :: mergeSorted lt (x :: xs) ys
-    else x :: mergeSorted lt xs (y :: ys)
+def mergeRunGo {α : Type} (lt : α → α → Bool) (src : Array α) (i iEnd j jEnd : Nat) (out : Array α) : Array α :=
+  if h1 : i < iEnd then
+    if hi : i < src.size then
+      if h2 : j < jEnd then
+        if hj : j < src.size then
+          let x := src[i]
+          let y := src[j]
+          if lt y x then mergeRunGo lt src i iEnd (j + 1) jEnd (out.push y)
+          else mergeRunGo lt src (i + 1) iEnd j jEnd (out.push x)
+        else out
+      else mergeRunGo lt src (i + 1) iEnd j jEnd (out.push src[i])
+    else out
+  else if h2 : j < jEnd then
+    if hj : j < src.size then mergeRunGo lt src i iEnd (j + 1) jEnd (out.push src[j]) else out
+  else out
+  termination_by (iEnd - i) + (jEnd - j)
 
-def splitHalf {α : Type} (xs : List α) : List α × List α :=
-  let n := xs.length / 2
-  (xs.take n, xs.drop n)
+def mergePassGo {α : Type} (lt : α → α → Bool) (src : Array α) (w start : Nat) (out : Array α) : Array α :=
+  if hw : w = 0 then out
+  else if hs : start < src.size then
+    let mid := Nat.min (start + w) src.size
+    let e := Nat.min (start + 2 * w) src.size
+    mergePassGo lt src w (start + 2 * w) (mergeRunGo lt src start mid mid e out)
+  else out
+  termination_by src.size - start
 
-def listMergeSort {α : Type} (lt : α → α → Bool) : Nat → List α → List α
-  | 0, xs => xs
-  | _ + 1, [] => []
-  | _ + 1, [x] => [x]
-  | f + 1, xs =>
-    let (l, r) := splitHalf xs
-    mergeSorted lt (listMergeSort lt f l) (listMergeSort lt f r)
+def stableSortGo {α : Type} (lt : α → α → Bool) (a : Array α) (w : Nat) : Nat → Array α
+  | 0 => a
+  | f + 1 => if w < a.size then stableSortGo lt (mergePassGo lt a w 0 (Array.mkEmpty a.size)) (2 * w) f else a
 
 def arrStableSort {α : Type} (a : Array α) (lt : α → α → Bool) : Array α :=
-  let fuel := a.size + 1
-  Array.mk (listMergeSort lt fuel a.toList)
+  stableSortGo lt a 1 (a.size + 1)
 
 @[inline] def u64Not (x : UInt64) : UInt64 := 0xffffffffffffffff ^^^ x
 @[inline] def u32Not (x : UInt32) : UInt32 := 0xffffffff ^^^ x

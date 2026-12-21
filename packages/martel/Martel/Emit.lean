@@ -259,7 +259,7 @@ def emitEpilogue (alloc : Allocation) (needsFp : Bool) : AsmM Unit := do
       pop (arrGetD alloc.usedCalleeGprs (n - 1 - k) 0)
     pop 5
 
-def emitRet (alloc : Allocation) (needsFp : Bool) (epi : Option (Nat × Nat)) : AsmM (Option (Nat × Nat)) := do
+def emitRetRaw (alloc : Allocation) (needsFp : Bool) (epi : Option (Nat × Nat)) : AsmM (Option (Nat × Nat)) := do
   let p ← here
   if alloc.maxLbl < 32 then
     emitEpilogue alloc needsFp
@@ -285,6 +285,15 @@ def emitRet (alloc : Allocation) (needsFp : Bool) (epi : Option (Nat × Nat)) : 
       ret
       let p2 ← here
       pure (some (p, p2 - p))
+
+def emitRet (alloc : Allocation) (needsFp : Bool) (epi : Option (Nat × Nat)) : AsmM (Option (Nat × Nat)) := do
+  if alloc.maxLbl < 32 then emitRetRaw alloc needsFp epi
+  else
+    let p ← here
+    let r ← emitRetRaw alloc needsFp epi
+    let p2 ← here
+    recordRet p (p2 - p)
+    pure r
 
 def emitLoadArgs (locs : Array Loc) (pairs : Array (UInt8 × VReg)) (extraOff : Int)
     (isVec wide : Bool) : AsmM Unit := do
@@ -1008,10 +1017,18 @@ def emitIrFunc (fidx : Nat) (func : IrFunc) (rc : Option RtStubs) (rodata : Byte
   let start := a.base + a.code.size
   let fstart := a.fixups.size
   set { a with funcLabels := aset a.funcLabels fidx (some start), longBranches := #[],
-                 localLabels := #[], localBranches := #[] }
+                 localLabels := #[], localBranches := #[], retSites := #[] }
   let mut finalFl ← emitFuncPass func alloc rc wide needsFp rodata gprMoves vecMoves stackLoads fl0
   let mut passes := 1
-  if ← patchLocal fidx then
+  let mut virt : Option (Except String Nat) := none
+  let ovf1 ← patchLocal fidx
+  if ovf1 then
+    virt ← modifyGet fun s => relaxVirtual fidx start fstart s
+  match virt with
+  | some (.error e) => throw e
+  | some (.ok p) => passes := p
+  | none => pure ()
+  if ovf1 && virt.isNone then
     let rec relax (p : Nat) : Nat → AsmM (EmitFlags × Nat)
       | 0 => throw s!"branch relaxation of fn #{fidx} did not converge"
       | fuel + 1 => do
@@ -1027,7 +1044,7 @@ def emitIrFunc (fidx : Nat) (func : IrFunc) (rc : Option RtStubs) (rodata : Byte
   let st : FuncStat :=
     { fidx, start, size := s.base + s.code.size - start, short := nShort, long := s.localBranches.size - nShort, passes }
   set { s with stats := s.stats.push st,
-               localLabels := #[], localBranches := #[], longBranches := #[] }
+               localLabels := #[], localBranches := #[], longBranches := #[], retSites := #[] }
   pure finalFl
 
 def emitRuntime (mainId : UInt32) (mainPlen : UInt8) (needs : UInt32) : AsmM Unit := do
