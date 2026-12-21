@@ -331,7 +331,7 @@ def alloc (ty : Ty) : BldM VReg := fun b =>
   let v : VReg := ⟨vc.size.toUInt32⟩
   (v, ⟨vc.push ty.regClass, vt.push ty, ins, ld, ca, sb, nl, cd⟩)
 
-@[inline] def allocI64 : BldM VReg := alloc .i64
+def allocI64 : BldM VReg := alloc .i64
 
 def allocStack (bytes : UInt32) : BldM UInt32 := fun b =>
   let ⟨vc, vt, ins, ld, ca, sb, nl, cd⟩ := b
@@ -350,98 +350,61 @@ def emit (inst : Inst) : BldM Unit := fun b =>
   let ⟨vc, vt, ins, ld, ca, sb, nl, cd⟩ := b
   ((), ⟨vc, vt, ins.push inst, ld.push cd, ca, sb, nl, cd⟩)
 
-@[inline] def label (id : UInt32) : BldM Unit := emit (.label id)
-@[inline] def jmp (target : UInt32) : BldM Unit := emit (.jmp target)
+def label (id : UInt32) : BldM Unit := emit (.label id)
+def jmp (target : UInt32) : BldM Unit := emit (.jmp target)
 
-def cI64 (val : Int) : BldM VReg := do
+def withDst (mk : VReg → Inst) : BldM VReg := do
   let dst ← allocI64
-  emit (.constI64 dst (I64.ofInt val))
+  emit (mk dst)
   pure dst
 
-def cU64 (val : UInt64) : BldM VReg := do
-  let dst ← allocI64
-  emit (.constI64 dst ⟨val⟩)
-  pure dst
+def cI64 (val : Int) : BldM VReg := withDst (.constI64 · (I64.ofInt val))
 
-@[inline] def mov (dst src : VReg) : BldM Unit := emit (.mov dst src false)
+def cU64 (val : UInt64) : BldM VReg := withDst (.constI64 · ⟨val⟩)
 
-def ibin (op : IBinOp) (a b : VReg) : BldM VReg := do
-  let dst ← allocI64
-  emit (.ibin dst op a b)
-  pure dst
+def mov (dst src : VReg) : BldM Unit := emit (.mov dst src false)
 
-def ibinImm (op : IBinOp) (a : VReg) (imm : Int) : BldM VReg := do
-  let dst ← allocI64
-  emit (.ibinImm dst op a (I32.ofInt imm))
-  pure dst
+def ibin (op : IBinOp) (a b : VReg) : BldM VReg := withDst (.ibin · op a b)
 
-def icmp (op : CmpOp) (a b : VReg) : BldM VReg := do
-  let dst ← allocI64
-  emit (.icmp dst op a b)
-  pure dst
+def ibinImm (op : IBinOp) (a : VReg) (imm : Int) : BldM VReg := withDst (.ibinImm · op a (I32.ofInt imm))
 
-def icmpImm (op : CmpOp) (a : VReg) (imm : Int) : BldM VReg := do
-  let dst ← allocI64
-  emit (.icmpImm dst op a (I32.ofInt imm))
-  pure dst
+def icmp (op : CmpOp) (a b : VReg) : BldM VReg := withDst (.icmp · op a b)
 
-@[inline] def brCmp (op : CmpOp) (a b : VReg) (target : UInt32) : BldM Unit :=
+def icmpImm (op : CmpOp) (a : VReg) (imm : Int) : BldM VReg := withDst (.icmpImm · op a (I32.ofInt imm))
+
+def brCmp (op : CmpOp) (a b : VReg) (target : UInt32) : BldM Unit :=
   emit (.branchICmp op a b target)
 
-@[inline] def brCmpImm (op : CmpOp) (a : VReg) (imm : Int) (target : UInt32) : BldM Unit :=
+def brCmpImm (op : CmpOp) (a : VReg) (imm : Int) (target : UInt32) : BldM Unit :=
   emit (.branchICmpImm op a (I32.ofInt imm) target)
 
-@[inline] def brTestImm (a : VReg) (imm : Int) (zero : Bool) (target : UInt32) : BldM Unit :=
+def brTestImm (a : VReg) (imm : Int) (zero : Bool) (target : UInt32) : BldM Unit :=
   emit (.branchTestImm a (I32.ofInt imm) zero target)
 
-def load (kind : LoadKind) (base : VReg) (disp : Int) : BldM VReg := do
-  let dst ← allocI64
-  emit (.load dst kind { base, index := VReg.none, disp := I32.ofInt disp, scale := 1 })
-  pure dst
+def load (kind : LoadKind) (base : VReg) (disp : Int) : BldM VReg := withDst (.load · kind { base, index := VReg.none, disp := I32.ofInt disp, scale := 1 })
 
-def loadIdx (kind : LoadKind) (base index : VReg) (scale : UInt8) (disp : Int) : BldM VReg := do
-  let dst ← allocI64
-  emit (.load dst kind { base, index, disp := I32.ofInt disp, scale })
-  pure dst
+def loadIdx (kind : LoadKind) (base index : VReg) (scale : UInt8) (disp : Int) : BldM VReg := withDst (.load · kind { base, index, disp := I32.ofInt disp, scale })
 
-@[inline] def store (kind : StoreKind) (base : VReg) (disp : Int) (val : VReg) : BldM Unit :=
+def store (kind : StoreKind) (base : VReg) (disp : Int) (val : VReg) : BldM Unit :=
   emit (.store kind { base, index := VReg.none, disp := I32.ofInt disp, scale := 1 } val)
 
-@[inline] def storeIdx (kind : StoreKind) (base index : VReg) (scale : UInt8) (disp : Int) (val : VReg) : BldM Unit :=
+def storeIdx (kind : StoreKind) (base index : VReg) (scale : UInt8) (disp : Int) (val : VReg) : BldM Unit :=
   emit (.store kind { base, index, disp := I32.ofInt disp, scale } val)
 
-@[inline] def storeImm (kind : StoreKind) (base : VReg) (disp : Int) (imm : Int) : BldM Unit :=
+def storeImm (kind : StoreKind) (base : VReg) (disp : Int) (imm : Int) : BldM Unit :=
   emit (.storeImm kind base VReg.none 1 (I32.ofInt disp) (I32.ofInt imm))
 
-def lea (base index : VReg) (scale : UInt8) (disp : Int) : BldM VReg := do
-  let dst ← allocI64
-  emit (.lea dst { base, index, disp := I32.ofInt disp, scale })
-  pure dst
+def lea (base index : VReg) (scale : UInt8) (disp : Int) : BldM VReg := withDst (.lea · { base, index, disp := I32.ofInt disp, scale })
 
-def leaBss (bssOffset : UInt32) : BldM VReg := do
-  let dst ← allocI64
-  emit (.leaBss dst bssOffset)
-  pure dst
+def leaBss (bssOffset : UInt32) : BldM VReg := withDst (.leaBss · bssOffset)
 
-def leaRodata (roOffset : UInt32) : BldM VReg := do
-  let dst ← allocI64
-  emit (.leaRodata dst roOffset)
-  pure dst
+def leaRodata (roOffset : UInt32) : BldM VReg := withDst (.leaRodata · roOffset)
 
-def leaFunc (target : UInt32) : BldM VReg := do
-  let dst ← allocI64
-  emit (.leaFunc dst target)
-  pure dst
+def leaFunc (target : UInt32) : BldM VReg := withDst (.leaFunc · target)
 
-def stackAddr (off : UInt32) : BldM VReg := do
-  let dst ← allocI64
-  emit (.stackAddr dst off)
-  pure dst
+def stackAddr (off : UInt32) : BldM VReg := withDst (.stackAddr · off)
 
-def un (op : UnOp) (src : VReg) : BldM VReg := do
-  let dst ← allocI64
-  emit (.un dst op src)
-  pure dst
+def un (op : UnOp) (src : VReg) : BldM VReg := withDst (.un · op src)
 
 def pushArgs (args : Array VReg) : BldM (UInt32 × UInt8) := fun b =>
   let ⟨vc, vt, ins, ld, ca, sb, nl, cd⟩ := b
@@ -451,9 +414,7 @@ def pushArgs (args : Array VReg) : BldM (UInt32 × UInt8) := fun b =>
 
 def call (target : UInt32) (args : Array VReg) : BldM VReg := do
   let (st, len) ← pushArgs args
-  let dst ← allocI64
-  emit (.call dst .gpr target st len)
-  pure dst
+  withDst (.call · .gpr target st len)
 
 def callVoid (target : UInt32) (args : Array VReg) : BldM Unit := do
   let (st, len) ← pushArgs args
@@ -461,24 +422,20 @@ def callVoid (target : UInt32) (args : Array VReg) : BldM Unit := do
 
 def indirectCall (fn : VReg) (args : Array VReg) : BldM VReg := do
   let (st, len) ← pushArgs args
-  let dst ← allocI64
-  emit (.indirectCall dst .gpr fn st len)
-  pure dst
+  withDst (.indirectCall · .gpr fn st len)
 
 def syscall (nr : Int) (args : Array VReg) : BldM VReg := do
   let num ← cI64 nr
   let (st, len) ← pushArgs args
-  let dst ← allocI64
-  emit (.syscall dst num st len)
-  pure dst
+  withDst (.syscall · num st len)
 
-@[inline] def ret (val : VReg) : BldM Unit := emit (.ret (some (val, .gpr)))
+def ret (val : VReg) : BldM Unit := emit (.ret (some (val, .gpr)))
 
 def tailCall (target : UInt32) (args : Array VReg) : BldM Unit := do
   let (st, len) ← pushArgs args
   emit (.tailCall target st len)
 
-@[inline] def retVoid : BldM Unit := emit (.ret none)
+def retVoid : BldM Unit := emit (.ret none)
 
 def mkFn (retTy : Ty) (m : BldM (Array (VReg × Ty))) : IrFunc :=
   let (params, b) := m.run {}
