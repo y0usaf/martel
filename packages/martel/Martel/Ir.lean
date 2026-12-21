@@ -429,7 +429,14 @@ structure IrFunc where
 
 def IrFunc.nVRegs (f : IrFunc) : Nat := f.vregClasses.size
 
-def IrFunc.isI64 (f : IrFunc) (v : VReg) : Bool := f.vregTys[v.idx]? == some .i64
+@[inline] def tyIsI64 (tys : Array Ty) (v : VReg) : Bool :=
+  if h : v.idx < tys.size then
+    match tys[v.idx] with
+    | .i64 => true
+    | _ => false
+  else false
+
+def IrFunc.isI64 (f : IrFunc) (v : VReg) : Bool := tyIsI64 f.vregTys v
 
 structure IrModule where
   funcs : Array IrFunc := #[]

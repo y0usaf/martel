@@ -115,61 +115,82 @@ def evalCmp (op : CmpOp) (a b : I64) : Bool :=
   | .ugt => a.toUInt64 > b.toUInt64
   | .uge => a.toUInt64 ≥ b.toUInt64
 
-def peepInst (f : IrFunc) (k : HMap Nat I64) (i : Inst) : Inst :=
-  let c := fun (v : VReg) => k.get? v.idx
+@[inline] def pkIs (ks : Array Nat) (ep : Nat) (v : VReg) : Bool := arrGetD ks v.idx 0 == ep
+
+@[inline] def pkVal (kv : Array I64) (v : VReg) : I64 := arrGetD kv v.idx 0
+
+def peepInstK (cls : Array RegClass) (ks : Array Nat) (kv : Array I64) (ep : Nat) (i : Inst) : Option Inst :=
   match i with
   | .ibin d op a b =>
-    match c a, c b with
-    | some x, some y => match evalIBin op x y with
-      | some r => .constI64 d r
-      | none => i
-    | _, some y => if immOp op y then .ibinImm d op a y.toI32 else i
-    | some x, _ => if commutes op && immOp op x then .ibinImm d op b x.toI32 else i
-    | _, _ => i
+    let ka := pkIs ks ep a
+    let kb := pkIs ks ep b
+    if ka && kb then
+      match evalIBin op (pkVal kv a) (pkVal kv b) with
+      | some r => some (.constI64 d r)
+      | none => none
+    else if kb then
+      let y := pkVal kv b
+      if immOp op y then some (.ibinImm d op a y.toI32) else none
+    else if ka then
+      let x := pkVal kv a
+      if commutes op && immOp op x then some (.ibinImm d op b x.toI32) else none
+    else none
   | .ibinImm d op a imm =>
-    match c a with
-    | some x => match evalIBin op x imm.toI64 with
-      | some r => .constI64 d r
-      | none => i
-    | none => if identityImm op imm then .mov d a false else i
+    if pkIs ks ep a then
+      match evalIBin op (pkVal kv a) imm.toI64 with
+      | some r => some (.constI64 d r)
+      | none => none
+    else if identityImm op imm then some (.mov d a false) else none
   | .icmp d op a b =>
-    match c a, c b with
-    | some x, some y => .constI64 d (if evalCmp op x y then 1 else 0)
-    | _, some y => if fitsI32 y then .icmpImm d op a y.toI32 else i
-    | _, _ => i
+    let ka := pkIs ks ep a
+    let kb := pkIs ks ep b
+    if ka && kb then some (.constI64 d (if evalCmp op (pkVal kv a) (pkVal kv b) then 1 else 0))
+    else if kb then
+      let y := pkVal kv b
+      if fitsI32 y then some (.icmpImm d op a y.toI32) else none
+    else none
   | .icmpImm d op a imm =>
-    match c a with
-    | some x => .constI64 d (if evalCmp op x imm.toI64 then 1 else 0)
-    | none => i
+    if pkIs ks ep a then some (.constI64 d (if evalCmp op (pkVal kv a) imm.toI64 then 1 else 0)) else none
   | .branchICmp op a b t =>
-    match c b with
-    | some y => if fitsI32 y then .branchICmpImm op a y.toI32 t else i
-    | none => i
+    if pkIs ks ep b then
+      let y := pkVal kv b
+      if fitsI32 y then some (.branchICmpImm op a y.toI32 t) else none
+    else none
   | .mov d s false =>
-    match c s with
-    | some x => if f.vregClasses[d.idx]? == some .gpr then .constI64 d x else i
-    | none => i
-  | _ => i
+    if pkIs ks ep s then
+      let isGpr := if h : d.idx < cls.size then
+          match cls[d.idx] with
+          | .gpr => true
+          | _ => false
+        else false
+      if isGpr then some (.constI64 d (pkVal kv s)) else none
+    else none
+  | _ => none
 
-def peephole (f : IrFunc) : IrFunc × Bool := Id.run do
-  let mut insts := f.insts
-  let mut k : HMap Nat I64 := {}
-  let mut changed := false
-  for idx in [0:insts.size] do
+def peepGo (cls : Array RegClass) (idx stop : Nat) (insts : Array Inst) (ks : Array Nat) (kv : Array I64)
+    (ep : Nat) (changed : Bool) : Array Inst × Bool :=
+  if _h : idx < stop then
     let i := arrGetD insts idx .fence
-    if i.isLabel then
-      k := {}
-    let i' := peepInst f k i
-    if i' != i then
-      insts := aset insts idx i'
-      changed := true
-    match i'.def? with
-    | some d =>
+    let ep := if i.isLabel then ep + 1 else ep
+    let (i', insts, changed) :=
+      match peepInstK cls ks kv ep i with
+      | some j => (j, aset insts idx j, true)
+      | none => (i, insts, changed)
+    let d := i'.defV
+    if d.isSome then
       match i' with
-      | .constI64 _ v => k := k.insert d.idx v
-      | _ => k := k.erase d.idx
-    | none => pure ()
-  return ({ f with insts }, changed)
+      | .constI64 _ v => peepGo cls (idx + 1) stop insts (aset ks d.idx ep) (aset kv d.idx v) ep changed
+      | _ => peepGo cls (idx + 1) stop insts (aset ks d.idx 0) kv ep changed
+    else peepGo cls (idx + 1) stop insts ks kv ep changed
+  else (insts, changed)
+  termination_by stop - idx
+
+def peephole (f : IrFunc) : IrFunc × Bool :=
+  match f with
+  | ⟨params, retTy, vregClasses, vregTys, insts, loopDepths, callArgs, stackBytes⟩ =>
+    let n := vregClasses.size
+    let (insts, changed) := peepGo vregClasses 0 insts.size insts (arrReplicate n 0) (arrReplicate n 0) 1 false
+    (⟨params, retTy, vregClasses, vregTys, insts, loopDepths, callArgs, stackBytes⟩, changed)
 
 @[inline] def cpLive (stamp : Array Nat) (bid v : Nat) : Bool := arrGetD stamp v 0 == bid
 
@@ -186,50 +207,67 @@ def resolveCopy (n bid : Nat) (stamp map mapGen dgen : Array Nat) : Nat → VReg
       else resolveCopy n bid stamp map mapGen dgen s ⟨to.toUInt32⟩
     else v
 
-def copyPropB (f : IrFunc) (blocks : Array Block) : IrFunc × Bool := Id.run do
-  let n := f.nVRegs
-  let mut insts := f.insts
-  let mut args := f.callArgs
-  let mut changed := false
-  let mut stamp : Array Nat := arrReplicate n 0
-  let mut map : Array Nat := arrReplicate n 0
-  let mut mapGen : Array Nat := arrReplicate n 0
-  let mut dgen : Array Nat := arrReplicate n 0
-  for bi in [0:blocks.size] do
-    let b := arrGetD blocks bi default
-    let bid := bi + 1
-    let mut copies := false
-    for idx in [b.start:b.stop] do
-      let mut inst := arrGetD insts idx .fence
-      if copies then
-        let res := resolveCopy n bid stamp map mapGen dgen 16
-        if (inst.usesRw false args).any fun u => res u != u then
-          let (i', a') := inst.mapUses false res args
-          inst := i'
-          args := a'
-          insts := aset insts idx inst
-          changed := true
-      match inst.def? with
-      | some d =>
-        if d.idx < n then
-          let di := d.idx
-          let g := if cpLive stamp bid di then arrGetD dgen di 0 + 1 else 1
-          if g == 1 then stamp := aset stamp di bid
-          dgen := aset dgen di g
-          if arrGetD map di di != di then map := aset map di di
-          match inst with
-          | .mov dst src false =>
-            if dst != src && f.isI64 dst && f.isI64 src && dst.idx < n then
-              let s := resolveCopy n bid stamp map mapGen dgen 16 src
-              if s != dst then
-                map := aset map dst.idx s.idx
-                mapGen := aset mapGen dst.idx (cpGet stamp dgen bid s.idx 0)
-                copies := true
-              else if arrGetD map dst.idx dst.idx != dst.idx then
-                map := aset map dst.idx dst.idx
-          | _ => pure ()
-      | none => pure ()
-  return ({ f with insts, callArgs := args }, changed)
+structure CpSt where
+  insts : Array Inst
+  args : CallArgs
+  changed : Bool
+  stamp : Array Nat
+  map : Array Nat
+  mapGen : Array Nat
+  dgen : Array Nat
+
+def copyPropGo (tys : Array Ty) (n bid : Nat) (idx stop : Nat) (insts : Array Inst) (args : CallArgs)
+    (changed : Bool) (stamp map mapGen dgen : Array Nat) (copies : Bool) : CpSt :=
+  if _h : idx < stop then
+    let inst0 := arrGetD insts idx .fence
+    let needMap := copies && inst0.foldUsesRw false args false fun acc u =>
+      acc || resolveCopy n bid stamp map mapGen dgen 16 u != u
+    let (inst, insts, args, changed) :=
+      if needMap then
+        let (i', a') := inst0.mapUses false (resolveCopy n bid stamp map mapGen dgen 16) args
+        (i', aset insts idx i', a', true)
+      else (inst0, insts, args, changed)
+    let d := inst.defV
+    if d.idx < n then
+      let di := d.idx
+      let g := if cpLive stamp bid di then arrGetD dgen di 0 + 1 else 1
+      let stamp := if g == 1 then aset stamp di bid else stamp
+      let dgen := aset dgen di g
+      let map := if arrGetD map di di != di then aset map di di else map
+      match inst with
+      | .mov dst src false =>
+        if dst != src && tyIsI64 tys dst && tyIsI64 tys src && dst.idx < n then
+          let s := resolveCopy n bid stamp map mapGen dgen 16 src
+          if s != dst then
+            let map := aset map dst.idx s.idx
+            let mapGen := aset mapGen dst.idx (cpGet stamp dgen bid s.idx 0)
+            copyPropGo tys n bid (idx + 1) stop insts args changed stamp map mapGen dgen true
+          else
+            let map := if arrGetD map dst.idx dst.idx != dst.idx then aset map dst.idx dst.idx else map
+            copyPropGo tys n bid (idx + 1) stop insts args changed stamp map mapGen dgen copies
+        else copyPropGo tys n bid (idx + 1) stop insts args changed stamp map mapGen dgen copies
+      | _ => copyPropGo tys n bid (idx + 1) stop insts args changed stamp map mapGen dgen copies
+    else copyPropGo tys n bid (idx + 1) stop insts args changed stamp map mapGen dgen copies
+  else ⟨insts, args, changed, stamp, map, mapGen, dgen⟩
+  termination_by stop - idx
+
+def copyPropBlocks (tys : Array Ty) (n : Nat) (blocks : Array Block) (bi : Nat) (st : CpSt) : CpSt :=
+  if h : bi < blocks.size then
+    let b := blocks[bi]
+    match st with
+    | ⟨insts, args, changed, stamp, map, mapGen, dgen⟩ =>
+      copyPropBlocks tys n blocks (bi + 1)
+        (copyPropGo tys n (bi + 1) b.start b.stop insts args changed stamp map mapGen dgen false)
+  else st
+  termination_by blocks.size - bi
+
+def copyPropB (f : IrFunc) (blocks : Array Block) : IrFunc × Bool :=
+  match f with
+  | ⟨params, retTy, vregClasses, vregTys, insts, loopDepths, callArgs, stackBytes⟩ =>
+    let n := vregClasses.size
+    let st := copyPropBlocks vregTys n blocks 0
+      ⟨insts, callArgs, false, arrReplicate n 0, arrReplicate n 0, arrReplicate n 0, arrReplicate n 0⟩
+    (⟨params, retTy, vregClasses, vregTys, st.insts, loopDepths, st.args, stackBytes⟩, st.changed)
 
 def cfgGcB (f : IrFunc) (blocks : Array Block) : IrFunc × Bool := Id.run do
   let nb := blocks.size
