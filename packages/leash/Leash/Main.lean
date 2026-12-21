@@ -161,12 +161,12 @@ def emitExit (res : EvalResult) : IO UInt32 := do
   pure (if res.exitCode < 0 then 1 else res.exitCode.toNat.toUInt32)
 
 def runReplLoop (initState : ReplState) : IO UInt32 := do
-  let stdin ← IO.getStdin
   let mut state := initState
   let mut lastCode : UInt32 := 0
   let mut buf := ""
   repeat
-    let line ← stdin.getLine
+    let (bytes, newline) ← readDelim 0 10
+    let line := decode bytes ++ (if newline then "\n" else "")
     if line.isEmpty then
       if !buf.trimAscii.toString.isEmpty then
         let (nextState, res) ← evalInput state buf false

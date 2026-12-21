@@ -1387,17 +1387,6 @@ def splitReadFields (ifs : String) (rawMode : Bool) (nVars : Nat) (line : String
         field :: go k rest
   go nVars start
 
-def firstLineOf (s : String) : String × Bool :=
-  if s.isEmpty then ("", false)
-  else
-    let rec go : List Char → List Char → String × Bool
-      | [], acc => (String.ofList acc.reverse, true)
-      | '\n' :: _, acc =>
-        let r := match acc with | '\r' :: tl => tl | xs => xs
-        (String.ofList r.reverse, true)
-      | c :: rest, acc => go rest (c :: acc)
-    go s.toList []
-
 def parseReadFlags : List String → Bool × List String
   | "-r" :: rest =>
     let (_, vars) := parseReadFlags rest
@@ -2112,18 +2101,6 @@ def scmdHandlesOwnErrexit : SCmd → Bool
         evalAndOrTailPosixM evalOne suppressErrexit s' m'' more
       else
         evalAndOrTailPosixM evalOne suppressErrexit cur acc more
-
-@[inline] def evalPipeStagesPfM {m : Type → Type} [Monad m]
-    (evalStage : SCmd → Option String → m (ReplState × EvalResult))
-    (s : ReplState) (pipefail : Bool) :
-    Option String → String → List Int → EvalResult → List SCmd → m (ReplState × EvalResult)
-  | _, errAcc, codes, lastRes, [] =>
-    let finalCode := pipeExitCode pipefail codes lastRes.exitCode
-    pure (setLastExit s finalCode,
-          { lastRes with ok := finalCode == 0, exitCode := finalCode, stderr := errAcc, flow := .none, codes := codes })
-  | curIn, errAcc, codes, _, stage :: rest => do
-    let (_, rStage) ← evalStage stage curIn
-    evalPipeStagesPfM evalStage s pipefail (some rStage.stdout) (errAcc ++ rStage.stderr) (codes ++ [rStage.exitCode]) rStage rest
 
 @[inline] def evalIfPosixM {m : Type → Type} [Monad m]
     (evalOne : ReplState → SCmd → Bool → m (ReplState × EvalResult))
