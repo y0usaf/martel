@@ -618,34 +618,37 @@ def runOptPass (k : Nat) (f : IrFunc) (blocks : Array Block) : IrFunc × Bool :=
   | 3 => dceB f blocks
   | _ => jumpThread f
 
+def cleanAfter : Nat → UInt8
+  | 0 | 1 => 0b10100
+  | 2 => 0b00100
+  | 3 => 0b11101
+  | _ => 0b01100
+
 def optimizeIr (f : IrFunc) : IrFunc × OptStats := Id.run do
   let before := f.insts.size
-  if f.insts.isEmpty then return (f, { instsBefore := 0, instsAfter := 0 })
+  if f.insts.isEmpty then return (f, {})
   let mut f := f
   let mut rounds := 0
-  let mut version := 1
-  let mut clean : Array Nat := #[0, 0, 0, 0, 0]
+  let mut clean : UInt8 := 0
   let mut blocks : Array Block := #[]
   let mut blocksOk := false
   for _ in [0:maxOuter] do
+    if clean == 0b11111 then break
     let mut any := false
     for k in [0:5] do
-      if arrGetD clean k 0 != version then
-        if !blocksOk && (k == 1 || k == 2 || k == 3) then
+      let bit := (1 : UInt8) <<< k.toUInt8
+      if clean &&& bit == 0 then
+        if !blocksOk && 1 ≤ k && k ≤ 3 then
           blocks := buildBlocks f.insts
           blocksOk := true
         let (f', c) := runOptPass k f blocks
         f := f'
         if c then
-          let dceClean := k == 3 || (k == 4 && arrGetD clean 3 0 == version)
-          version := version + 1
           any := true
           if k ≥ 2 then blocksOk := false
-          if dceClean then clean := aset clean 3 version
-        else
-          clean := aset clean k version
-    if !any then break
-    rounds := rounds + 1
+          clean := (clean &&& cleanAfter k) ||| (cleanAfter k &&& bit)
+        else clean := clean ||| bit
+    if any then rounds := rounds + 1
   return (f, { rounds, instsBefore := before, instsAfter := f.insts.size })
 
 end Martel.Ir
