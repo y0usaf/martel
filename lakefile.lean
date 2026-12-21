@@ -5,6 +5,7 @@ require martel from "packages" / "martel"
 require leash from "packages" / "leash"
 require cleanker from "packages" / "cleanker"
 require «lean-grep» from "packages" / "lean-grep"
+require tsp from "packages" / "tsp"
 require leanos from "packages" / "leanos"
 
 package «martel-workspace» where

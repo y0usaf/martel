@@ -5,7 +5,7 @@ open LeanOS.Proc
 def pkgBin (pkg name : String) : String := s!"packages/{pkg}/.lake/build/bin/{name}"
 
 def workspacePackages : List String :=
-  ["martel", "leash", "cleanker", "lean-grep", "leanos"]
+  ["martel", "leash", "cleanker", "lean-grep", "tsp", "leanos"]
 
 def userlandSources : List String := ["lean_init", "lean_svc", "lean_switch", "lean_stat"]
 

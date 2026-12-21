@@ -1,0 +1,94 @@
+import Tsp.Json
+
+namespace Tsp
+
+syntax "vocabulary " ident " where " (ppLine "| " ident str)+ : command
+
+macro_rules
+  | `(vocabulary $name where $[| $ctor $word]*) => do
+    let toWord := Lean.mkIdent (name.getId ++ `word)
+    let every := Lean.mkIdent (name.getId ++ `every)
+    let dotted := ctor.map fun c => Lean.mkIdent (name.getId ++ c.getId)
+    `(inductive $name where $[| $ctor:ident]*
+        deriving BEq, DecidableEq, Repr, Inhabited
+      def $toWord : $name → String $[| $dotted => $word]*
+      def $every : List $name := [$dotted,*]
+      instance : Enc $name := ⟨fun w => .str ($toWord w)⟩)
+
+vocabulary Tone where
+  | neutral "neutral" | accent "accent" | info "info" | success "success"
+  | warning "warning" | error "error" | pending "pending" | muted "muted"
+
+vocabulary Token where
+  | muted "muted" | dim "dim" | strong "strong" | em "em" | accent "accent"
+  | success "success" | warning "warning" | error "error" | info "info"
+  | pending "pending" | title "title" | code "code" | mono "mono" | path "path"
+  | key "key" | link "link" | mark "mark"
+
+vocabulary Gap where
+  | none "none" | xs "xs" | sm "sm" | md "md" | lg "lg"
+
+vocabulary Align where
+  | start "start" | center "center" | «end» "end" | baseline "baseline" | stretch "stretch"
+
+vocabulary Justify where
+  | between "between" | «end» "end"
+
+vocabulary Truncate where
+  | «end» "end" | start "start" | middle "middle"
+
+vocabulary Status where
+  | pending "pending" | running "running" | done "done" | error "error" | cancelled "cancelled"
+
+vocabulary ButtonVariant where
+  | default "default" | primary "primary" | quiet "quiet" | danger "danger"
+
+vocabulary Size where
+  | sm "sm" | md "md" | lg "lg"
+
+vocabulary ButtonsVariant where
+  | joined "joined" | split "split" | toolbar "toolbar"
+
+vocabulary TabsVariant where
+  | underline "underline" | segmented "segmented"
+
+vocabulary SelectVariant where
+  | field "field" | quiet "quiet"
+
+vocabulary MeterStyle where
+  | bar "bar" | ring "ring" | blocks "blocks"
+
+vocabulary ChartKind where
+  | bars "bars" | spark "spark" | line "line" | area "area" | heatmap "heatmap"
+
+vocabulary SliderFormat where
+  | number "number" | percent "percent" | duration "duration"
+
+vocabulary ElapsedFormat where
+  | short "short" | clock "clock"
+
+vocabulary EmptyVariant where
+  | center "center" | inline "inline"
+
+vocabulary Side where
+  | right "right" | left "left" | bottom "bottom"
+
+vocabulary Font where
+  | sans "sans" | mono "mono"
+
+vocabulary Icon where
+  | arrowUp "arrow-up" | arrowDown "arrow-down" | arrowLeft "arrow-left" | arrowRight "arrow-right"
+  | back "back" | forward "forward" | chevron "chev" | more "more" | grip "grip"
+  | check "check" | x "x" | xCircle "x-circle" | warn "warn" | info "info" | help "help"
+  | lock "lock" | key "key" | plus "plus" | minus "minus" | clock "clock" | timer "timer"
+  | file "file" | folder "folder" | folderOpen "folder-open" | note "note" | image "image"
+  | trash "trash" | history "history" | play "play" | pause "pause" | stop "stop"
+  | rewind "rewind" | fastForward "fast-forward" | «repeat» "repeat" | redo "redo" | undo "undo"
+  | wave "wave" | «open» "open" | copy "copy" | layers "layers" | stack "stack"
+  | eye "eye" | eyeOff "eye-off" | terminal "terminal" | server "server" | gauge "gauge"
+  | activity "activity" | chart "chart" | plug "plug" | gear "gear" | tag "tag" | link "link"
+  | search "search" | swap "swap" | list "list" | listChecks "list-checks" | pin "pin"
+  | keyboard "keyboard" | user "user" | users "users" | brain "brain" | sparkle "sparkle"
+  | lightbulb "lightbulb" | bolt "bolt" | flame "flame" | logIn "log-in" | logOut "log-out"
+
+end Tsp

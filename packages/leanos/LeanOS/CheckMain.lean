@@ -34,6 +34,7 @@ def pkgSpecs : List (String × List String) :=
   , ("leash", ["Leash", "Std", "Init", "Lake"])
   , ("cleanker", ["Cleanker", "Std", "Init", "Lake"])
   , ("lean-grep", ["LeanGrep", "Std", "Init", "Lake"])
+  , ("tsp", ["Tsp", "Std", "Init", "Lake"])
   , ("leanos", ["LeanOS", "Std", "Init", "Lake"]) ]
 
 def extractImports (src : String) : List String :=
@@ -144,7 +145,8 @@ def axiomFiles : List (String × String) :=
   , ("packages/leanos", "scripts/AxiomsX86.lean")
   , ("packages/lean-grep", "scripts/Axioms.lean")
   , ("packages/leash", "scripts/Axioms.lean")
-  , ("packages/cleanker", "scripts/Axioms.lean") ]
+  , ("packages/cleanker", "scripts/Axioms.lean")
+  , ("packages/tsp", "scripts/Axioms.lean") ]
 
 def stdAxioms : List String := ["propext", "Classical.choice", "Quot.sound"]
 
