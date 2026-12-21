@@ -9,6 +9,7 @@ structure CliArgs where
   optimize : Bool := true
   avx512 : Bool := true
   shellJobctl : Bool := false
+  autoHooks : Bool := false
   overrides : Array Martel.LeanIr.NativeOverrideDesc := Martel.LeanIr.defaultNativeOverrides
   pins : Array String := #[]
   mapPath : String := ""
@@ -20,6 +21,7 @@ def parseArgs (cur : CliArgs) : List String → Except String CliArgs
   | "--no-opt" :: rest => parseArgs { cur with optimize := false } rest
   | "--no-avx512" :: rest => parseArgs { cur with avx512 := false } rest
   | "--shell-jobctl" :: rest => parseArgs { cur with shellJobctl := true } rest
+  | "--auto-hooks" :: rest => parseArgs { cur with autoHooks := true } rest
   | "--override" :: spec :: rest =>
     match Martel.LeanIr.parseNativeOverride spec with
     | .ok ov => parseArgs { cur with overrides := cur.overrides.push ov } rest
@@ -37,14 +39,21 @@ def compileLirFile (a : CliArgs) : IO UInt32 := do
   | .error e =>
     IO.eprintln s!"error: {e}"
     return 1
-  | .ok m =>
+  | .ok m0 =>
+    let m := if a.autoHooks then Martel.Build.patchLirExterns m0 else m0
+    let (shellJobctl, overrides, pins) :=
+      if a.autoHooks then
+        let (sj, ovs, ps) := Martel.Build.detectAutoHooks m
+        (a.shellJobctl || sj, ovs, a.pins ++ ps)
+      else
+        (a.shellJobctl, a.overrides, a.pins)
     let opts : Martel.LeanIr.CompileOpts := {
       entry := a.entry
       optimize := a.optimize
       avx512 := a.avx512
-      shellJobctl := a.shellJobctl
-      overrides := a.overrides
-      pins := a.pins
+      shellJobctl := shellJobctl
+      overrides := overrides
+      pins := pins
     }
     match Martel.LeanIr.lowerModule m opts with
     | .error e =>
@@ -56,6 +65,7 @@ def compileLirFile (a : CliArgs) : IO UInt32 := do
         IO.eprintln s!"error: {e}"
         return 1
       | .ok (code, entryOff, stats) =>
+        try IO.FS.removeFile a.outPath catch _ => pure ()
         Martel.Elf.writeElf64 a.outPath code entryOff lm.rodata lm.bssLen
         unless Martel.strIsEmpty a.mapPath do
           IO.FS.writeFile a.mapPath (String.intercalate "\n" (stats.toList.map fun st =>
@@ -83,6 +93,9 @@ end Martel.Cli
 
 def main (args : List String) : IO UInt32 := do
   match args with
+  | "build" :: rest => Martel.Build.runBuild rest
+  | "check" :: rest => Martel.Build.runCheck rest
+  | "env" :: rest => Martel.Build.runEnv rest
   | "lean-build" :: rest =>
     match Martel.Cli.parseArgs {} rest with
     | .error e =>
@@ -95,5 +108,5 @@ def main (args : List String) : IO UInt32 := do
       Martel.Cli.compileLirFile a
   | ["analyze", path] => Martel.Cli.analyzeFile path
   | _ =>
-    IO.eprintln "usage: martel lean-build <in.lir> -o <out.elf> [--entry main]"
+    IO.eprintln "usage: martel <build|check|env|lean-build|analyze> [args...]"
     return 1
