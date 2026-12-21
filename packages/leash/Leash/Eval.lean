@@ -3359,6 +3359,13 @@ def readRecords (fd : UInt32) (delim : UInt8) : Nat → ByteArray → IO ByteArr
     if found then readRecords fd delim n ((acc ++ chunk).push delim)
     else pure (acc ++ chunk)
 
+def cutRecordsAtNul (delim : UInt8) (data : ByteArray) : ByteArray :=
+  if !data.foldl (fun found x => found || x == 0) false then data
+  else (data.foldl (fun (acc, skipping) x =>
+    if x == delim then (acc.push x, false)
+    else if skipping || x == 0 then (acc, true)
+    else (acc.push x, false)) (ByteArray.empty, false)).1
+
 def evalMapfileFd (s : ReplState) (args : List String) : IO (ReplState × EvalResult) := do
   let (unit, rest) := mapfileUnit (args.length + 1) args
   let fd := UInt32.ofNat unit
@@ -3366,7 +3373,7 @@ def evalMapfileFd (s : ReplState) (args : List String) : IO (ReplState × EvalRe
   let opts := parseMapfileArgs {} rest
   let delim := (encode (String.singleton opts.delim))[0]?.getD 0
   let data ← if opts.count > 0 then readRecords fd delim (opts.count + opts.skip) ByteArray.empty else readAll fd
-  pure (evalMapfile s rest (decode (if delim == 0 then data else dropNul data)))
+  pure (evalMapfile s rest (decode (if delim == 0 then data else cutRecordsAtNul delim data)))
 
 
 mutual

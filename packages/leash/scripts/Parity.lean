@@ -24,6 +24,7 @@ def cases : List (String × String) :=
     ("heredoc", "x=$(cat nonul.bin); cat <<E\n$x\nE\n"),
     ("here-string", "x=$(cat nonul.bin); cat <<< \"$x\"; read -r y <<< \"$x\"; echo \"$y\""),
     ("mapfile", "mapfile -t a < nonul.bin; printf '%s\\n' \"${a[@]}\"; echo ${#a[@]}"),
+    ("mapfile nul", "printf 'a\\000b\\nc\\n' | { mapfile -t m; printf '%s|' \"${m[@]}\"; }"),
     ("mapfile count", "printf 'a\\nb\\nc\\n' | { mapfile -t -n 1 a; echo \"${a[0]}\"; cat; }"),
     ("read -n", "printf '\\377\\376abc' | { read -r -n 2 x; echo \"$x\" ${#x}; cat; }"),
     ("read -N", "printf 'ab\\ncd' | { read -r -N 4 x; echo \"$x\"; cat; }"),
