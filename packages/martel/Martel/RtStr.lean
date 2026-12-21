@@ -61,8 +61,7 @@ def emitMemcpy (dst : VReg) (src : VReg) (len : VReg) : BldM Unit := do
   jmp lbl_b
   label lbl_done
 
-def buildStrFromBuf (rt : RtIds) : IrFunc :=
-  let (ps, b) := (do
+def buildStrFromBuf (rt : RtIds) : IrFunc := mkFn .i64 do
     let src ← allocI64
     let len ← allocI64
     let m_size ← ibinImm .add len 1
@@ -88,11 +87,9 @@ def buildStrFromBuf (rt : RtIds) : IrFunc :=
     let z ← cI64 0
     storeIdx .u8 dst len 1 0 z
     ret s
-    pure (#[(src, .i64), (len, .i64)] : Array (VReg × Ty))).run {}
-  { params := ps, retTy := .i64, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure #[(src, .i64), (len, .i64)]
 
-def buildStrAppend (rt : RtIds) : IrFunc :=
-  let (ps, b) := (do
+def buildStrAppend (rt : RtIds) : IrFunc := mkFn .i64 do
     let a ← allocI64
     let bv ← allocI64
     let sa ← load .i64 a 8
@@ -150,8 +147,7 @@ def buildStrAppend (rt : RtIds) : IrFunc :=
     let c1 ← cI64 1
     callVoid rt.dec #[a, c1]
     ret ns
-    pure (#[(a, .i64), (bv, .i64)] : Array (VReg × Ty))).run {}
-  { params := ps, retTy := .i64, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure #[(a, .i64), (bv, .i64)]
 
 def emitEncodeUtf8 (ch : VReg) (dst : VReg) : BldM VReg := do
   let nbytes ← allocI64
@@ -210,8 +206,7 @@ def emitEncodeUtf8 (ch : VReg) (dst : VReg) : BldM VReg := do
   label lbl_done
   pure nbytes
 
-def buildStrPush (rt : RtIds) : IrFunc :=
-  let (ps, b) := (do
+def buildStrPush (rt : RtIds) : IrFunc := mkFn .i64 do
     let s ← allocI64
     let ch ← allocI64
     let tmp_off ← allocStack 8
@@ -267,11 +262,9 @@ def buildStrPush (rt : RtIds) : IrFunc :=
     let c1 ← cI64 1
     callVoid rt.dec #[s, c1]
     ret ns
-    pure (#[(s, .i64), (ch, .i64)] : Array (VReg × Ty))).run {}
-  { params := ps, retTy := .i64, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure #[(s, .i64), (ch, .i64)]
 
-def buildStrEq : IrFunc :=
-  let (ps, b) := (do
+def buildStrEq : IrFunc := mkFn .i64 do
     let a ← allocI64
     let bv ← allocI64
     let lbl_true ← freshLbl
@@ -306,11 +299,9 @@ def buildStrEq : IrFunc :=
     label lbl_false
     let c0 ← cI64 0
     ret c0
-    pure (#[(a, .i64), (bv, .i64)] : Array (VReg × Ty))).run {}
-  { params := ps, retTy := .i64, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure #[(a, .i64), (bv, .i64)]
 
-def buildStrLt : IrFunc :=
-  let (ps, b) := (do
+def buildStrLt : IrFunc := mkFn .i64 do
     let a ← allocI64
     let bv ← allocI64
     let sa ← load .i64 a 8
@@ -346,11 +337,9 @@ def buildStrLt : IrFunc :=
     label lbl_false
     let c0 ← cI64 0
     ret c0
-    pure (#[(a, .i64), (bv, .i64)] : Array (VReg × Ty))).run {}
-  { params := ps, retTy := .i64, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure #[(a, .i64), (bv, .i64)]
 
-def buildStrOfList (rt : RtIds) : IrFunc :=
-  let (ps, b) := (do
+def buildStrOfList (rt : RtIds) : IrFunc := mkFn .i64 do
     let lst ← allocI64
     let cur ← allocI64
     mov cur lst
@@ -427,8 +416,7 @@ def buildStrOfList (rt : RtIds) : IrFunc :=
     let c1 ← cI64 1
     callVoid rt.dec #[lst, c1]
     ret s
-    pure (#[(lst, .i64)] : Array (VReg × Ty))).run {}
-  { params := ps, retTy := .i64, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure #[(lst, .i64)]
 
 def emitDecodeUtf8At (ptr : VReg) : BldM (VReg × VReg) := do
   let b0 ← load .u8 ptr 0
@@ -500,8 +488,7 @@ def emitDecodeUtf8At (ptr : VReg) : BldM (VReg × VReg) := do
   label lbl_done
   pure (cp, step)
 
-def buildStrToList (rt : RtIds) : IrFunc :=
-  let (ps, b) := (do
+def buildStrToList (rt : RtIds) : IrFunc := mkFn .i64 do
     let s ← allocI64
     let msz ← load .i64 s 8
     let len ← ibinImm .sub msz 1
@@ -538,11 +525,9 @@ def buildStrToList (rt : RtIds) : IrFunc :=
     let c1d ← cI64 1
     callVoid rt.dec #[s, c1d]
     ret head
-    pure (#[(s, .i64)] : Array (VReg × Ty))).run {}
-  { params := ps, retTy := .i64, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure #[(s, .i64)]
 
-def buildStrOfByteArray (rt : RtIds) : IrFunc :=
-  let (ps, b) := (do
+def buildStrOfByteArray (rt : RtIds) : IrFunc := mkFn .i64 do
     let ba ← allocI64
     let sz ← load .i64 ba 8
     let src ← ibinImm .add ba 24
@@ -550,15 +535,14 @@ def buildStrOfByteArray (rt : RtIds) : IrFunc :=
     let c1 ← cI64 1
     callVoid rt.dec #[ba, c1]
     ret s
-    pure (#[(ba, .i64)] : Array (VReg × Ty))).run {}
-  { params := ps, retTy := .i64, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure #[(ba, .i64)]
 
 def buildStrExtract (rt : RtIds) (ro : RodataPool) : IrFunc × RodataPool :=
   Id.run do
   let mut ro := ro
   let (empty_off, ro') := ro.internLeanString ""
   ro := ro'
-  let (ps, b) := (do
+  let f : IrFunc := mkFn .i64 do
       let s ← allocI64
       let bn ← allocI64
       let en ← allocI64
@@ -580,12 +564,10 @@ def buildStrExtract (rt : RtIds) (ro : RodataPool) : IrFunc × RodataPool :=
       label lbl_empty
       let es ← leaRodata empty_off
       ret es
-      pure (#[(s, .i64), (bn, .i64), (en, .i64)] : Array (VReg × Ty))).run {}
-  let f : IrFunc := { params := ps, retTy := .i64, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+      pure #[(s, .i64), (bn, .i64), (en, .i64)]
   return (f, ro)
 
-def buildStrDecodeChar : IrFunc :=
-  let (ps, b) := (do
+def buildStrDecodeChar : IrFunc := mkFn .i64 do
     let s ← allocI64
     let pn ← allocI64
     let pos ← ibinImm .ushr pn 1
@@ -599,11 +581,9 @@ def buildStrDecodeChar : IrFunc :=
     label lbl_oob
     let z ← cI64 0
     ret z
-    pure (#[(s, .i64), (pn, .i64)] : Array (VReg × Ty))).run {}
-  { params := ps, retTy := .i64, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure #[(s, .i64), (pn, .i64)]
 
-def buildStrNext : IrFunc :=
-  let (ps, b) := (do
+def buildStrNext : IrFunc := mkFn .i64 do
     let s ← allocI64
     let pn ← allocI64
     let pos ← ibinImm .ushr pn 1
@@ -643,11 +623,9 @@ def buildStrNext : IrFunc :=
     let sh2 ← ibinImm .shl nxt2 1
     let res2 ← ibinImm .or sh2 1
     ret res2
-    pure (#[(s, .i64), (pn, .i64)] : Array (VReg × Ty))).run {}
-  { params := ps, retTy := .i64, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure #[(s, .i64), (pn, .i64)]
 
-def buildStrSet (rt : RtIds) : IrFunc :=
-  let (ps, b) := (do
+def buildStrSet (rt : RtIds) : IrFunc := mkFn .i64 do
     let s ← allocI64
     let pn ← allocI64
     let ch ← allocI64
@@ -691,11 +669,9 @@ def buildStrSet (rt : RtIds) : IrFunc :=
     ret ns
     label lbl_oob
     ret s
-    pure (#[(s, .i64), (pn, .i64), (ch, .i64)] : Array (VReg × Ty))).run {}
-  { params := ps, retTy := .i64, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure #[(s, .i64), (pn, .i64), (ch, .i64)]
 
-def buildStrMemcmp : IrFunc :=
-  let (ps, b) := (do
+def buildStrMemcmp : IrFunc := mkFn .i64 do
     let lhs ← allocI64
     let rhs ← allocI64
     let ls_n ← allocI64
@@ -724,11 +700,9 @@ def buildStrMemcmp : IrFunc :=
     label lbl_false
     let c0 ← cI64 0
     ret c0
-    pure (#[(lhs, .i64), (rhs, .i64), (ls_n, .i64), (rs_n, .i64), (len_n, .i64)] : Array (VReg × Ty))).run {}
-  { params := ps, retTy := .i64, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure #[(lhs, .i64), (rhs, .i64), (ls_n, .i64), (rs_n, .i64), (len_n, .i64)]
 
-def buildBaEmpty (rt : RtIds) : IrFunc :=
-  let (ps, b) := (do
+def buildBaEmpty (rt : RtIds) : IrFunc := mkFn .i64 do
     let cap_n ← allocI64
     let cap ← call rt.uintOfNat #[cap_n]
     let total ← ibinImm .add cap 24
@@ -741,11 +715,9 @@ def buildBaEmpty (rt : RtIds) : IrFunc :=
     store .i64 ba 8 z
     store .i64 ba 16 cap
     ret ba
-    pure (#[(cap_n, .i64)] : Array (VReg × Ty))).run {}
-  { params := ps, retTy := .i64, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure #[(cap_n, .i64)]
 
-def buildBaMk (rt : RtIds) : IrFunc :=
-  let (ps, b) := (do
+def buildBaMk (rt : RtIds) : IrFunc := mkFn .i64 do
     let arr ← allocI64
     let sz ← load .i64 arr 8
     let total ← ibinImm .add sz 24
@@ -771,11 +743,9 @@ def buildBaMk (rt : RtIds) : IrFunc :=
     let c1 ← cI64 1
     callVoid rt.dec #[arr, c1]
     ret ba
-    pure (#[(arr, .i64)] : Array (VReg × Ty))).run {}
-  { params := ps, retTy := .i64, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure #[(arr, .i64)]
 
-def buildBaCopySlice (rt : RtIds) : IrFunc :=
-  let (ps, b) := (do
+def buildBaCopySlice (rt : RtIds) : IrFunc := mkFn .i64 do
     let src ← allocI64
     let soff_n ← allocI64
     let dest ← allocI64
@@ -844,11 +814,9 @@ def buildBaCopySlice (rt : RtIds) : IrFunc :=
     ret nba
     label lbl_ret_dest
     ret dest
-    pure (#[(src, .i64), (soff_n, .i64), (dest, .i64), (doff_n, .i64), (len_n, .i64), (exact, .i64)] : Array (VReg × Ty))).run {}
-  { params := ps, retTy := .i64, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure #[(src, .i64), (soff_n, .i64), (dest, .i64), (doff_n, .i64), (len_n, .i64), (exact, .i64)]
 
-def buildBaValidateUtf8 : IrFunc :=
-  let (ps, b) := (do
+def buildBaValidateUtf8 : IrFunc := mkFn .i64 do
     let ba ← allocI64
     let sz ← load .i64 ba 8
     let i ← cI64 0
@@ -934,11 +902,9 @@ def buildBaValidateUtf8 : IrFunc :=
     label lbl_bad
     let c0 ← cI64 0
     ret c0
-    pure (#[(ba, .i64)] : Array (VReg × Ty))).run {}
-  { params := ps, retTy := .i64, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure #[(ba, .i64)]
 
-def buildArrEmpty (rt : RtIds) : IrFunc :=
-  let (ps, b) := (do
+def buildArrEmpty (rt : RtIds) : IrFunc := mkFn .i64 do
     let cap_n ← allocI64
     let cap ← call rt.uintOfNat #[cap_n]
     let b24 ← cI64 24
@@ -952,11 +918,9 @@ def buildArrEmpty (rt : RtIds) : IrFunc :=
     store .i64 arr 8 z
     store .i64 arr 16 cap
     ret arr
-    pure (#[(cap_n, .i64)] : Array (VReg × Ty))).run {}
-  { params := ps, retTy := .i64, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure #[(cap_n, .i64)]
 
-def buildArrMk (rt : RtIds) : IrFunc :=
-  let (ps, b) := (do
+def buildArrMk (rt : RtIds) : IrFunc := mkFn .i64 do
     let lst ← allocI64
     let cur ← allocI64
     mov cur lst
@@ -998,11 +962,9 @@ def buildArrMk (rt : RtIds) : IrFunc :=
     let c1 ← cI64 1
     callVoid rt.dec #[lst, c1]
     ret arr
-    pure (#[(lst, .i64)] : Array (VReg × Ty))).run {}
-  { params := ps, retTy := .i64, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure #[(lst, .i64)]
 
-def buildArrToList (rt : RtIds) : IrFunc :=
-  let (ps, b) := (do
+def buildArrToList (rt : RtIds) : IrFunc := mkFn .i64 do
     let arr ← allocI64
     let sz ← load .i64 arr 8
     let res ← cI64 1
@@ -1027,11 +989,9 @@ def buildArrToList (rt : RtIds) : IrFunc :=
     label lbl_done
     callVoid rt.dec #[arr, c1]
     ret res
-    pure (#[(arr, .i64)] : Array (VReg × Ty))).run {}
-  { params := ps, retTy := .i64, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure #[(arr, .i64)]
 
-def buildArrPush (rt : RtIds) : IrFunc :=
-  let (ps, b) := (do
+def buildArrPush (rt : RtIds) : IrFunc := mkFn .i64 do
     let arr ← allocI64
     let val ← allocI64
     let sz ← load .i64 arr 8
@@ -1091,11 +1051,9 @@ def buildArrPush (rt : RtIds) : IrFunc :=
     callVoid rt.free #[arr]
     label lbl_ret
     ret na
-    pure (#[(arr, .i64), (val, .i64)] : Array (VReg × Ty))).run {}
-  { params := ps, retTy := .i64, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure #[(arr, .i64), (val, .i64)]
 
-def buildArrPop (rt : RtIds) : IrFunc :=
-  let (ps, b) := (do
+def buildArrPop (rt : RtIds) : IrFunc := mkFn .i64 do
     let arr ← allocI64
     let sz ← load .i64 arr 8
     let lbl_empty ← freshLbl
@@ -1136,11 +1094,9 @@ def buildArrPop (rt : RtIds) : IrFunc :=
     ret na
     label lbl_empty
     ret arr
-    pure (#[(arr, .i64)] : Array (VReg × Ty))).run {}
-  { params := ps, retTy := .i64, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure #[(arr, .i64)]
 
-def buildArrSwap (rt : RtIds) : IrFunc :=
-  let (ps, b) := (do
+def buildArrSwap (rt : RtIds) : IrFunc := mkFn .i64 do
     let arr ← allocI64
     let in_ ← allocI64
     let jn ← allocI64
@@ -1188,11 +1144,9 @@ def buildArrSwap (rt : RtIds) : IrFunc :=
     ret out
     label lbl_ret_arr
     ret arr
-    pure (#[(arr, .i64), (in_, .i64), (jn, .i64)] : Array (VReg × Ty))).run {}
-  { params := ps, retTy := .i64, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure #[(arr, .i64), (in_, .i64), (jn, .i64)]
 
-def buildStMkRef (rt : RtIds) : IrFunc :=
-  let (ps, b) := (do
+def buildStMkRef (rt : RtIds) : IrFunc := mkFn .i64 do
     let val ← allocI64
     let c16 ← cI64 16
     let r ← call rt.alloc #[c16]
@@ -1202,30 +1156,24 @@ def buildStMkRef (rt : RtIds) : IrFunc :=
     storeImm .u8 r 7 tagRef.toNat
     store .i64 r 8 val
     ret r
-    pure (#[(val, .i64)] : Array (VReg × Ty))).run {}
-  { params := ps, retTy := .i64, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure #[(val, .i64)]
 
-def buildStRefGet (rt : RtIds) : IrFunc :=
-  let (ps, b) := (do
+def buildStRefGet (rt : RtIds) : IrFunc := mkFn .i64 do
     let r ← allocI64
     let v ← load .i64 r 8
     emitIncInline rt v 1
     ret v
-    pure (#[(r, .i64)] : Array (VReg × Ty))).run {}
-  { params := ps, retTy := .i64, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure #[(r, .i64)]
 
-def buildStRefSwap : IrFunc :=
-  let (ps, b) := (do
+def buildStRefSwap : IrFunc := mkFn .i64 do
     let r ← allocI64
     let nv ← allocI64
     let old ← load .i64 r 8
     store .i64 r 8 nv
     ret old
-    pure (#[(r, .i64), (nv, .i64)] : Array (VReg × Ty))).run {}
-  { params := ps, retTy := .i64, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure #[(r, .i64), (nv, .i64)]
 
-def buildPanicCore : IrFunc :=
-  let (ps, b) := (do
+def buildPanicCore : IrFunc := mkFn .i64 do
     let dflt ← allocI64
     let msg ← allocI64
     let msz ← load .i64 msg 8
@@ -1234,11 +1182,9 @@ def buildPanicCore : IrFunc :=
     let fd2 ← cI64 2
     let _ ← syscall 1 #[fd2, ptr, len]
     ret dflt
-    pure (#[(dflt, .i64), (msg, .i64)] : Array (VReg × Ty))).run {}
-  { params := ps, retTy := .i64, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure #[(dflt, .i64), (msg, .i64)]
 
-def buildDbgSleep (rt : RtIds) : IrFunc :=
-  let (ps, b) := (do
+def buildDbgSleep (rt : RtIds) : IrFunc := mkFn .i64 do
     let ms ← allocI64
     let f ← allocI64
     let ts_off ← allocStack 16
@@ -1255,7 +1201,6 @@ def buildDbgSleep (rt : RtIds) : IrFunc :=
     let u ← cI64 1
     let r ← call (arrGetD rt.apply 0 0) #[f, u]
     ret r
-    pure (#[(ms, .i64), (f, .i64)] : Array (VReg × Ty))).run {}
-  { params := ps, retTy := .i64, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure #[(ms, .i64), (f, .i64)]
 
 end Martel.LeanIr

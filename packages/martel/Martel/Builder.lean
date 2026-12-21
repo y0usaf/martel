@@ -480,26 +480,18 @@ def tailCall (target : UInt32) (args : Array VReg) : BldM Unit := do
 
 @[inline] def retVoid : BldM Unit := emit (.ret none)
 
-def build (params : Array (VReg × Ty)) (retTy : Ty) (m : BldM Unit) : IrFunc :=
-  let ((), b) := m.run {}
+def mkFn (retTy : Ty) (m : BldM (Array (VReg × Ty))) : IrFunc :=
+  let (params, b) := m.run {}
   { params, retTy, vregClasses := b.vregClasses, vregTys := b.vregTys,
     insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs,
     stackBytes := b.stackBytes }
 
-def buildFn (nParams : Nat) (retTy : Ty) (f : Array VReg → BldM Unit) : IrFunc :=
-  let ((), b) := (do
-    let mut ps : Array VReg := Array.mkEmpty nParams
-    for _ in [0:nParams] do
-      ps := ps.push (← allocI64)
-    f ps).run {}
-  let params := Id.run do
-    let mut out : Array (VReg × Ty) := Array.mkEmpty nParams
-    for i in [0:nParams] do
-      out := out.push (⟨i.toUInt32⟩, .i64)
-    return out
-  { params, retTy, vregClasses := b.vregClasses, vregTys := b.vregTys,
-    insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs,
-    stackBytes := b.stackBytes }
+def buildFn (nParams : Nat) (retTy : Ty) (f : Array VReg → BldM Unit) : IrFunc := mkFn retTy do
+  let mut ps : Array VReg := Array.mkEmpty nParams
+  for _ in [0:nParams] do
+    ps := ps.push (← allocI64)
+  f ps
+  pure (ps.map fun v => (v, .i64))
 
 def emitHeapLock : BldM VReg := do
   let mtAddr ← leaBss bssMtFlag

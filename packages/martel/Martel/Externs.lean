@@ -315,14 +315,12 @@ def lookupNativeOverride (overrides : Array NativeOverrideDesc) (name : String) 
 def buildNativeOverride (kind : NativeOverrideKind) (rt : RtIds) : IrFunc :=
   match kind with
   | .ioReadBinFile =>
-    let (ps, b) := (do
+    mkFn .i64 do
       let p0 ← allocI64
       let p1 ← allocI64
       let r ← call rt.ioReadBinFileFast #[p0]
       ret r
-      pure (#[(p0, .i64), (p1, .i64)] : Array (VReg × Ty))).run {}
-    { params := ps, retTy := .i64, vregClasses := b.vregClasses, vregTys := b.vregTys,
-      insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+      pure #[(p0, .i64), (p1, .i64)]
   | .ttyTermCols => buildTtyTermCols rt
   | .ttyPollWinch => buildTtyPollWinch rt
   | .ttyReadByte => buildTtyReadByte rt

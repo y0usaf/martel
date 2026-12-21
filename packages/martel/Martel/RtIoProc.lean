@@ -133,7 +133,7 @@ def buildProcessSpawn (rt : RtIds) (ro : RodataPool) : IrFunc × RodataPool :=
   ro := ro'
   let (def_path, ro') := ro.internCStr "/usr/local/bin:/usr/bin:/bin"
   ro := ro'
-  let (ps, b) := (do
+  let f : IrFunc := mkFn .i64 do
       let sargs ← allocI64
       let stdio_cfg ← load .i64 sargs 8
       let cmd_str ← load .i64 sargs 16
@@ -574,12 +574,10 @@ def buildProcessSpawn (rt : RtIds) (ro : RodataPool) : IrFunc × RodataPool :=
       let c1_sc ← cI64 1
       callVoid rt.dec #[sargs, c1_sc]
       ret err_f
-      pure (#[(sargs, .i64)] : Array (VReg × Ty))).run {}
-  let f : IrFunc := { params := ps, retTy := .i64, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+      pure #[(sargs, .i64)]
   return (f, ro)
 
-def buildChildWait (rt : RtIds) : IrFunc :=
-  let (ps, b) := (do
+def buildChildWait (rt : RtIds) : IrFunc := mkFn .i64 do
     let child ← allocI64
     let pid ← load .i64 child 32
     let st_off ← allocStack 8
@@ -614,11 +612,9 @@ def buildChildWait (rt : RtIds) : IrFunc :=
     let ep ← cI64 1
     let err ← call rt.ioErrnoErr #[eno, ep]
     ret err
-    pure (#[(child, .i64)] : Array (VReg × Ty))).run {}
-  { params := ps, retTy := .i64, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure #[(child, .i64)]
 
-def buildChildKill (rt : RtIds) : IrFunc :=
-  let (ps, b) := (do
+def buildChildKill (rt : RtIds) : IrFunc := mkFn .i64 do
     let child ← allocI64
     let pid ← load .i64 child 32
     let sig9 ← cI64 9
@@ -626,11 +622,9 @@ def buildChildKill (rt : RtIds) : IrFunc :=
     let u ← cI64 1
     let ok ← call rt.ioMakeOk #[u]
     ret ok
-    pure (#[(child, .i64)] : Array (VReg × Ty))).run {}
-  { params := ps, retTy := .i64, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure #[(child, .i64)]
 
-def buildChildTakeStdin (rt : RtIds) : IrFunc :=
-  let (ps, b) := (do
+def buildChildTakeStdin (rt : RtIds) : IrFunc := mkFn .i64 do
     let child ← allocI64
     let h_in ← load .i64 child 8
     let h_out ← load .i64 child 16
@@ -666,11 +660,9 @@ def buildChildTakeStdin (rt : RtIds) : IrFunc :=
     store .i64 pair 16 child2
     let ok ← call rt.ioMakeOk #[pair]
     ret ok
-    pure (#[(child, .i64)] : Array (VReg × Ty))).run {}
-  { params := ps, retTy := .i64, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure #[(child, .i64)]
 
-def buildTaskTrampoline (rt : RtIds) : IrFunc :=
-  let (ps, b) := (do
+def buildTaskTrampoline (rt : RtIds) : IrFunc := mkFn .i64 do
     let task ← allocI64
     let clo ← load .i64 task 24
     let u ← cI64 1
@@ -688,11 +680,9 @@ def buildTaskTrampoline (rt : RtIds) : IrFunc :=
     let z ← cI64 0
     let _ ← syscall 202 #[faddr, op_wake, all, z, z, z]
     ret z
-    pure (#[(task, .i64)] : Array (VReg × Ty))).run {}
-  { params := ps, retTy := .i64, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure #[(task, .i64)]
 
-def buildAsTask (rt : RtIds) : IrFunc :=
-  let (ps, b) := (do
+def buildAsTask (rt : RtIds) : IrFunc := mkFn .i64 do
     let clo ← allocI64
     let mt_addr ← leaBss bssMtFlag
     let c1 ← cI64 1
@@ -716,11 +706,9 @@ def buildAsTask (rt : RtIds) : IrFunc :=
     let tid ← allocI64
     emit (.spawnThread tid tramp task stk_top)
     ret task
-    pure (#[(clo, .i64)] : Array (VReg × Ty))).run {}
-  { params := ps, retTy := .i64, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure #[(clo, .i64)]
 
-def buildTaskGet (rt : RtIds) : IrFunc :=
-  let (ps, b) := (do
+def buildTaskGet (rt : RtIds) : IrFunc := mkFn .i64 do
     let task ← allocI64
     let faddr ← ibinImm .add task 8
     let op_wait ← cI64 128
@@ -743,11 +731,9 @@ def buildTaskGet (rt : RtIds) : IrFunc :=
     label lbl_noinc
     callVoid rt.dec #[task, c1]
     ret res
-    pure (#[(task, .i64)] : Array (VReg × Ty))).run {}
-  { params := ps, retTy := .i64, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure #[(task, .i64)]
 
-def buildTaskState : IrFunc :=
-  let (ps, b) := (do
+def buildTaskState : IrFunc := mkFn .i64 do
     let task ← allocI64
     let done ← allocI64
     emit (.atomicLoad done { base := task, index := VReg.none, disp := I32.ofInt 8, scale := 1 })
@@ -758,11 +744,9 @@ def buildTaskState : IrFunc :=
     label lbl_fin
     let r2 ← cI64 2
     ret r2
-    pure (#[(task, .i64)] : Array (VReg × Ty))).run {}
-  { params := ps, retTy := .i64, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure #[(task, .i64)]
 
-def buildFgRun : IrFunc :=
-  let (ps, b) := (do
+def buildFgRun : IrFunc := mkFn .unit do
     let argv ← allocI64
     let envp ← allocI64
     let status_path ← load .i64 argv 16
@@ -834,11 +818,9 @@ def buildFgRun : IrFunc :=
     let c126 ← cI64 126
     let _ ← syscall 231 #[c126]
     retVoid
-    pure (#[(argv, .i64), (envp, .i64)] : Array (VReg × Ty))).run {}
-  { params := ps, retTy := .unit, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure #[(argv, .i64), (envp, .i64)]
 
-def buildFgCont : IrFunc :=
-  let (ps, b) := (do
+def buildFgCont : IrFunc := mkFn .unit do
     let status_path ← allocI64
     let pid_str ← allocI64
     let pid ← cI64 0
@@ -992,27 +974,21 @@ def buildFgCont : IrFunc :=
     let c2 ← cI64 2
     let _ ← syscall 231 #[c2]
     retVoid
-    pure (#[(status_path, .i64), (pid_str, .i64)] : Array (VReg × Ty))).run {}
-  { params := ps, retTy := .unit, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure #[(status_path, .i64), (pid_str, .i64)]
 
-def buildWinchHandler : IrFunc :=
-  let (ps, b) := (do
+def buildWinchHandler : IrFunc := mkFn .unit do
     let p ← leaBss bssWinchFlag
     let one ← cI64 1
     emit (.atomicAdd { base := p, index := VReg.none, disp := I32.ofInt 0, scale := 1 } one)
     retVoid
-    pure (#[] : Array (VReg × Ty))).run {}
-  { params := ps, retTy := .unit, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure #[]
 
-def buildRtSigreturn : IrFunc :=
-  let (ps, b) := (do
+def buildRtSigreturn : IrFunc := mkFn .unit do
     let _ ← syscall 15 #[]
     retVoid
-    pure (#[] : Array (VReg × Ty))).run {}
-  { params := ps, retTy := .unit, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure #[]
 
-def buildTtyTermCols (rt : RtIds) : IrFunc :=
-  let (ps, b) := (do
+def buildTtyTermCols (rt : RtIds) : IrFunc := mkFn .i64 do
     let w ← allocI64
     let ws_off ← allocStack 8
     let ws ← stackAddr ws_off
@@ -1046,11 +1022,9 @@ def buildTtyTermCols (rt : RtIds) : IrFunc :=
     let tagged ← ibinImm .or sh 1
     let ok ← call rt.ioMakeOk #[tagged]
     ret ok
-    pure (#[(w, .i64)] : Array (VReg × Ty))).run {}
-  { params := ps, retTy := .i64, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure #[(w, .i64)]
 
-def buildTtyPollWinch (rt : RtIds) : IrFunc :=
-  let (ps, b) := (do
+def buildTtyPollWinch (rt : RtIds) : IrFunc := mkFn .i64 do
     let w ← allocI64
     let p ← leaBss bssWinchFlag
     let cur ← allocI64
@@ -1067,11 +1041,9 @@ def buildTtyPollWinch (rt : RtIds) : IrFunc :=
     let t ← cI64 3
     let rt_ok ← call rt.ioMakeOk #[t]
     ret rt_ok
-    pure (#[(w, .i64)] : Array (VReg × Ty))).run {}
-  { params := ps, retTy := .i64, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure #[(w, .i64)]
 
-def buildTtyReadByte (rt : RtIds) : IrFunc :=
-  let (ps, b) := (do
+def buildTtyReadByte (rt : RtIds) : IrFunc := mkFn .i64 do
     let w ← allocI64
     let buf_off ← allocStack 8
     let buf ← stackAddr buf_off
@@ -1100,7 +1072,6 @@ def buildTtyReadByte (rt : RtIds) : IrFunc :=
     let tagged ← ibinImm .or sh 1
     let ok ← call rt.ioMakeOk #[tagged]
     ret ok
-    pure (#[(w, .i64)] : Array (VReg × Ty))).run {}
-  { params := ps, retTy := .i64, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure #[(w, .i64)]
 
 end Martel.LeanIr

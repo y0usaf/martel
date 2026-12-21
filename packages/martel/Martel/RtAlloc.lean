@@ -7,15 +7,12 @@ open Martel.Ir Bld
 def heapDirectMin : Int := 64 * 1024
 def heapDirectCache : Int := 2048 * 1024
 
-def buildIdentity1 : IrFunc :=
-  let (ps, b) := (do
+def buildIdentity1 : IrFunc := mkFn .i64 do
     let x ← allocI64
     ret x
-    pure (#[(x, .i64)] : Array (VReg × Ty))).run {}
-  { params := ps, retTy := .i64, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure #[(x, .i64)]
 
-def buildAlloc : IrFunc :=
-  let (ps, b) := (do
+def buildAlloc : IrFunc := mkFn .i64 do
     let raw_sz ← allocI64
     let sz_tmp ← ibinImm .add raw_sz 15
     let sz ← ibinImm .and sz_tmp (-16)
@@ -143,11 +140,9 @@ def buildAlloc : IrFunc :=
     emitHeapUnlock dlocked
     let hobj ← ibinImm .add dp 16
     ret hobj
-    pure (#[(raw_sz, .i64)] : Array (VReg × Ty))).run {}
-  { params := ps, retTy := .i64, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure #[(raw_sz, .i64)]
 
-def buildFree : IrFunc :=
-  let (ps, b) := (do
+def buildFree : IrFunc := mkFn .unit do
     let obj ← allocI64
     let lbl_ret ← freshLbl
     brCmpImm .eq obj 0 lbl_ret
@@ -215,11 +210,9 @@ def buildFree : IrFunc :=
     emitHeapUnlock locked
     label lbl_ret
     retVoid
-    pure (#[(obj, .i64)] : Array (VReg × Ty))).run {}
-  { params := ps, retTy := .unit, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure #[(obj, .i64)]
 
-def buildDel (rt : RtIds) : IrFunc :=
-  let (ps, b) := (do
+def buildDel (rt : RtIds) : IrFunc := mkFn .unit do
     let obj ← allocI64
     let lbl_ret ← freshLbl
     brCmpImm .eq obj 0 lbl_ret
@@ -230,11 +223,9 @@ def buildDel (rt : RtIds) : IrFunc :=
     callVoid rt.free #[obj]
     label lbl_ret
     retVoid
-    pure (#[(obj, .i64)] : Array (VReg × Ty))).run {}
-  { params := ps, retTy := .unit, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure #[(obj, .i64)]
 
-def buildAllocHandle (rt : RtIds) : IrFunc :=
-  let (ps, b) := (do
+def buildAllocHandle (rt : RtIds) : IrFunc := mkFn .i64 do
     let fd ← allocI64
     let closeable ← allocI64
     let c24 ← cI64 24
@@ -246,11 +237,9 @@ def buildAllocHandle (rt : RtIds) : IrFunc :=
     store .i64 h 8 fd
     store .i64 h 16 closeable
     ret h
-    pure (#[(fd, .i64), (closeable, .i64)] : Array (VReg × Ty))).run {}
-  { params := ps, retTy := .i64, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure #[(fd, .i64), (closeable, .i64)]
 
-def buildInc : IrFunc :=
-  let (ps, b) := (do
+def buildInc : IrFunc := mkFn .unit do
     let obj ← allocI64
     let n ← allocI64
     let lbl_ret ← freshLbl
@@ -271,8 +260,7 @@ def buildInc : IrFunc :=
     emit (.atomicAdd { base := obj, index := VReg.none, disp := I32.ofInt 0, scale := 1 } d2)
     label lbl_ret
     retVoid
-    pure (#[(obj, .i64), (n, .i64)] : Array (VReg × Ty))).run {}
-  { params := ps, retTy := .unit, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure #[(obj, .i64), (n, .i64)]
 
 def emitDecFields (rt : RtIds) (obj : VReg) (count : VReg) (disp : Int) (mt : VReg) : BldM Unit := do
   let c1 ← cI64 1
@@ -301,8 +289,7 @@ def emitDecFields (rt : RtIds) (obj : VReg) (count : VReg) (disp : Int) (mt : VR
   jmp lbl_loop
   label lbl_done
 
-def buildDec (rt : RtIds) : IrFunc :=
-  let (ps, b) := (do
+def buildDec (rt : RtIds) : IrFunc := mkFn .unit do
     let obj ← allocI64
     let n ← allocI64
     let lbl_top ← freshLbl
@@ -413,21 +400,17 @@ def buildDec (rt : RtIds) : IrFunc :=
     callVoid rt.free #[obj]
     label lbl_ret
     retVoid
-    pure (#[(obj, .i64), (n, .i64)] : Array (VReg × Ty))).run {}
-  { params := ps, retTy := .unit, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure #[(obj, .i64), (n, .i64)]
 
-def buildMemoSet (rt : RtIds) : IrFunc :=
-  let (ps, b) := (do
+def buildMemoSet (rt : RtIds) : IrFunc := mkFn .i64 do
     let v ← allocI64
     let slot ← allocI64
     callVoid rt.markPersistent #[v]
     store .i64 slot 0 v
     ret v
-    pure (#[(v, .i64), (slot, .i64)] : Array (VReg × Ty))).run {}
-  { params := ps, retTy := .i64, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure #[(v, .i64), (slot, .i64)]
 
-def buildMarkPersistent (rt : RtIds) : IrFunc :=
-  let (ps, b) := (do
+def buildMarkPersistent (rt : RtIds) : IrFunc := mkFn .unit do
     let obj ← allocI64
     let lbl_ret ← freshLbl
     brCmpImm .eq obj 0 lbl_ret
@@ -475,11 +458,9 @@ def buildMarkPersistent (rt : RtIds) : IrFunc :=
     jmp lbl_aloop
     label lbl_ret
     retVoid
-    pure (#[(obj, .i64)] : Array (VReg × Ty))).run {}
-  { params := ps, retTy := .unit, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure #[(obj, .i64)]
 
-def buildIsShared : IrFunc :=
-  let (ps, b) := (do
+def buildIsShared : IrFunc := mkFn .i64 do
     let obj ← allocI64
     let lbl_shared ← freshLbl
     brCmpImm .eq obj 0 lbl_shared
@@ -491,11 +472,9 @@ def buildIsShared : IrFunc :=
     label lbl_shared
     let one ← cI64 1
     ret one
-    pure (#[(obj, .i64)] : Array (VReg × Ty))).run {}
-  { params := ps, retTy := .i64, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure #[(obj, .i64)]
 
-def buildReset (rt : RtIds) : IrFunc :=
-  let (ps, b) := (do
+def buildReset (rt : RtIds) : IrFunc := mkFn .i64 do
     let obj ← allocI64
     let nobjs ← allocI64
     let shared ← call rt.isShared #[obj]
@@ -519,11 +498,9 @@ def buildReset (rt : RtIds) : IrFunc :=
     callVoid rt.dec #[obj, c1b]
     let z ← cI64 0
     ret z
-    pure (#[(obj, .i64), (nobjs, .i64)] : Array (VReg × Ty))).run {}
-  { params := ps, retTy := .i64, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure #[(obj, .i64), (nobjs, .i64)]
 
-def buildAllocCtor (rt : RtIds) : IrFunc :=
-  let (ps, b) := (do
+def buildAllocCtor (rt : RtIds) : IrFunc := mkFn .i64 do
     let tag ← allocI64
     let nobjs ← allocI64
     let total_bytes ← allocI64
@@ -535,8 +512,7 @@ def buildAllocCtor (rt : RtIds) : IrFunc :=
     store .u8 ptr 6 nobjs
     store .u8 ptr 7 tag
     ret ptr
-    pure (#[(tag, .i64), (nobjs, .i64), (total_bytes, .i64)] : Array (VReg × Ty))).run {}
-  { params := ps, retTy := .i64, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure #[(tag, .i64), (nobjs, .i64), (total_bytes, .i64)]
 
 def buildApplyN (rt : RtIds) (n : Nat) (papArities : Array Nat) : IrFunc :=
   let arities := Id.run do
@@ -551,7 +527,7 @@ def buildApplyN (rt : RtIds) (n : Nat) (papArities : Array Nat) : IrFunc :=
         dedup := dedup.push v
     return dedup
   let maxArity := arities.foldl Nat.max (Nat.max 8 n)
-  let (ps, b) := (do
+  mkFn .i64 do
     let clo ← allocI64
     let mut newArgs : Array VReg := Array.mkEmpty n
     let mut params : Array (VReg × Ty) := #[(clo, .i64)]
@@ -658,8 +634,6 @@ def buildApplyN (rt : RtIds) (n : Nat) (papArities : Array Nat) : IrFunc :=
         let a := arrGetD newArgs k VReg.none
         cur ← call (arrGetD rt.apply 0 0) #[cur, a]
       ret cur
-    pure params).run {}
-  { params := ps, retTy := .i64, vregClasses := b.vregClasses, vregTys := b.vregTys,
-    insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure params
 
 end Martel.LeanIr

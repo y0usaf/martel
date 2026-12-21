@@ -4,8 +4,7 @@ namespace Martel.LeanIr
 
 open Martel.Ir Bld
 
-def buildUsizeRepr (rt : RtIds) : IrFunc :=
-  let (ps, b) := (do
+def buildUsizeRepr (rt : RtIds) : IrFunc := mkFn .i64 do
     let val ← allocI64
     let buf_off ← allocStack 32
     let buf ← stackAddr buf_off
@@ -40,7 +39,6 @@ def buildUsizeRepr (rt : RtIds) : IrFunc :=
     let len ← ibin .sub c24 pos
     let s ← call rt.strFromBuf #[start, len]
     ret s
-    pure (#[(val, .i64)] : Array (VReg × Ty))).run {}
-  { params := ps, retTy := .i64, vregClasses := b.vregClasses, vregTys := b.vregTys, insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure #[(val, .i64)]
 
 end Martel.LeanIr

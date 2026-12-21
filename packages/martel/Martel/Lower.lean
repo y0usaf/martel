@@ -154,7 +154,7 @@ def tryMatchByteCount (name : String) (params : Array Param) (body : FnBody) : O
   some { bufI, targetI, idxI, lenI, accI }
 
 def emitAvx512ByteCount (params : Array Param) (pat : ByteCountPat) : IrFunc :=
-  let (ps, b) := (do
+  mkFn .i64 do
     let mut pSig : Array (VReg × Ty) := Array.mkEmpty params.size
     let mut pVregs : Array VReg := Array.mkEmpty params.size
     for _ in [0:params.size] do
@@ -221,9 +221,7 @@ def emitAvx512ByteCount (params : Array Param) (pat : ByteCountPat) : IrFunc :=
     setDepth 0
     label lblDone
     ret acc
-    pure pSig).run {}
-  { params := ps, retTy := .i64, vregClasses := b.vregClasses, vregTys := b.vregTys,
-    insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure pSig
 
 structure ByteFindPat where
   bufI : Nat
@@ -285,7 +283,7 @@ def tryMatchByteFind (name : String) (params : Array Param) (body : FnBody) : Op
   some { bufI, targetI, idxI, lenI }
 
 def emitAvx512ByteFind (params : Array Param) (pat : ByteFindPat) : IrFunc :=
-  let (ps, b) := (do
+  mkFn .i64 do
     let mut pSig : Array (VReg × Ty) := Array.mkEmpty params.size
     let mut pVregs : Array VReg := Array.mkEmpty params.size
     for _ in [0:params.size] do
@@ -340,9 +338,7 @@ def emitAvx512ByteFind (params : Array Param) (pat : ByteFindPat) : IrFunc :=
     ret idx
     label lblNotfound
     ret lenR
-    pure pSig).run {}
-  { params := ps, retTy := .i64, vregClasses := b.vregClasses, vregTys := b.vregTys,
-    insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes }
+    pure pSig
 
 structure LowerEnv where
   fnName : String
@@ -847,7 +843,7 @@ def buildEntryMain (entryId : UInt32) (entryArity : Nat) (initFns : Array (UInt3
     fgRunLit := r1
     fgContLit := r2
     ro := ro2
-  let (ps, b) := (do
+  let irf : IrFunc := mkFn .i64 do
     let argc ← allocI64
     let argv ← alloc .i64
     let envp ← allocI64
@@ -972,11 +968,7 @@ def buildEntryMain (entryId : UInt32) (entryArity : Nat) (initFns : Array (UInt3
     label lblErr
     let c1e ← cI64 1
     ret c1e
-    pure (#[(argc, .i64), (argv, .i64), (envp, .i64)] : Array (VReg × Ty))).run {}
-  let irf : IrFunc := {
-    params := ps, retTy := .i64, vregClasses := b.vregClasses, vregTys := b.vregTys,
-    insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes
-  }
+    pure #[(argc, .i64), (argv, .i64), (envp, .i64)]
   return (irf, ro)
 
 mutual
@@ -998,6 +990,25 @@ def collectPaps (out : HSet String) : FnBody → HSet String
   | _ => out
   termination_by b => sizeOf b
 end
+
+def fnRefsGo (insts : Array Inst) (i : Nat) (seen : Array Bool) (work : Array Nat) : Array Bool × Array Nat :=
+  if h : i < insts.size then
+    match insts[i] with
+    | .call _ _ t _ _ | .tailCall t _ _ | .leaFunc _ t =>
+      if arrGetD seen t.toNat true then fnRefsGo insts (i + 1) seen work
+      else fnRefsGo insts (i + 1) (aset seen t.toNat true) (work.push t.toNat)
+    | _ => fnRefsGo insts (i + 1) seen work
+  else (seen, work)
+  termination_by insts.size - i
+
+def liveFns (funcs : Array IrFunc) : Nat → Array Bool → Array Nat → Array Bool
+  | 0, seen, _ => seen
+  | fuel + 1, seen, work =>
+    match work.back? with
+    | none => seen
+    | some f =>
+      let (seen, work) := fnRefsGo (arrGetD funcs f {}).insts 0 seen work.pop
+      liveFns funcs fuel seen work
 
 structure CompileOpts where
   entry : Option String := none
@@ -1120,15 +1131,18 @@ def lowerModule (mod0 : Module) (opts : CompileOpts := {}) : Except String Lower
   ro := ro3
   let mainId := funcs.size.toUInt32
   funcs := funcs.push mainFn
+  let live := liveFns funcs (funcs.size + 1) (aset (arrReplicate funcs.size false) mainId.toNat true) #[mainId.toNat]
   if opts.optimize then
     for i in [0:funcs.size] do
-      let (optF, _) := optimizeIr (arrGetD funcs i {})
-      funcs := arrSet funcs i optF
+      if arrGetD live i false then
+        let f := arrGetD funcs i {}
+        funcs := arrSet funcs i {}
+        funcs := arrSet funcs i (optimizeIr f).1
   let bssLen := ((nextMemo.toNat + 63) / 64) * 64
   let leanIds : HSet Nat := fnIds.fold (fun s _ id => s.insert id.toNat) {}
   let mut first : Array Nat := #[]
   for i in [0:funcs.size] do
-    if !leanIds.contains i && i != mainId.toNat then
+    if arrGetD live i false && !leanIds.contains i && i != mainId.toNat then
       first := first.push i
   let nRt := first.size
   first := first.push mainId.toNat
@@ -1137,7 +1151,7 @@ def lowerModule (mod0 : Module) (opts : CompileOpts := {}) : Except String Lower
   let lay := hotOrder mod1 fnIdsNat funcs.size entryName first
   pure {
     funcs, rodata := ro.bytes.toByteArray, bssLen, mainId,
-    rtStubsVal := rtStubs rt, order := lay.order, nRt
+    rtStubsVal := rtStubs rt, order := lay.order.filter (arrGetD live · false), nRt
     names := fnIds.fold (fun a k v => arrSet a v.toNat k) (arrReplicate funcs.size "")
   }
 
