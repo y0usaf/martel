@@ -81,6 +81,12 @@ lake env packages/martel/.lake/build/bin/martel-ir-export \
 packages/martel/.lake/build/bin/martel lean-build /tmp/cleanker.lir -o /tmp/cleanker
 ```
 
+### Compare `leash` with Bash on bytes and stdin
+
+```sh
+lake env lean --run packages/leash/scripts/Parity.lean /path/to/leash
+```
+
 ### Build OS images & run all 7 verification gates
 
 ```sh
