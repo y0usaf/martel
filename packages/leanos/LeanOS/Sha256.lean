@@ -91,7 +91,4 @@ def toHex (bs : ByteArray) : String :=
 
 def hexDigest (data : ByteArray) : String := toHex (digest data)
 
-def hexFile (path : System.FilePath) : IO String := do
-  return hexDigest (← IO.FS.readBinFile path)
-
 end LeanOS.Sha256

@@ -131,14 +131,6 @@ def dstVec : Loc → UInt8
   | .reg r => r
   | .spill _ => vecScratchA
 
-def loadMask (loc : Loc) : AsmM UInt8 :=
-  match loc with
-  | .reg k => pure k
-  | .spill off => do
-    movRM64 gprScratchA (Mem.at 4 off)
-    kmovqKGpr maskScratch gprScratchA
-    pure maskScratch
-
 def findFreeMove (buf : Array (UInt8 × UInt8)) (n i : Nat) : Nat → Option Nat
   | 0 => none
   | f + 1 =>
@@ -953,7 +945,7 @@ def emitRtStubs (rc : RtStubs) (rcUsed : UInt64) : AsmM Unit := do
 def emitProgram (funcs : Array IrFunc) (order : Array Nat) (nRt : Nat) (mainId : UInt32)
     (mainPlen : UInt8) (rc : Option RtStubs) (rodata : ByteArray) (bssLen : Nat) :
     Except String (ByteArray × Nat × Array FuncStat) :=
-  let estCode := funcs.size * 96 + 4096
+  let estCode := funcs.foldl (fun n f => n + f.insts.size * 8) 65536
   let a0 := Asm.new rtLabelCount funcs.size estCode
   let prog : AsmM (ByteArray × Nat × Array FuncStat) := do
     let mut fl : EmitFlags := 0

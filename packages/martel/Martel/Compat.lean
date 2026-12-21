@@ -3,9 +3,6 @@ namespace Martel
 @[inline] def arrGetD {α : Type} (a : @& Array α) (i : Nat) (d : α) : α :=
   if h : i < a.size then a[i] else d
 
-@[inline] def arrGet! {α : Type} [Inhabited α] (a : @& Array α) (i : Nat) : α :=
-  if h : i < a.size then a[i] else default
-
 @[inline] def arrSet {α : Type} (a : Array α) (i : Nat) (v : α) : Array α :=
   if h : i < a.size then a.set i v h else a
 
@@ -22,14 +19,6 @@ def arrMap {α β : Type} (a : Array α) (f : α → β) : Array β := Id.run do
   for i in [0:a.size] do
     if h : i < a.size then
       out := out.push (f a[i])
-  return out
-
-def arrFilter {α : Type} (a : Array α) (p : α → Bool) : Array α := Id.run do
-  let mut out : Array α := #[]
-  for i in [0:a.size] do
-    if h : i < a.size then
-      let x := a[i]
-      if p x then out := out.push x
   return out
 
 def arrZipIdx {α : Type} (a : Array α) : Array (α × Nat) := Id.run do
@@ -120,7 +109,6 @@ namespace I64
 @[inline] def lor (a b : I64) : I64 := ⟨a.bits ||| b.bits⟩
 @[inline] def lxor (a b : I64) : I64 := ⟨a.bits ^^^ b.bits⟩
 @[inline] def shl (a b : I64) : I64 := ⟨a.bits <<< (b.bits &&& 63)⟩
-@[inline] def shrU (a b : I64) : I64 := ⟨a.bits >>> (b.bits &&& 63)⟩
 @[inline] def shrS (a b : I64) : I64 :=
   let s := b.bits &&& 63
   if s == 0 then a
@@ -197,25 +185,11 @@ def withCap (n : Nat) : ByteBuf := ⟨Array.mkEmpty n⟩
     |>.push (v >>> 56).toUInt8⟩
 def pushList (b : ByteBuf) (xs : List UInt8) : ByteBuf :=
   ⟨xs.foldl Array.push b.data⟩
-def pushBytes (b : ByteBuf) (bs : ByteArray) : ByteBuf := Id.run do
-  let mut d := b.data
-  for i in [0:bs.size] do
-    if h : i < bs.size then
-      d := d.push bs[i]
-  return ⟨d⟩
 def pushZeros (b : ByteBuf) (n : Nat) : ByteBuf := Id.run do
   let mut d := b.data
   for _ in [0:n] do
     d := d.push 0
   return ⟨d⟩
-@[inline] def setU8 (b : ByteBuf) (pos : Nat) (v : UInt8) : ByteBuf :=
-  ⟨arrSet b.data pos v⟩
-@[inline] def setU32 (b : ByteBuf) (pos : Nat) (v : UInt32) : ByteBuf :=
-  let d := arrSet b.data pos v.toUInt8
-  let d := arrSet d (pos + 1) (v >>> 8).toUInt8
-  let d := arrSet d (pos + 2) (v >>> 16).toUInt8
-  let d := arrSet d (pos + 3) (v >>> 24).toUInt8
-  ⟨d⟩
 @[inline] def toByteArray (b : ByteBuf) : ByteArray := ByteArray.mk b.data
 
 end ByteBuf
@@ -344,20 +318,6 @@ def eraseShift {κ ν : Type} [FastHash κ] (cap mask : Nat) :
       else
         eraseShift cap mask f b hole ((cur + 1) &&& mask)
 
-def erase {κ ν : Type} [BEq κ] [FastHash κ] (m : HMap κ ν) (k : κ) : HMap κ ν :=
-  let ⟨buckets, sz⟩ := m
-  let cap := buckets.size
-  if cap == 0 then ⟨buckets, sz⟩
-  else
-    let mask := cap - 1
-    let idx := ((FastHash.fhash k) &&& mask.toUInt64).toNat
-    match eraseFind buckets mask k cap idx with
-    | none => ⟨buckets, sz⟩
-    | some hole0 =>
-      let b := arrSet buckets hole0 none
-      let b := eraseShift cap mask cap b hole0 ((hole0 + 1) &&& mask)
-      ⟨b, sz - 1⟩
-
 def fold {κ ν α : Type} (m : HMap κ ν) (f : α → κ → ν → α) (init : α) : α := Id.run do
   let mut acc := init
   for i in [0:m.buckets.size] do
@@ -464,7 +424,6 @@ structure I32 where
 
 namespace I32
 
-@[inline] def ofUInt32 (u : UInt32) : I32 := ⟨u⟩
 @[inline] def toUInt32 (x : I32) : UInt32 := x.bits
 @[inline] def ofNat (n : Nat) : I32 := ⟨n.toUInt32⟩
 @[inline] def ofInt (n : Int) : I32 :=
@@ -530,20 +489,11 @@ instance : ToString I16 := ⟨toDecString⟩
 end I16
 
 @[inline] def I64.toI32 (x : I64) : I32 := I32.ofI64 x
-@[inline] def I64.toI16 (x : I64) : I16 := I16.ofI64 x
-@[inline] def I32.toInt64 (x : I32) : I64 := x.toI64
-
 def ByteBuf.appendBuf (a b : ByteBuf) : ByteBuf := Id.run do
   let mut d := a.data
   for i in [0:b.data.size] do
     if h : i < b.data.size then
       d := d.push b.data[i]
   return ⟨d⟩
-
-def ByteBuf.orU8 (b : ByteBuf) (pos : Nat) (v : UInt8) : ByteBuf :=
-  ⟨arrSet b.data pos (arrGetD b.data pos 0 ||| v)⟩
-
-def ByteBuf.getU8 (b : ByteBuf) (pos : Nat) : UInt8 :=
-  arrGetD b.data pos 0
 
 end Martel

@@ -34,7 +34,6 @@ def ne : UInt8 := 0x5
 def be : UInt8 := 0x6
 def a : UInt8 := 0x7
 def p : UInt8 := 0xa
-def np : UInt8 := 0xb
 def l : UInt8 := 0xc
 def ge : UInt8 := 0xd
 def le : UInt8 := 0xe

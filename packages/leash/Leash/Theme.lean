@@ -407,12 +407,6 @@ def Theme.paintOkBadge (t : Theme) (s : String) : String :=
   | .none => s
   | _ => t.paintBold t.ok s
 
-def Theme.paintAccentBadge (t : Theme) (s : String) : String :=
-  match t.mode with
-  | .none => s
-  | .ansi16 => if s.isEmpty then "" else boldM .ansi16 ++ sgr 44 ++ sgr 97 ++ s ++ resetM .ansi16
-  | .truecolor => if s.isEmpty then "" else boldM .truecolor ++ bgTruecolor (RGB.ofHex "#1D4ED8") ++ fgTruecolor pillWhite ++ s ++ resetM .truecolor
-
 def Theme.paintInfoBadge (t : Theme) (s : String) : String :=
   match t.mode with
   | .none => s
@@ -484,9 +478,6 @@ def rep (s : String) (n : Nat) : String :=
 
 def padRight (s : String) (w : Nat) : String :=
   s ++ spaces (w - visibleLen s)
-
-def padLeft (s : String) (w : Nat) : String :=
-  spaces (w - visibleLen s) ++ s
 
 def truncLoop (budget : Nat) (inEsc : Bool) (acc : List Char) : List Char → List Char
   | [] => acc

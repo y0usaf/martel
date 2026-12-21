@@ -382,9 +382,6 @@ def isNoop : Inst → Bool
   | .mov d s _ => d == s
   | _ => false
 
-def succNeed (blocks : Array Block) (needIn : Array (Array Nat)) (b : Block) (ls : SparseSet) : SparseSet :=
-  b.succs.foldl (fun s x => if x < blocks.size then s.addAll (arrGetD needIn x #[]) else s) ls
-
 def blockPreds (blocks : Array Block) : Array Nat × Array Nat := Id.run do
   let nb := blocks.size
   let mut cnt : Array Nat := arrReplicate (nb + 1) 0

@@ -45,16 +45,6 @@ def isEmptyGo (w : Array UInt64) (i : Nat) : Nat → Bool
 
 def isEmpty (b : Bits) : Bool := isEmptyGo b.words 0 b.words.size
 
-def foldSet {α : Type} (b : Bits) (f : α → Nat → α) (init : α) : α := Id.run do
-  let mut acc := init
-  for wi in [0:b.words.size] do
-    let w := arrGetD b.words wi 0
-    if w != 0 then
-      for k in [0:64] do
-        if ((w >>> k.toUInt64) &&& 1) != 0 then
-          acc := f acc (wi * 64 + k)
-  return acc
-
 end Bits
 
 structure SparseSet where
@@ -80,12 +70,6 @@ def remove (ls : SparseSet) (v : Nat) : SparseSet :=
     let list := aset ls.list (p - 1) last
     let pos := aset ls.pos last p
     ⟨aset pos v 0, list.pop⟩
-
-def addAll (ls : SparseSet) (xs : Array Nat) : SparseSet := Id.run do
-  let mut s := ls
-  for x in xs do
-    s := s.add x
-  return s
 
 def clear (ls : SparseSet) : SparseSet := Id.run do
   let mut pos := ls.pos

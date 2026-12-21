@@ -106,9 +106,6 @@ def sha256Hex (data : ByteArray) : String :=
 def sha256Str (s : String) : String :=
   sha256Hex s.toUTF8
 
-def sha256File (path : System.FilePath) : IO String := do
-  return sha256Hex (← IO.FS.readBinFile path)
-
 def strictLeanOptions : Array String := #[
   "warningAsError=true",
   "linter.unusedVariables=true",

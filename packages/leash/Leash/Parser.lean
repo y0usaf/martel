@@ -2,9 +2,6 @@ import Leash.Config
 
 namespace Leash.Parser
 
-def isSpaceChar (c : Char) : Bool :=
-  c == ' ' || c == '\t' || c == '\r' || c == '\n'
-
 def splitEq (s : String) : Option (String × String) :=
   let rec go (acc : List Char) : List Char → Option (String × String)
     | [] => none
@@ -63,17 +60,6 @@ def tokenizeAux : List Char → Option Char → List Char → List String → Ex
 
 def tokenize (s : String) : Except String (List String) :=
   tokenizeAux s.toList none [] []
-
-def firstToken (line : String) : String :=
-  let t := line.trimAscii.toString
-  match tokenize t with
-  | .ok (hd :: _) => hd
-  | _ =>
-    String.ofList (t.toList.takeWhile (fun c => !isSpaceChar c))
-
-def isQuotedBuiltinCmd (line : String) : Bool :=
-  let ft := firstToken line
-  ft == "write" || ft == "patch"
 
 def parseGrepFlags (args : List String) : Bool × Bool × Bool × List String :=
   let rec go (ci ln co : Bool) : List String → Bool × Bool × Bool × List String

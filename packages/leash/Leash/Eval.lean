@@ -1403,24 +1403,6 @@ def restoreLocalArrays (s : ReplState) (frame : List (String × Option SparseArr
     | some arr => setArraySparse st k arr
     | none => unsetArray st k) s
 
-def evalLocalArgs (s : ReplState) (args : List String) : Except String ReplState :=
-  if s.locals.isEmpty then
-    .error "local: can only be used in a function"
-  else
-    args.foldlM (fun st arg =>
-      match splitEq arg with
-      | some (k, v) =>
-        if Leash.ShellParse.isValidVarName k then
-          let st1 := saveLocalBinding st k
-          .ok (assignShellVar st1 k v)
-        else
-          .error s!"local: invalid identifier: {k}"
-      | none =>
-        if Leash.ShellParse.isValidVarName arg then
-          .ok (saveLocalBinding st arg)
-        else
-          .error s!"local: invalid identifier: {arg}") s
-
 def evalPrintfFast (fmt : String) (args : List String) : Option String :=
   let rec fmtOnce (cs : List Char) (as : List String) (acc : List Char) : Option (List Char × List String) :=
     match cs with

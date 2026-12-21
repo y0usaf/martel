@@ -151,42 +151,6 @@ def splitAtChar (sep : Char) (cs : List Char) : Option (List Char × List Char) 
   | (a, _ :: b) => some (a, b)
   | _ => Option.none
 
-def allDigits (cs : List Char) : Bool := !cs.isEmpty && cs.all Char.isDigit
-
-def parseGrepLine (s : String) : Option String × Option String × String :=
-  match splitAtChar ':' s.toList with
-  | some (a, rest) =>
-    if allDigits a then (Option.none, some (String.ofList a), String.ofList rest)
-    else
-      match splitAtChar ':' rest with
-      | some (b, rest2) =>
-        if allDigits b then (some (String.ofList a), some (String.ofList b), String.ofList rest2)
-        else (Option.none, Option.none, s)
-      | Option.none => (Option.none, Option.none, s)
-  | Option.none => (Option.none, Option.none, s)
-
-def markMatches (t : Theme) (pat text : String) : String :=
-  if pat.isEmpty then t.paintText text
-  else
-    let parts := text.splitOn pat
-    String.intercalate (t.paintMatch pat) (parts.map (t.paintText))
-
-def renderGrep (t : Theme) (pat : String) (lines : List String) (width : Nat) : String :=
-  let parsed := lines.map parseGrepLine
-  let numW := parsed.foldl (fun acc (_, n, _) => max acc ((n.getD "").length)) 0
-  let fileW := parsed.foldl (fun acc (f, _, _) => max acc ((f.getD "").length)) 0
-  let files := (parsed.filterMap (fun (f, _, _) => f)).eraseDups.length
-  let row := fun (p : Option String × Option String × String) =>
-    let (f, n, txt) := p
-    let fcol := if fileW == 0 then "" else padRight (t.paint t.accent2 (f.getD "")) fileW ++ "  "
-    let ncol := if numW == 0 then "" else padLeft (t.paint t.muted (n.getD "")) numW ++ " " ++ edge t t.sy.sep ++ " "
-    boxRow t (fcol ++ ncol ++ markMatches t pat (clean txt.trimAsciiStart.toString)) width
-  let n := lines.length
-  let noun := if n == 1 then "match" else "matches"
-  let foot := if files > 1 then t.paint t.muted s!"{n} {noun} {t.sy.dot} {files} files" else ""
-  unlines ([boxTop t (t.paintTextBold "grep" ++ " " ++ t.paintBold t.accent pat) (t.paintAccentBadge s!" {n} ") width] ++
-    parsed.map row ++ [boxBottom t foot width])
-
 def renderSysCard (t : Theme) (title : String) (kv : List (String × String)) (width : Nat) : String :=
   let kw := kv.foldl (fun acc (k, _) => max acc (visibleLen k)) 0
   let rows := kv.map fun (k, v) =>
@@ -261,12 +225,6 @@ def helpRow (line : String) : Option (List String) :=
   else
     let (a, b) := splitTwoSpace [] cs
     some [String.ofList a, String.ofList (b.dropWhile (· == ' '))]
-
-def lsKind (name : String) : String × String :=
-  if name.endsWith "/" then ("dir", "directory")
-  else if name.endsWith ".lean" then ("lean", "Lean 4 source")
-  else if name.endsWith ".md" then ("md", "markdown")
-  else ("file", "file")
 
 def paintStderr (t : Theme) (stderr : String) : String :=
   if stderr.isEmpty then ""

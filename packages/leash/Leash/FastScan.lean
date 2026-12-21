@@ -548,29 +548,6 @@ decreasing_by
   · change limit.toNat - (hit + 1).toNat < limit.toNat - pos.toNat
     omega
 
-def grepFastEmit (buf pat : ByteArray) (lineNum : Bool) (out : IO.FS.Stream) : IO USize := do
-  let len := buf.usize
-  let plen := pat.usize
-  have hlen : len.toNat ≤ buf.size := by
-    change buf.size % USize.size ≤ buf.size
-    exact Nat.mod_le _ _
-  have hplen : plen.toNat ≤ pat.size := by
-    change pat.size % USize.size ≤ pat.size
-    exact Nat.mod_le _ _
-  if hp0 : plen == 0 then
-    return 0
-  else if hlt : len < plen then
-    return 0
-  else
-    have hplen_pos : 0 < plen.toNat := usize_pos_of_ne_zero (by simpa using hp0)
-    have hz0 : (0 : USize).toNat = 0 := USize.toNat_zero
-    let limit := len - plen + 1
-    let first := pat.uget 0 (by omega)
-    if hok : limit.toNat ≤ len.toNat ∧ limit.toNat + plen.toNat ≤ USize.size ∧ limit.toNat + plen.toNat ≤ buf.size + 1 then
-      grepFastEmitLoop buf pat first 0 limit len plen lineNum 1 0 (Nat.zero_le _) hok.1 hok.2.1 hok.2.2 hlen hplen hplen_pos (Nat.zero_le _) out 0
-    else
-      return 0
-
 def grepFastLinesLoop (buf pat : ByteArray) (first : UInt8) (pos limit len plen : USize)
     (lineNum : Bool) (curLine : USize) (lastLinePos : USize)
     (hpos : pos.toNat ≤ limit.toNat)

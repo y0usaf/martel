@@ -200,10 +200,6 @@ def Inst.defV : Inst → VReg
   | .atomicAdd _ val => val
   | i => i.dstV
 
-@[inline] def Inst.dst? (i : Inst) : Option VReg :=
-  let d := i.dstV
-  if d.isSome then some d else none
-
 @[inline] def Inst.def? (i : Inst) : Option VReg :=
   let d := i.defV
   if d.isSome then some d else none

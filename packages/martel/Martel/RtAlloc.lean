@@ -5,12 +5,7 @@ namespace Martel.LeanIr
 open Martel.Ir Bld
 
 def heapDirectMin : Int := 64 * 1024
-def heapDirectCache : Int := 2048 * 1024
-
-def buildIdentity1 : IrFunc := mkFn .i64 do
-    let x ← allocI64
-    ret x
-    pure #[(x, .i64)]
+def heapDirectCache : Int := 16384 * 1024
 
 def buildAlloc : IrFunc := mkFn .i64 do
     let raw_sz ← allocI64
@@ -294,6 +289,24 @@ def emitDecFields (rt : RtIds) (obj : VReg) (count : VReg) (disp : Int) (mt : VR
   jmp lbl_loop
   label lbl_done
 
+def emitFreeUnshared (rt : RtIds) (obj mt : VReg) : BldM Unit := do
+  let lSlow ← freshLbl
+  let lDone ← freshLbl
+  brCmpImm .ne mt 0 lSlow
+  let blk ← ibinImm .sub obj 16
+  let cls ← load .i64 blk 0
+  brCmpImm .eq cls 0 lSlow
+  brCmpImm .uge cls heapClasses lSlow
+  storeImm .u32 obj 0 0
+  let fl ← leaBss bssFreelist
+  let head ← loadIdx .i64 fl cls 8 0
+  store .i64 blk 8 head
+  storeIdx .i64 fl cls 8 0 blk
+  jmp lDone
+  label lSlow
+  callVoid rt.free #[obj]
+  label lDone
+
 def buildDec (rt : RtIds) : IrFunc := mkFn .unit do
     let obj ← allocI64
     let n ← allocI64
@@ -334,7 +347,7 @@ def buildDec (rt : RtIds) : IrFunc := mkFn .unit do
     let lastIdx ← ibinImm .sub nobjs 1
     emitDecFields rt obj lastIdx 8 mt
     let lastChild ← loadIdx .i64 obj lastIdx 8 8
-    callVoid rt.free #[obj]
+    emitFreeUnshared rt obj mt
     mov obj lastChild
     let c1_tail ← cI64 1
     mov n c1_tail
