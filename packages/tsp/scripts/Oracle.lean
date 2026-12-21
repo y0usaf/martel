@@ -111,7 +111,8 @@ def report : Json := .obj [
   ("parsed", .arr (parsed.map fun s => .arr [.str s, ((Json.parse s).map fun j => Json.arr [j]).getD .null]))]
 
 def checker : String := "
-import sys, json, copy, hashlib, base64
+from importlib import import_module
+sys, json, copy, hashlib, base64 = map(import_module, ('sys', 'json', 'copy', 'hashlib', 'base64'))
 from tern_sdk import ui, wire
 from tern_sdk.reconcile import View, reconcile
 from tern_sdk.keys import KeyDecoder

@@ -83,7 +83,7 @@ def gate0 (r : Fails) : IO Unit := do
         unless importAllowed allowed imp do
           say r s!"    forbidden cross-package import in {f}: import {imp}"
           badImports := badImports + 1
-  chk r (badImports == 0) s!"zero cross-package Lean imports across 5 packages ({badImports} found)"
+  chk r (badImports == 0) s!"zero cross-package Lean imports across {pkgSpecs.length} packages ({badImports} found)"
   let mut badRefs := 0
   let martelFiles := present.filter (fun f => f.startsWith "packages/martel/" && f.endsWith ".lean")
   for f in martelFiles do
@@ -99,7 +99,7 @@ def gate0 (r : Fails) : IO Unit := do
     if tc != rootTc then
       say r s!"    lean-toolchain mismatch in packages/{pkg}"
       tcOk := false
-  chk r tcOk s!"all 6 lean-toolchain files identical ({rootTc.trimAscii})"
+  chk r tcOk s!"all {pkgSpecs.length + 1} lean-toolchain files identical ({rootTc.trimAscii})"
   let rootOpts := extractLeanOptions (← IO.FS.readFile "lakefile.lean")
   let mut optsOk := rootOpts.isSome
   for (pkg, _) in pkgSpecs do

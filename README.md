@@ -2,14 +2,14 @@
 
 **A 100% pure-Lean 4 monorepo containing a self-hosting native x86-64 compiler, a POSIX/Bash 5.3 shell, a formally verified comment/hygiene linter, a verified SIMD grep engine, and compile-time-proved Linux OS laws.**
 
-- **Toolchain:** Lean `4.35.0` / Lake `5.0.0` (`lean-toolchain`), `warningAsError := true` with 28 strict linters enabled identically across all 6 `lakefile.lean`s.
+- **Toolchain:** Lean `4.35.0` / Lake `5.0.0` (`lean-toolchain`), `warningAsError := true` with 28 strict linters enabled identically across all 7 `lakefile.lean`s.
 - **Codebase:** 131 `.lean` files, 53,298 LOC, **0 tracked non-Lean code files**, **0 comments** (`--`/`/-`), **0** `sorry`/`admit`/`native_decide`/`axiom`/`unsafe`/`dbg_trace`.
-- **Verification:** **684** kernel-verified declarations audited with `#print axioms` (standard axioms `propext`, `Classical.choice`, `Quot.sound` only), plus 7/7 automated workspace gates (`lake exe leanos-check`).
+- **Verification:** **696** kernel-verified declarations audited with `#print axioms` (standard axioms `propext`, `Classical.choice`, `Quot.sound` only), plus 7/7 automated workspace gates (`lake exe leanos-check`).
 - **License:** [Apache-2.0](LICENSE) (matching `leanprover/lean4`).
 
 ## Modular Workspace Layout
 
-All five packages under `packages/` are **standalone Lake packages with zero cross-package Lean imports** (enforced by Gate 0 via standalone `lake -d packages/<pkg> build` and static import scanning):
+All six packages under `packages/` are **standalone Lake packages with zero cross-package Lean imports** (enforced by Gate 0 via standalone `lake -d packages/<pkg> build` and static import scanning):
 
 | Package | Path | Files / LOC | Executables | Role |
 |---|---|---:|---|---|
@@ -17,6 +17,7 @@ All five packages under `packages/` are **standalone Lake packages with zero cro
 | **leash** | `packages/leash/` | 23 / 17,787 | `leash` | Pure-Lean POSIX + Bash 5.3 compatible shell with interactive TTY/plugins, NDJSON `--repl --json` agent protocol, sandboxed file builtins, and **412** proved theorems (0 `partial` defs). |
 | **cleanker** | `packages/cleanker/` | 18 / 4,591 | `cleanker` | Formally verified multi-language comment stripper and repository hygiene linter with **64** proved theorems (idempotence, comment-freeness, shebang/string/nested-block preservation, ByteArray fast-skip soundness). |
 | **lean-grep** | `packages/lean-grep/` | 13 / 2,419 | `lean-grep-ref`, `lean-grep-emit`, `lean-grep-pure` | Formally verified fixed-string / SWAR / AVX-512 grep engine (**88** proved theorems). |
+| **tsp** | `packages/tsp/` | 17 / 2,721 | `tsp-demo` | Typed library for Tern surface apps: a view built only from Tern's standard kinds, props, tones and span tokens, encoded at run time, with a plain-text fallback. Chunking, APC sealing and frame credits are proved. |
 | **leanos** | `packages/leanos/` | 37 / 10,033 | `leanos-plan`, `leanos-emit`, `leanos-x86-emit`, `leanos-build`, `leanos-check` | Compile-time OS configuration laws (mount disjointness, port uniqueness, service DAG topological sort, sealed-cell/persist/mutable containment), direct zero-C x86-64 ELF64 emitter (**120** proved theorems), QEMU/KVM E2E harness, and 7-gate workspace verifier. |
 
 ## Verified Results & Benchmarks
@@ -59,7 +60,7 @@ All timings below are wall-clock medians measured on x86-64 Linux (microseconds 
 git clone https://github.com/y0usaf/martel.git
 cd martel
 
-# Full workspace (all 5 packages)
+# Full workspace (all 6 packages)
 lake build
 
 # Or build any package completely standalone:
@@ -67,6 +68,7 @@ lake -d packages/martel build
 lake -d packages/leash build
 lake -d packages/cleanker build
 lake -d packages/lean-grep build
+lake -d packages/tsp build
 lake -d packages/leanos build
 ```
 
@@ -87,6 +89,12 @@ packages/martel/.lake/build/bin/martel lean-build /tmp/cleanker.lir -o /tmp/clea
 lake env lean --run packages/leash/scripts/Parity.lean /path/to/leash
 ```
 
+### Compare the `tsp` encoder with Tern's Python SDK
+
+```sh
+lake -d packages/tsp env lean --run packages/tsp/scripts/Oracle.lean /path/to/tern/sdk/python/src
+```
+
 ### Build OS images & run all 7 verification gates
 
 ```sh
@@ -96,9 +104,9 @@ LEANOS_KERNEL=/path/to/bzImage lake exe leanos-check
 ```
 
 `lake exe leanos-check` enforces all 7 gates:
-- **Gate 0:** Package boundaries (5/5 standalone builds, 0 cross-package imports, 0 `Leash.`/`LeanOS.` refs in `martel`, 6/6 identical `lean-toolchain` and strict `leanOptions`).
+- **Gate 0:** Package boundaries (6/6 standalone builds, 0 cross-package imports, 0 `Leash.`/`LeanOS.` refs in `martel`, 7/7 identical `lean-toolchain` and strict `leanOptions`).
 - **Gate 1:** Hard repo purity (`git ls-files` allowlist, 0 comments, 0 forbidden tokens, 0 `partial` in `leash`).
-- **Gate 2:** Axiom audit across all 6 axiom scripts (684 declarations, standard axioms only).
+- **Gate 2:** Axiom audit across all 7 axiom scripts (696 declarations, standard axioms only).
 - **Gate 3:** 7/7 negative compile-time law tests rejected by `decide`.
 - **Gate 4:** 4/4 zero-C static x86-64 ELF64 host execution tests.
 - **Gate 5:** Pure-Lean `leash` CLI, streaming, memory-safety, NDJSON `--json`, and `--sandbox` E2E tests.
