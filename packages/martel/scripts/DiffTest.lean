@@ -1245,7 +1245,7 @@ def leanStep : String :=
   "ulimit -v 24000000; export LEAN_PATH=$PWD; timeout -k 1 400 lean -j2 B.lean -o B.olean -c B.c >lean.log 2>&1"
 
 def ccStep : String :=
-  "timeout -k 1 400 leanc -O1 -DNDEBUG B.c -o stock >cc.log 2>&1"
+  "timeout -k 1 400 leanc -O0 -DNDEBUG B.c -o stock >cc.log 2>&1"
 
 def martelStep : String :=
   "export LEAN_PATH=$PWD; \"$1\" --module B --entry main -o B.lir >exp.log 2>&1 && ulimit -v 8000000 && timeout -k 1 120 \"$2\" lean-build B.lir -o martel \"${@:3}\" >martel.log 2>&1"
