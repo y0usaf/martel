@@ -3313,7 +3313,7 @@ def readLineLoop (fd : UInt32) (delim : UInt8) (raw : Bool) : Nat → ByteArray 
       readLineLoop fd delim raw fuel (if delim == 10 then kept else kept.push delim)
     else pure (joined, found)
 
-def evalShellRead (s : ReplState) (args : List String) : IO (ReplState × EvalResult) := do
+def evalShellRead (s : ReplState) (args : List String) (prefixIfs : Option String) : IO (ReplState × EvalResult) := do
   match parseReadOpts (args.length * 4 + 16) {} args with
   | .error e => pure (s, errRes e 2)
   | .ok o =>
@@ -3323,7 +3323,7 @@ def evalShellRead (s : ReplState) (args : List String) : IO (ReplState × EvalRe
       | some n => readCharsLoop fd (if o.exact then none else some o.delim) o.raw n ByteArray.empty
       | none => readLineLoop fd o.delim o.raw (1 <<< 40) ByteArray.empty
     let line := decode (dropNul bytes)
-    let ifs := if o.exact || (o.names.isEmpty && o.array.isNone) then "" else (getShellVar s "IFS").getD " \t\n"
+    let ifs := if o.exact || (o.names.isEmpty && o.array.isNone) then "" else prefixIfs.getD ((getShellVar s "IFS").getD " \t\n")
     let status := fun (st : ReplState) =>
       if complete then (st, okRes) else (st, { ok := false, exitCode := 1, stdout := "", stderr := "" })
     match o.array with
@@ -4228,7 +4228,7 @@ def evalArgvFuel (fuel : Nat) (s : ReplState) (cmdEnv : List (String × String))
         | "read", rargs =>
           let (rawMode, names) := parseReadFlags rargs
           if rargs.isEmpty || rawMode || rargs.head?.any (·.startsWith "-") || (names.all Leash.ShellParse.isValidVarName && names.length ≥ 1 && names.head? != some "read") then
-            evalShellRead s rargs
+            evalShellRead s rargs (lookupAssoc "IFS" cmdEnv)
           else
             match rargs with
             | [path] => evalRead s path none
@@ -4449,43 +4449,44 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
             let saved ← IO.mkRef ([] : List (UInt32 × Option UInt32))
             try
                 if args.isEmpty then
-                  let (sR, rrRes) ← applyRedirsFuel f s redirs saved (some psRef)
-                  match rrRes with
-                  | .error e => emitRes (setLastExit sR 1, errRes e)
-                  | .ok () =>
-                    let hasSub := assigns.any (fun (_, vw) => wordHasCmdSub vw)
-                    let mut cur := sR
-                    let mut traceStr := ""
-                    let mut assignErr : Option String := none
-                    for (k, vw) in assigns do
-                      let (cur1, vr) ← expandWordToStrFuel f cur vw (some psRef)
-                      cur := cur1
-                      match vr with
+                  let finish := fun (st : ReplState) (base : EvalResult) => do
+                    let (sR, rrRes) ← applyRedirsFuel f st redirs saved (some psRef)
+                    match rrRes with
+                    | .error e => emitRes (sR, errRes e)
+                    | .ok () => emitRes (sR, base)
+                  let hasSub := assigns.any (fun (_, vw) => wordHasCmdSub vw)
+                  let mut cur := s
+                  let mut traceStr := ""
+                  let mut assignErr : Option String := none
+                  for (k, vw) in assigns do
+                    let (cur1, vr) ← expandWordToStrFuel f cur vw (some psRef)
+                    cur := cur1
+                    match vr with
+                    | .error e =>
+                      assignErr := some e
+                      break
+                    | .ok v =>
+                      if cur.xtrace then
+                        traceStr := traceStr ++ s!"+ {k}={v}\n"
+                      match assignTypedVarChecked cur k v with
+                      | .ok cur2 => cur := cur2
                       | .error e =>
                         assignErr := some e
                         break
-                      | .ok v =>
-                        if cur.xtrace then
-                          traceStr := traceStr ++ s!"+ {k}={v}\n"
-                        match assignTypedVarChecked cur k v with
-                        | .ok cur2 => cur := cur2
-                        | .error e =>
-                          assignErr := some e
-                          break
-                    match assignErr with
-                    | some e =>
-                      let errR := errRes e
-                      let baseRes := { errR with stderr := traceStr ++ errR.stderr }
-                      let (_, res) ← emitRes (sR, baseRes)
-                      if (cur.nounset && containsSubstr e "unbound variable") || containsSubstr e "readonly" || containsSubstr e "circular" then
-                        pure (setLastExit cur 1, { res with shouldExit := true, flow := .exit 1 })
-                      else
-                        pure (setLastExit cur 1, res)
-                    | none =>
-                      let code := assignOnlyExit hasSub cur.lastExit
-                      let baseRes : EvalResult := { ok := code == 0, exitCode := code, stdout := "", stderr := traceStr }
-                      let (_, res) ← emitRes (sR, baseRes)
-                      pure (setLastExit cur res.exitCode, res)
+                  match assignErr with
+                  | some e =>
+                    let errR := errRes e
+                    let baseRes := { errR with stderr := traceStr ++ errR.stderr }
+                    let (after, res) ← finish cur baseRes
+                    if (cur.nounset && containsSubstr e "unbound variable") || containsSubstr e "readonly" || containsSubstr e "circular" then
+                      pure (setLastExit after 1, { res with shouldExit := true, flow := .exit 1 })
+                    else
+                      pure (setLastExit after 1, res)
+                  | none =>
+                    let code := assignOnlyExit hasSub cur.lastExit
+                    let baseRes : EvalResult := { ok := code == 0, exitCode := code, stdout := "", stderr := traceStr }
+                    let (after, res) ← finish cur baseRes
+                    pure (setLastExit after res.exitCode, res)
                 else
                   let (sArg, argRes) ← expandWordsFuel f s args (some psRef)
                   match argRes with

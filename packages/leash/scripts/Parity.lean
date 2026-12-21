@@ -70,6 +70,12 @@ def cases : List (String × String) :=
     ("multibyte text", "x='héllo→'; echo ${#x} ${x:1:2}; printf '%s\\n' \"$x\" > out; read -r y < out; echo \"$y\" ${#y}"),
     ("multibyte substitution", "x=$(printf 'h\\303\\251'); echo ${#x} \"$x\""),
     ("private use codepoint", "x=$(printf '\\364\\217\\274\\200'); printf '%s' \"$x\""),
+    ("expansion precedes redirect", "x=$(cat) < lines; echo \"[$x]\""),
+    ("read with prefix IFS", "IFS=: read -r a b <<< x:y:z; echo \"$a|$b\""),
+    ("read array with IFS", "IFS=: read -r -a p <<< a:b::c; echo ${#p[@]} \"${p[3]}\""),
+    ("large substitution", "x=$(head -c 300000 /dev/zero | tr '\\0' y); echo ${#x}"),
+    ("many redirects", "i=0; while [ $i -lt 1500 ]; do echo $i > out; read -r v < out; cat <<< $v >/dev/null; x=$(echo $v); i=$((i+1)); done; echo $x"),
+    ("many pipelines", "i=0; while [ $i -lt 200 ]; do echo a | read -r x; i=$((i+1)); done; echo $i"),
     ("large round trip", "head -c 100000000 /dev/urandom > big; f() { cat; }; { f; } < big | ( cat ) > out; sha256sum < big > a; sha256sum < out > b; diff a b && echo same; rm big out") ]
 
 def fixtures (dir : System.FilePath) : IO Unit := do
