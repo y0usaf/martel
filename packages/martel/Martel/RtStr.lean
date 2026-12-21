@@ -537,6 +537,11 @@ def buildStrOfByteArray (rt : RtIds) : IrFunc := mkFn .i64 do
     ret s
     pure #[(ba, .i64)]
 
+def brStrMid (s pos : VReg) (target : UInt32) : BldM Unit := do
+  let byte ← loadIdx .u8 s pos 1 32
+  let top ← ibinImm .and byte 0xc0
+  brCmpImm .eq top 0x80 target
+
 def buildStrExtract (rt : RtIds) (ro : RodataPool) : IrFunc × RodataPool :=
   Id.run do
   let mut ro := ro
@@ -548,13 +553,18 @@ def buildStrExtract (rt : RtIds) (ro : RodataPool) : IrFunc × RodataPool :=
       let en ← allocI64
       let msz ← load .i64 s 8
       let blen ← ibinImm .sub msz 1
-      let bv ← call rt.uintOfNat #[bn]
-      let ev ← call rt.uintOfNat #[en]
+      let bv ← emitNatClamp bn
+      let ev ← emitNatClamp en
       let lbl_empty ← freshLbl
       brCmp .uge bv ev lbl_empty
       brCmp .uge bv blen lbl_empty
+      brStrMid s bv lbl_empty
       let lbl_ec ← freshLbl
-      brCmp .ule ev blen lbl_ec
+      let lblClampEnd ← freshLbl
+      brCmp .uge ev blen lblClampEnd
+      brStrMid s ev lblClampEnd
+      jmp lbl_ec
+      label lblClampEnd
       mov ev blen
       label lbl_ec
       let len ← ibin .sub ev bv
@@ -570,23 +580,24 @@ def buildStrExtract (rt : RtIds) (ro : RodataPool) : IrFunc × RodataPool :=
 def buildStrDecodeChar : IrFunc := mkFn .i64 do
     let s ← allocI64
     let pn ← allocI64
-    let pos ← ibinImm .ushr pn 1
+    let pos ← emitNatClamp pn
     let msz ← load .i64 s 8
     let blen ← ibinImm .sub msz 1
     let lbl_oob ← freshLbl
     brCmp .uge pos blen lbl_oob
+    brStrMid s pos lbl_oob
     let p ← lea s pos 1 32
     let (cp, _) ← emitDecodeUtf8At p
     ret cp
     label lbl_oob
-    let z ← cI64 0
+    let z ← cI64 65
     ret z
     pure #[(s, .i64), (pn, .i64)]
 
-def buildStrNext : IrFunc := mkFn .i64 do
+def buildStrNext (rt : RtIds) : IrFunc := mkFn .i64 do
     let s ← allocI64
     let pn ← allocI64
-    let pos ← ibinImm .ushr pn 1
+    let pos ← emitNatClamp pn
     let msz ← load .i64 s 8
     let blen ← ibinImm .sub msz 1
     let lbl_oob ← freshLbl
@@ -619,9 +630,8 @@ def buildStrNext : IrFunc := mkFn .i64 do
     let res ← ibinImm .or sh 1
     ret res
     label lbl_oob
-    let nxt2 ← ibinImm .add pos 1
-    let sh2 ← ibinImm .shl nxt2 1
-    let res2 ← ibinImm .or sh2 1
+    let one ← cI64 3
+    let res2 ← call rt.natAdd #[pn, one]
     ret res2
     pure #[(s, .i64), (pn, .i64)]
 
@@ -629,11 +639,12 @@ def buildStrSet (rt : RtIds) : IrFunc := mkFn .i64 do
     let s ← allocI64
     let pn ← allocI64
     let ch ← allocI64
-    let pos ← call rt.uintOfNat #[pn]
+    let pos ← emitNatClamp pn
     let msz ← load .i64 s 8
     let blen ← ibinImm .sub msz 1
     let lbl_oob ← freshLbl
     brCmp .uge pos blen lbl_oob
+    brStrMid s pos lbl_oob
     let p_cur ← lea s pos 1 32
     let (_, old_w) ← emitDecodeUtf8At p_cur
     let tmp_off ← allocStack 8
@@ -752,9 +763,9 @@ def buildBaCopySlice (rt : RtIds) : IrFunc := mkFn .i64 do
     let doff_n ← allocI64
     let len_n ← allocI64
     let exact ← allocI64
-    let soff ← call rt.uintOfNat #[soff_n]
-    let doff ← call rt.uintOfNat #[doff_n]
-    let len ← call rt.uintOfNat #[len_n]
+    let soff ← emitNatClamp soff_n
+    let doff ← emitNatClamp doff_n
+    let len ← emitNatClamp len_n
     let ssz ← load .i64 src 8
     let lbl_ret_dest ← freshLbl
     brCmp .uge soff ssz lbl_ret_dest
@@ -1173,14 +1184,37 @@ def buildStRefSwap : IrFunc := mkFn .i64 do
     ret old
     pure #[(r, .i64), (nv, .i64)]
 
-def buildPanicCore : IrFunc := mkFn .i64 do
+def buildPanicCore (rt : RtIds) : IrFunc := mkFn .i64 do
     let dflt ← allocI64
     let msg ← allocI64
+    let lblMsg ← freshLbl
+    brTestImm msg 1 true lblMsg
+    let oobOff ← allocStack 32
+    let oob ← stackAddr oobOff
+    let w0 ← cI64 0x69203a726f727245
+    store .i64 oob 0 w0
+    let w1 ← cI64 0x74756f207865646e
+    store .i64 oob 8 w1
+    let w2 ← cI64 0x6e756f6220666f20
+    store .i64 oob 16 w2
+    let w3 ← cI64 0xa7364
+    store .i64 oob 24 w3
+    let oobFd ← cI64 2
+    let oobLen ← cI64 27
+    let _ ← syscall 1 #[oobFd, oob, oobLen]
+    ret dflt
+    label lblMsg
     let msz ← load .i64 msg 8
     let len ← ibinImm .sub msz 1
     let ptr ← ibinImm .add msg 32
     let fd2 ← cI64 2
     let _ ← syscall 1 #[fd2, ptr, len]
+    let nlOff ← allocStack 8
+    let nl ← stackAddr nlOff
+    storeImm .u8 nl 0 10
+    let one ← cI64 1
+    let _ ← syscall 1 #[fd2, nl, one]
+    callVoid rt.dec #[msg, one]
     ret dflt
     pure #[(dflt, .i64), (msg, .i64)]
 

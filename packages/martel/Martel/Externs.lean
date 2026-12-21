@@ -834,7 +834,7 @@ def emitExternCall (funName : String) (args : Array VReg) (rt : RtIds) :
           | .strPosAtEnd =>
             let msz ← load .i64 (arrGetD args 0 VReg.none) 8
             let blen ← ibinImm .sub msz 1
-            let pos ← emitUintOfNat rt (arrGetD args 1 VReg.none)
+            let pos ← emitNatClamp (arrGetD args 1 VReg.none)
             icmp .uge pos blen
           | .strToUtf8 =>
             let s := arrGetD args 0 VReg.none
@@ -862,7 +862,7 @@ def emitExternCall (funName : String) (args : Array VReg) (rt : RtIds) :
             loadIdx .u8 (arrGetD args 0 VReg.none) idx 1 24
           | .baGetBang =>
             let ba := arrGetD args 0 VReg.none
-            let idx ← emitUintOfNat rt (arrGetD args 1 VReg.none)
+            let idx ← emitNatClamp (arrGetD args 1 VReg.none)
             let sz ← load .i64 ba 8
             let out ← cI64 0
             let lblOob ← freshLbl
@@ -893,7 +893,12 @@ def emitExternCall (funName : String) (args : Array VReg) (rt : RtIds) :
             brCmp .uge idx sz lblOob
             let el ← loadIdx .i64 arr idx 8 24
             mov out el
+            let lblHit ← freshLbl
+            jmp lblHit
             label lblOob
+            let noMsg ← cI64 1
+            let _ ← call rt.panicCore #[dflt, noMsg]
+            label lblHit
             if inc then emitIncInline rt out 1
             pure out
           | .arrFset =>

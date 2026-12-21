@@ -363,7 +363,7 @@ def runExport (args : List String) : IO UInt32 := do
             inits := inits.push ie.decl
     let providers := exportProviders env
     let mut visited : Std.HashSet Name := {}
-    let mut queue : Array Name := entries ++ inits
+    let mut queue : Array Name := (entries ++ inits).push `IO.Error.toString
     let mut decls : Array IR.Decl := #[]
     let mut qi : Nat := 0
     while qi < queue.size do

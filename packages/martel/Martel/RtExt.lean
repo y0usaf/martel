@@ -75,6 +75,8 @@ def buildArrSetBang (rt : RtIds) : IrFunc := buildFn 3 .i64 fun ps => do
   let r ← call rt.arrUset #[arr, i, v]
   ret r
   label lBad
+  let noMsg ← cI64 1
+  let _ ← call rt.panicCore #[noMsg, noMsg]
   decObj rt v
   ret arr
 

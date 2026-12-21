@@ -23,81 +23,114 @@ def buildIoMakeErr (rt : RtIds) : IrFunc := mkFn .i64 do
     ret o
     pure #[(e, .i64)]
 
+def errnoTable : List (Nat × Nat × String) :=
+  [ (1, 13, "operation not permitted"), (2, 11, "no such file or directory"), (3, 16, "no such process"),
+    (4, 10, "interrupted system call"), (5, 5, "i/o error"), (6, 16, "no such device or address"),
+    (7, 14, "argument list too long"), (8, 12, "exec format error"), (9, 12, "bad file descriptor"),
+    (10, 16, "no such process"), (11, 14, "resource temporarily unavailable"), (12, 14, "not enough memory"),
+    (13, 13, "permission denied"), (14, 1, "bad address in system call argument"),
+    (16, 2, "resource busy or locked"), (17, 0, "file already exists"),
+    (18, 4, "cross-device link not permitted"), (19, 4, "no such device"), (20, 15, "not a directory"),
+    (21, 15, "illegal operation on a directory"), (22, 12, "invalid argument"),
+    (23, 14, "file table overflow"), (24, 14, "too many open files"),
+    (25, 7, "inappropriate ioctl for device"), (26, 2, "text file is busy"), (27, 13, "file too large"),
+    (28, 14, "no space left on device"), (29, 4, "invalid seek"), (30, 13, "read-only file system"),
+    (31, 14, "too many links"), (32, 3, "broken pipe"), (33, 12, "invalid argument"),
+    (34, 4, "result too large"), (35, 2, "resource busy or locked"), (36, 12, "name too long"),
+    (37, 14, "resource temporarily unavailable"), (38, 4, "function not implemented"),
+    (39, 6, "directory not empty"), (40, 12, "too many symbolic links encountered"),
+    (42, 16, "no data available"), (43, 3, "broken pipe"), (49, 1, "protocol driver not attached"),
+    (60, 12, "invalid argument"), (61, 16, "no data available"), (62, 9, "connection timed out"),
+    (63, 14, "no buffer space available"), (64, 1, "machine is not on the network"),
+    (67, 3, "connection reset by peer"), (71, 8, "protocol error"), (74, 8, "protocol error"),
+    (75, 1, "value too large for defined data type"), (84, 12, "illegal byte sequence"),
+    (88, 12, "socket operation on non-socket"), (89, 12, "destination address required"),
+    (90, 14, "message too long"), (91, 8, "protocol wrong type for socket"),
+    (92, 4, "protocol not available"), (93, 8, "protocol not supported"),
+    (94, 1, "socket type not supported"), (95, 4, "operation not supported on socket"),
+    (97, 4, "address family not supported"), (98, 2, "address already in use"),
+    (99, 4, "address not available"), (100, 3, "network is down"), (101, 16, "network is unreachable"),
+    (102, 3, "connection reset by peer"), (103, 13, "software caused connection abort"),
+    (104, 3, "connection reset by peer"), (105, 14, "no buffer space available"),
+    (106, 0, "socket is already connected"), (107, 12, "socket is not connected"),
+    (108, 1, "cannot send after transport endpoint shutdown"), (110, 9, "connection timed out"),
+    (111, 16, "connection refused"), (112, 1, "host is down"), (113, 16, "host is unreachable"),
+    (114, 1, "connection already in progress"), (115, 0, "socket is already connected"),
+    (121, 1, "remote I/O error"), (125, 1, "operation canceled") ]
+
+def errnoEntry (n : Nat) : Nat × String :=
+  match errnoTable.find? (·.1 == n) with
+  | some (_, kind, text) => (kind, text)
+  | none => (1, s!"Unknown system error -{n}")
+
 def buildIoErrnoErr (rt : RtIds) (ro : RodataPool) : IrFunc × RodataPool :=
   Id.run do
   let mut ro := ro
-  let (s_enoent, ro') := ro.internLeanString "no such file or directory"
+  let mut entries : Array (Nat × Nat × UInt32) := Array.mkEmpty 133
+  for n in [1:134] do
+    let (kind, text) := errnoEntry n
+    let (off, ro') := ro.internLeanString text
+    ro := ro'
+    entries := entries.push (n, kind, off)
+  let (offUnknown, ro') := ro.internLeanString "Unknown system error"
   ro := ro'
-  let (s_eacces, ro') := ro.internLeanString "permission denied"
-  ro := ro'
-  let (s_eexist, ro') := ro.internLeanString "file exists"
-  ro := ro'
-  let (s_other, ro') := ro.internLeanString "system error"
+  let (offEmpty, ro') := ro.internLeanString ""
   ro := ro'
   let f : IrFunc := mkFn .i64 do
       let errno ← allocI64
       let path ← allocI64
-      let c1_inc ← cI64 1
-      callVoid rt.inc #[path, c1_inc]
-      let lbl_chk_perm ← freshLbl
-      let lbl_chk_exist ← freshLbl
-      let lbl_other ← freshLbl
-      brCmpImm .ne errno 2 lbl_chk_perm
-      let c11 ← cI64 11
-      let c2 ← cI64 2
-      let c32 ← cI64 32
-      let e1 ← call rt.allocCtor #[c11, c2, c32]
-      let d1 ← leaRodata s_enoent
-      store .i64 e1 8 path
-      store .i64 e1 16 d1
-      store .u32 e1 24 errno
+      emitIncInline rt path 1
+      let kind ← cI64 1
+      let detail ← leaRodata offUnknown
+      let lblBuild ← freshLbl
+      for (n, k, off) in entries do
+        let lblNext ← freshLbl
+        brCmpImm .ne errno n lblNext
+        let kv ← cI64 k
+        mov kind kv
+        let dv ← leaRodata off
+        mov detail dv
+        jmp lblBuild
+        label lblNext
+      label lblBuild
+      let lblNamed ← freshLbl
+      let lblFile ← freshLbl
+      brCmpImm .eq kind 0 lblNamed
+      brCmpImm .uge kind 10 lblNamed
+      let one ← cI64 1
+      callVoid rt.dec #[path, one]
+      let size1 ← cI64 24
+      let e1 ← call rt.allocCtor #[kind, one, size1]
+      store .i64 e1 8 detail
+      store .u32 e1 16 errno
       let r1 ← call rt.ioMakeErr #[e1]
       ret r1
-      label lbl_chk_perm
-      let lbl_is_perm ← freshLbl
-      brCmpImm .eq errno 13 lbl_is_perm
-      brCmpImm .eq errno 1 lbl_is_perm
-      jmp lbl_chk_exist
-      label lbl_is_perm
-      let c1 ← cI64 1
-      let c16 ← cI64 16
-      let some_p ← call rt.allocCtor #[c1, c1, c16]
-      store .i64 some_p 8 path
-      let c13 ← cI64 13
-      let c2p ← cI64 2
-      let c32p ← cI64 32
-      let e2 ← call rt.allocCtor #[c13, c2p, c32p]
-      let d2 ← leaRodata s_eacces
-      store .i64 e2 8 some_p
-      store .i64 e2 16 d2
+      label lblNamed
+      let named ← allocI64
+      mov named path
+      let lblOpt ← freshLbl
+      brCmpImm .eq kind 0 lblOpt
+      brCmpImm .ugt kind 11 lblOpt
+      brTestImm path 1 true lblFile
+      let blank ← leaRodata offEmpty
+      mov named blank
+      jmp lblFile
+      label lblOpt
+      brTestImm path 1 false lblFile
+      let cOne ← cI64 1
+      let size2 ← cI64 16
+      let wrapped ← call rt.allocCtor #[cOne, cOne, size2]
+      store .i64 wrapped 8 path
+      mov named wrapped
+      label lblFile
+      let two ← cI64 2
+      let size3 ← cI64 32
+      let e2 ← call rt.allocCtor #[kind, two, size3]
+      store .i64 e2 8 named
+      store .i64 e2 16 detail
       store .u32 e2 24 errno
       let r2 ← call rt.ioMakeErr #[e2]
       ret r2
-      label lbl_chk_exist
-      brCmpImm .ne errno 17 lbl_other
-      let c1e ← cI64 1
-      let c16e ← cI64 16
-      let some_pe ← call rt.allocCtor #[c1e, c1e, c16e]
-      store .i64 some_pe 8 path
-      let c0e ← cI64 0
-      let c2e ← cI64 2
-      let c32e ← cI64 32
-      let e3 ← call rt.allocCtor #[c0e, c2e, c32e]
-      let d3 ← leaRodata s_eexist
-      store .i64 e3 8 some_pe
-      store .i64 e3 16 d3
-      store .u32 e3 24 errno
-      let r3 ← call rt.ioMakeErr #[e3]
-      ret r3
-      label lbl_other
-      let c1o ← cI64 1
-      let c24o ← cI64 24
-      let e4 ← call rt.allocCtor #[c1o, c1o, c24o]
-      let d4 ← leaRodata s_other
-      store .i64 e4 8 d4
-      store .u32 e4 16 errno
-      let r4 ← call rt.ioMakeErr #[e4]
-      ret r4
       pure #[(errno, .i64), (path, .i64)]
   return (f, ro)
 
@@ -282,7 +315,7 @@ def buildGetStdStream (rt : RtIds) (fd : Int) : IrFunc := mkFn .i64 do
 def buildHandleMk (rt : RtIds) : IrFunc := mkFn .i64 do
     let path ← allocI64
     let mode ← allocI64
-    let flags ← cI64 0
+    let flags ← cI64 0x80000
     let lbl_open ← freshLbl
     let lbl_m1 ← freshLbl
     let lbl_m2 ← freshLbl
@@ -291,21 +324,21 @@ def buildHandleMk (rt : RtIds) : IrFunc := mkFn .i64 do
     brCmpImm .eq mode 0 lbl_open
     label lbl_m1
     brCmpImm .ne mode 1 lbl_m2
-    let f1 ← cI64 0x241
+    let f1 ← cI64 0x80241
     mov flags f1
     jmp lbl_open
     label lbl_m2
     brCmpImm .ne mode 2 lbl_m3
-    let f2 ← cI64 0xc1
+    let f2 ← cI64 0x800c1
     mov flags f2
     jmp lbl_open
     label lbl_m3
     brCmpImm .ne mode 3 lbl_m4
-    let f3 ← cI64 0x42
+    let f3 ← cI64 0x80002
     mov flags f3
     jmp lbl_open
     label lbl_m4
-    let f4 ← cI64 0x441
+    let f4 ← cI64 0x80441
     mov flags f4
     label lbl_open
     let dirfd ← cI64 (-100)
@@ -793,7 +826,10 @@ def buildReadBinFileFast (rt : RtIds) : IrFunc := mkFn .i64 do
     let dirfd ← cI64 (-100)
     let cstr ← ibinImm .add path 32
     let z ← cI64 0
-    let fd ← syscall 257 #[dirfd, cstr, z, z]
+    let cloexec ← cI64 0x80000
+    let fd ← syscall 257 #[dirfd, cstr, cloexec, z]
+    let failed ← allocI64
+    let lbl_rfail ← freshLbl
     let lbl_err ← freshLbl
     brCmpImm .lt fd 0 lbl_err
     let st_off ← allocStack 160
@@ -822,7 +858,10 @@ def buildReadBinFileFast (rt : RtIds) : IrFunc := mkFn .i64 do
     let lbl_rpos ← freshLbl
     brCmpImm .gt got 0 lbl_rpos
     brCmpImm .eq got (-4) lbl_rl
-    jmp lbl_rd
+    brCmpImm .eq got 0 lbl_rd
+    callVoid rt.free #[ba]
+    mov failed got
+    jmp lbl_rfail
     label lbl_rpos
     let off1 ← ibin .add off got
     mov off off1
@@ -865,7 +904,10 @@ def buildReadBinFileFast (rt : RtIds) : IrFunc := mkFn .i64 do
     let lbl_spos ← freshLbl
     brCmpImm .gt sg 0 lbl_spos
     brCmpImm .eq sg (-4) lbl_sl
-    jmp lbl_sd
+    brCmpImm .eq sg 0 lbl_sd
+    callVoid rt.free #[sbuf]
+    mov failed sg
+    jmp lbl_rfail
     label lbl_spos
     let slen1 ← ibin .add slen sg
     mov slen slen1
@@ -895,6 +937,12 @@ def buildReadBinFileFast (rt : RtIds) : IrFunc := mkFn .i64 do
     callVoid rt.free #[sbuf]
     let ok2 ← call rt.ioMakeOk #[sba]
     ret ok2
+    label lbl_rfail
+    let _ ← syscall 3 #[fd]
+    let feno ← ibin .sub z failed
+    let noPath ← cI64 1
+    let ferr ← call rt.ioErrnoErr #[feno, noPath]
+    ret ferr
     label lbl_err
     let eno ← ibin .sub z fd
     let err ← call rt.ioErrnoErr #[eno, path]

@@ -447,9 +447,7 @@ def lowerExprM (destTy : IrType) (expr : Expr) : LowerM VReg := do
     liftBld (load .i64 v (8 + idx.toNat * 8))
   | .uproj idx var =>
     let v ← evalArg (.var var)
-    let nobjs ← liftBld (load .u8 v 6)
-    let slot ← liftBld (ibinImm .add nobjs idx.toNat)
-    liftBld (loadIdx .i64 v slot 8 8)
+    liftBld (load .i64 v (8 + idx.toNat * 8))
   | .sproj n off var =>
     let v ← evalArg (.var var)
     let disp : Int := 8 + n.toNat * 8 + off.toNat
@@ -624,9 +622,7 @@ def lowerBodyM : Nat → FnBody → LowerM Unit
     | .uset var idx y rest =>
       let obj ← evalArg (.var var)
       let yv ← evalArg (.var y)
-      let nobjs ← liftBld (load .u8 obj 6)
-      let slot ← liftBld (ibinImm .add nobjs idx.toNat)
-      liftBld (storeIdx .i64 obj slot 8 8 yv)
+      liftBld (store .i64 obj (8 + idx.toNat * 8) yv)
       lowerBodyM fuel rest
     | .sset var n off y ty rest =>
       let obj ← evalArg (.var var)
@@ -831,10 +827,14 @@ def emitCStrEq (a lit : VReg) : BldM VReg := do
   label lblDone
   pure res
 
+def errorToString : String := "IO.Error.toString"
+
 def buildEntryMain (entryId : UInt32) (entryArity : Nat) (initFns : Array (UInt32 × Nat))
-    (rt : RtIds) (ro : RodataPool) (shellJobctl : Bool) (winchFns : Option (UInt32 × UInt32)) :
-    IrFunc × RodataPool := Id.run do
+    (rt : RtIds) (ro : RodataPool) (shellJobctl : Bool) (winchFns : Option (UInt32 × UInt32))
+    (errToString : Option UInt32) : IrFunc × RodataPool := Id.run do
   let mut ro := ro
+  let (uncaught, roU) := ro.internCStr "uncaught exception: "
+  ro := roU
   let mut fgRunLit : UInt32 := 0
   let mut fgContLit : UInt32 := 0
   if shellJobctl then
@@ -897,6 +897,7 @@ def buildEntryMain (entryId : UInt32) (entryArity : Nat) (initFns : Array (UInt3
     store .i64 argv0Slot 0 a0
     label lblNoA0
     let lblErr ← freshLbl
+    let failed ← cI64 1
     if initFns.size > 0 then
       let initW ← cI64 1
       for idx in [0:initFns.size] do
@@ -905,6 +906,7 @@ def buildEntryMain (entryId : UInt32) (entryArity : Nat) (initFns : Array (UInt3
           let _ ← call initId #[]
         else
           let ires ← call initId #[initW]
+          mov failed ires
           brTestImm ires 1 false lblErr
           let itag ← load .u8 ires 7
           brCmpImm .ne itag 0 lblErr
@@ -950,6 +952,7 @@ def buildEntryMain (entryId : UInt32) (entryArity : Nat) (initFns : Array (UInt3
         call entryId #[w]
       else
         call entryId #[]
+    mov failed res
     brTestImm res 1 false lblErr
     let tag ← load .u8 res 7
     brCmpImm .ne tag 0 lblErr
@@ -963,6 +966,19 @@ def buildEntryMain (entryId : UInt32) (entryArity : Nat) (initFns : Array (UInt3
     ret z
     label lblErr
     let c1e ← cI64 1
+    match errToString with
+    | some showId =>
+      let lblQuiet ← freshLbl
+      brTestImm failed 1 false lblQuiet
+      let err ← load .i64 failed 8
+      let msg ← call showId #[err]
+      let pre ← leaRodata uncaught
+      let c2e ← cI64 2
+      let preLen ← cI64 20
+      let _ ← syscall 1 #[c2e, pre, preLen]
+      let _ ← call rt.panicCore #[c1e, msg]
+      label lblQuiet
+    | none => pure ()
     ret c1e
     pure #[(argc, .i64), (argv, .i64), (envp, .i64)]
   return (irf, ro)
@@ -1033,7 +1049,7 @@ def lowerModule (mod0 : Module) (opts : CompileOpts := {}) : Except String Lower
       else throw "lir: no entry specified"
   let mod1 :=
     if opts.optimize then
-      let roots := (opts.overrides.foldl (fun a ov => a.push ov.name) #[entryName]) ++ opts.pins
+      let roots := (opts.overrides.foldl (fun a ov => a.push ov.name) #[entryName, errorToString]) ++ opts.pins
       (foldModule mod0 roots).1
     else mod0
   let mut fnArities : HMap String Nat := .withCap mod1.decls.size
@@ -1123,7 +1139,7 @@ def lowerModule (mod0 : Module) (opts : CompileOpts := {}) : Except String Lower
       pure (some (winchId, sigretId))
     else
       pure none
-  let (mainFn, ro3) := buildEntryMain entryId entryArity initEntries rt ro shellJobctl winchFns
+  let (mainFn, ro3) := buildEntryMain entryId entryArity initEntries rt ro shellJobctl winchFns (fnIds.get? errorToString)
   ro := ro3
   let mainId := funcs.size.toUInt32
   funcs := funcs.push mainFn
