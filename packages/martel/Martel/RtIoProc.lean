@@ -124,6 +124,29 @@ def emitWriteStopStatus (status_path : VReg) (pid : VReg) : BldM Unit := do
   let _ ← syscall 3 #[fd]
   label lbl_done
 
+def emitChildFail (pre : UInt32) (preLen : Nat) (what : VReg) (post : UInt32) : BldM Unit := do
+    let fd ← cI64 2
+    let p0 ← leaRodata pre
+    let n0 ← cI64 preLen
+    let _ ← syscall 1 #[fd, p0, n0]
+    let p1 ← ibinImm .add what 32
+    let sz ← load .i64 what 8
+    let n1 ← ibinImm .sub sz 1
+    let _ ← syscall 1 #[fd, p1, n1]
+    let p2 ← leaRodata post
+    let c2 ← load .u8 p2 0
+    let n2 ← cI64 1
+    let n3 ← allocI64
+    mov n3 n2
+    let lblNl ← freshLbl
+    brCmpImm .eq c2 10 lblNl
+    let two ← cI64 2
+    mov n3 two
+    label lblNl
+    let _ ← syscall 1 #[fd, p2, n3]
+    let c255 ← cI64 255
+    let _ ← syscall 231 #[c255]
+
 def buildProcessSpawn (rt : RtIds) (ro : RodataPool) : IrFunc × RodataPool :=
   Id.run do
   let mut ro := ro
@@ -132,6 +155,14 @@ def buildProcessSpawn (rt : RtIds) (ro : RodataPool) : IrFunc × RodataPool :=
   let (path_env_key, ro') := ro.internCStr "PATH"
   ro := ro'
   let (def_path, ro') := ro.internCStr "/usr/local/bin:/usr/bin:/bin"
+  ro := ro'
+  let (chdir_msg, ro') := ro.internCStr "could not change directory to "
+  ro := ro'
+  let (exec_msg, ro') := ro.internCStr "could not execute external process '"
+  ro := ro'
+  let (exec_end, ro') := ro.internCStr "'\n"
+  ro := ro'
+  let (newline, ro') := ro.internCStr "\n"
   ro := ro'
   let f : IrFunc := mkFn .i64 do
       let sargs ← allocI64
@@ -334,34 +365,8 @@ def buildProcessSpawn (rt : RtIds) (ro : RodataPool) : IrFunc × RodataPool :=
       let err_no_off ← allocStack 8
       let err_no_ptr ← stackAddr err_no_off
       let c4 ← cI64 4
-      let erd ← syscall 0 #[ep_r, err_no_ptr, c4]
+      let _ ← syscall 0 #[ep_r, err_no_ptr, c4]
       let _ ← syscall 3 #[ep_r]
-      let lbl_exec_ok ← freshLbl
-      brCmpImm .le erd 0 lbl_exec_ok
-      let st_off ← allocStack 8
-      let st_ptr ← stackAddr st_off
-      let _ ← syscall 61 #[pid, st_ptr, z, z]
-      let lbl_fi ← freshLbl
-      brCmpImm .ne in_mode 0 lbl_fi
-      let ip_w ← load .u32 in_p 4
-      let _ ← syscall 3 #[ip_w]
-      label lbl_fi
-      let lbl_fo ← freshLbl
-      brCmpImm .ne out_mode 0 lbl_fo
-      let op_r ← load .u32 out_p 0
-      let _ ← syscall 3 #[op_r]
-      label lbl_fo
-      let lbl_fe ← freshLbl
-      brCmpImm .ne err_mode 0 lbl_fe
-      let er_r ← load .u32 err_p 0
-      let _ ← syscall 3 #[er_r]
-      label lbl_fe
-      let eno ← load .u32 err_no_ptr 0
-      let err_res ← call rt.ioErrnoErr #[eno, cmd_str]
-      let c1_sa ← cI64 1
-      callVoid rt.dec #[sargs, c1_sa]
-      ret err_res
-      label lbl_exec_ok
       let h_in ← cI64 1
       let lbl_hi ← freshLbl
       brCmpImm .ne in_mode 0 lbl_hi
@@ -388,12 +393,13 @@ def buildProcessSpawn (rt : RtIds) (ro : RodataPool) : IrFunc × RodataPool :=
       label lbl_he
       let c0 ← cI64 0
       let c3 ← cI64 3
-      let c40 ← cI64 40
+      let c40 ← cI64 48
       let child_obj ← call rt.allocCtor #[c0, c3, c40]
       store .i64 child_obj 8 h_in
       store .i64 child_obj 16 h_out
       store .i64 child_obj 24 h_err
       store .i64 child_obj 32 pid
+      store .i64 child_obj 40 setsid_flag
       let ok ← call rt.ioMakeOk #[child_obj]
       let c1_sb ← cI64 1
       callVoid rt.dec #[sargs, c1_sb]
@@ -403,18 +409,11 @@ def buildProcessSpawn (rt : RtIds) (ro : RodataPool) : IrFunc × RodataPool :=
       let sp_act ← stackAddr sp_act_off
       emitSetSig sp_act 13 0
       let cep_r ← load .u32 exec_p 0
-      let cep_w ← load .u32 exec_p 4
       let _ ← syscall 3 #[cep_r]
       let lbl_no_sid ← freshLbl
       brCmpImm .eq setsid_flag 0 lbl_no_sid
       let _ ← syscall 112 #[]
       label lbl_no_sid
-      let lbl_no_cwd ← freshLbl
-      brTestImm cwd_opt 1 false lbl_no_cwd
-      let cwd_s ← load .i64 cwd_opt 8
-      let cwd_c ← ibinImm .add cwd_s 32
-      let _ ← syscall 80 #[cwd_c]
-      label lbl_no_cwd
       let fd0 ← cI64 0
       let fd1 ← cI64 1
       let fd2 ← cI64 2
@@ -458,6 +457,14 @@ def buildProcessSpawn (rt : RtIds) (ro : RodataPool) : IrFunc × RodataPool :=
       let _ ← syscall 33 #[nfd2, fd2]
       let _ ← syscall 3 #[nfd2]
       label lbl_err_done
+      let lbl_no_cwd ← freshLbl
+      brTestImm cwd_opt 1 false lbl_no_cwd
+      let cwd_s ← load .i64 cwd_opt 8
+      let cwd_c ← ibinImm .add cwd_s 32
+      let cwd_rc ← syscall 80 #[cwd_c]
+      brCmpImm .eq cwd_rc 0 lbl_no_cwd
+      emitChildFail chdir_msg 30 cwd_s newline
+      label lbl_no_cwd
       let cmd_msz ← load .i64 cmd_str 8
       let cmd_len ← ibinImm .sub cmd_msz 1
       let has_slash ← cI64 0
@@ -561,13 +568,7 @@ def buildProcessSpawn (rt : RtIds) (ro : RodataPool) : IrFunc × RodataPool :=
       mov pp pp_next
       jmp lbl_dir_loop
       label lbl_exec_fail
-      let ef_off ← allocStack 8
-      let ef_ptr ← stackAddr ef_off
-      store .u32 ef_ptr 0 last_eno
-      let c4f ← cI64 4
-      let _ ← syscall 1 #[cep_w, ef_ptr, c4f]
-      let c127 ← cI64 127
-      let _ ← syscall 60 #[c127]
+      emitChildFail exec_msg 36 cmd_str exec_end
       label lbl_fork_err
       let eno_f ← ibin .sub z pid
       let err_f ← call rt.ioErrnoErr #[eno_f, cmd_str]
@@ -617,11 +618,27 @@ def buildChildWait (rt : RtIds) : IrFunc := mkFn .i64 do
 def buildChildKill (rt : RtIds) : IrFunc := mkFn .i64 do
     let child ← allocI64
     let pid ← load .i64 child 32
+    let setsid ← load .i64 child 40
+    let z ← cI64 0
+    let target ← allocI64
+    mov target pid
+    let lbl_one ← freshLbl
+    brCmpImm .eq setsid 0 lbl_one
+    let grp ← ibin .sub z pid
+    mov target grp
+    label lbl_one
     let sig9 ← cI64 9
-    let _ ← syscall 62 #[pid, sig9]
+    let rc ← syscall 62 #[target, sig9]
+    let lbl_err ← freshLbl
+    brCmpImm .lt rc 0 lbl_err
     let u ← cI64 1
     let ok ← call rt.ioMakeOk #[u]
     ret ok
+    label lbl_err
+    let eno ← ibin .sub z rc
+    let ep ← cI64 1
+    let err ← call rt.ioErrnoErr #[eno, ep]
+    ret err
     pure #[(child, .i64)]
 
 def buildChildTakeStdin (rt : RtIds) : IrFunc := mkFn .i64 do
@@ -635,7 +652,8 @@ def buildChildTakeStdin (rt : RtIds) : IrFunc := mkFn .i64 do
     let c2 ← cI64 2
     let c3 ← cI64 3
     let c24 ← cI64 24
-    let c40 ← cI64 40
+    let setsid_flag ← load .i64 child 40
+    let c40 ← cI64 48
     let shared ← call rt.isShared #[child]
     let lbl_owned ← freshLbl
     let lbl_moved ← freshLbl
@@ -655,6 +673,7 @@ def buildChildTakeStdin (rt : RtIds) : IrFunc := mkFn .i64 do
     store .i64 child2 16 h_out
     store .i64 child2 24 h_err
     store .i64 child2 32 pid
+    store .i64 child2 40 setsid_flag
     let pair ← call rt.allocCtor #[c0, c2, c24]
     store .i64 pair 8 h_in
     store .i64 pair 16 child2

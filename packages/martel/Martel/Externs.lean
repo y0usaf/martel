@@ -884,7 +884,12 @@ def emitExternCall (funName : String) (args : Array VReg) (rt : RtIds) :
             brCmp .uge idx sz lblOob
             let el ← loadIdx .i64 arr idx 8 24
             mov out el
+            let lblHit ← freshLbl
+            jmp lblHit
             label lblOob
+            let noMsg ← cI64 1
+            let _ ← call rt.panicCore #[dflt, noMsg]
+            label lblHit
             if inc then emitIncInline rt out 1
             pure out
           | .arrFset =>

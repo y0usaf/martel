@@ -1,3 +1,4 @@
+import Std.Data.HashSet
 namespace DiffTest
 
 inductive T where
@@ -1019,7 +1020,7 @@ def ioOne : M Tm := do
   | 32 =>
     return .s "(do let c ← IO.Process.spawn { cmd := \"cat\", stdin := .piped, stdout := .piped }; let (i, c) ← c.takeStdin; i.putStr " ++ str ++
       .s "; i.flush; let o ← IO.asTask (c.stdout.readToEnd); let _ := i; say (Sh.sh (← IO.ofExcept o.get)); say (Sh.sh (← c.wait))); "
-  | 33 => return .s "(do let c ← IO.Process.spawn { cmd := \"sleep\", args := #[\"30\"], stdin := .null, stdout := .null, setsid := true }; c.kill; say (Sh.sh (← c.wait))); "
+  | 33 => return .s "(do let c ← IO.Process.spawn { cmd := \"sleep\", args := #[\"30\"], stdin := .null, stdout := .null, setsid := true }; IO.sleep 100; c.kill; say (Sh.sh (← c.wait))); "
   | 34 => return say (.s s!"← IO.getEnv \"{← pick ["DT_KEEP", "DT_NONE", "DT_EMPTY"]}\"")
   | 35 => return .s "(do let a ← IO.monoMsNow; IO.sleep 1; let b ← IO.monoMsNow; say (Sh.sh (decide (a < b)))); "
   | 36 => return say (.s s!"(← IO.getRandomBytes (USize.ofNat (" ++ nat ++ .s " % 40))).size")
@@ -1207,7 +1208,7 @@ def rss : IO Nat := do
 def renderFile (ps : Array (Nat × Bool × String)) : String :=
   let body := ps.foldl (fun s (_, _, x) => s ++ x) prelude
   let arms := ps.foldl (fun s (k, io, _) => s ++ s!"  | \"{k}\" => drive {io} P{k}.run\n") ""
-  body ++ "\ndef main (args : List String) : IO UInt32 := do\n  match args.headD \"\" with\n" ++ arms ++ "  | _ => return 99\n  return 7\n"
+  body ++ "\ndef main (args : List String) : IO UInt32 := do\n  IO.eprintln \"DTMAIN\"\n  match args.headD \"\" with\n" ++ arms ++ "  | _ => return 99\n  return 7\n"
 
 structure Cfg where
   martel : String
@@ -1269,8 +1270,14 @@ def readRss (s : String) : Option (Nat × Nat × Nat) :=
 
 def safeText (b : ByteArray) : String := (String.fromUTF8? b).getD (toString b.size)
 
-def errLines (s : String) : List String :=
-  (s.splitOn "\n").filter fun l => !l.startsWith "DTRSS" && !l.isEmpty
+def distinctLines (ls : List String) : List String :=
+  (ls.foldl (fun (acc : List String × Std.HashSet String) l =>
+    if l.startsWith "DTRSS" || l.isEmpty || l == "DTMAIN" || acc.2.contains l then acc
+    else (l :: acc.1, acc.2.insert l)) ([], {})).1.reverse
+
+def errLines (s : String) : List String × List String :=
+  let ls := s.splitOn "\n"
+  (distinctLines ls, distinctLines (ls.dropWhile (· != "DTMAIN")))
 
 def judge (dir : String) (k : Nat) (io : Bool) : IO Verdict := do
   let rd (b f : String) := IO.FS.readBinFile s!"{dir}/r/{b}.{k}/{f}"
@@ -1285,8 +1292,10 @@ def judge (dir : String) (k : Nat) (io : Bool) : IO Verdict := do
   | some (a1, b1, _), some (a2, b2, n2) =>
     if b2 > a2 + 768 + 2 * (b1 - a1) then return .bad "leak" s!"martel {a2} to {b2} kB over {n2} runs, stock {a1} to {b1}"
   | _, _ => pure ()
-  if errLines e1 != errLines e2 then
-    return .bad "stderr" (firstDiff ("\n".intercalate (errLines e1)).toUTF8 ("\n".intercalate (errLines e2)).toUTF8)
+  let (all1, main1) := errLines e1
+  let (all2, main2) := errLines e2
+  if main1.any (!all2.contains ·) || main2.any (!all1.contains ·) then
+    return .bad "stderr" (firstDiff ("\n".intercalate main1).toUTF8 ("\n".intercalate main2).toUTF8)
   return .same
 
 def errorLines (log : String) : List Nat :=

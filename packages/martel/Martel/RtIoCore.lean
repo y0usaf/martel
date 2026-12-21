@@ -315,7 +315,7 @@ def buildGetStdStream (rt : RtIds) (fd : Int) : IrFunc := mkFn .i64 do
 def buildHandleMk (rt : RtIds) : IrFunc := mkFn .i64 do
     let path ← allocI64
     let mode ← allocI64
-    let flags ← cI64 0
+    let flags ← cI64 0x80000
     let lbl_open ← freshLbl
     let lbl_m1 ← freshLbl
     let lbl_m2 ← freshLbl
@@ -324,21 +324,21 @@ def buildHandleMk (rt : RtIds) : IrFunc := mkFn .i64 do
     brCmpImm .eq mode 0 lbl_open
     label lbl_m1
     brCmpImm .ne mode 1 lbl_m2
-    let f1 ← cI64 0x241
+    let f1 ← cI64 0x80241
     mov flags f1
     jmp lbl_open
     label lbl_m2
     brCmpImm .ne mode 2 lbl_m3
-    let f2 ← cI64 0xc1
+    let f2 ← cI64 0x800c1
     mov flags f2
     jmp lbl_open
     label lbl_m3
     brCmpImm .ne mode 3 lbl_m4
-    let f3 ← cI64 0x42
+    let f3 ← cI64 0x80002
     mov flags f3
     jmp lbl_open
     label lbl_m4
-    let f4 ← cI64 0x441
+    let f4 ← cI64 0x80441
     mov flags f4
     label lbl_open
     let dirfd ← cI64 (-100)
@@ -826,7 +826,10 @@ def buildReadBinFileFast (rt : RtIds) : IrFunc := mkFn .i64 do
     let dirfd ← cI64 (-100)
     let cstr ← ibinImm .add path 32
     let z ← cI64 0
-    let fd ← syscall 257 #[dirfd, cstr, z, z]
+    let cloexec ← cI64 0x80000
+    let fd ← syscall 257 #[dirfd, cstr, cloexec, z]
+    let failed ← allocI64
+    let lbl_rfail ← freshLbl
     let lbl_err ← freshLbl
     brCmpImm .lt fd 0 lbl_err
     let st_off ← allocStack 160
@@ -855,7 +858,10 @@ def buildReadBinFileFast (rt : RtIds) : IrFunc := mkFn .i64 do
     let lbl_rpos ← freshLbl
     brCmpImm .gt got 0 lbl_rpos
     brCmpImm .eq got (-4) lbl_rl
-    jmp lbl_rd
+    brCmpImm .eq got 0 lbl_rd
+    callVoid rt.free #[ba]
+    mov failed got
+    jmp lbl_rfail
     label lbl_rpos
     let off1 ← ibin .add off got
     mov off off1
@@ -898,7 +904,10 @@ def buildReadBinFileFast (rt : RtIds) : IrFunc := mkFn .i64 do
     let lbl_spos ← freshLbl
     brCmpImm .gt sg 0 lbl_spos
     brCmpImm .eq sg (-4) lbl_sl
-    jmp lbl_sd
+    brCmpImm .eq sg 0 lbl_sd
+    callVoid rt.free #[sbuf]
+    mov failed sg
+    jmp lbl_rfail
     label lbl_spos
     let slen1 ← ibin .add slen sg
     mov slen slen1
@@ -928,6 +937,12 @@ def buildReadBinFileFast (rt : RtIds) : IrFunc := mkFn .i64 do
     callVoid rt.free #[sbuf]
     let ok2 ← call rt.ioMakeOk #[sba]
     ret ok2
+    label lbl_rfail
+    let _ ← syscall 3 #[fd]
+    let feno ← ibin .sub z failed
+    let noPath ← cI64 1
+    let ferr ← call rt.ioErrnoErr #[feno, noPath]
+    ret ferr
     label lbl_err
     let eno ← ibin .sub z fd
     let err ← call rt.ioErrnoErr #[eno, path]

@@ -1187,6 +1187,23 @@ def buildStRefSwap : IrFunc := mkFn .i64 do
 def buildPanicCore : IrFunc := mkFn .i64 do
     let dflt ← allocI64
     let msg ← allocI64
+    let lblMsg ← freshLbl
+    brTestImm msg 1 true lblMsg
+    let oobOff ← allocStack 32
+    let oob ← stackAddr oobOff
+    let w0 ← cI64 0x69203a726f727245
+    store .i64 oob 0 w0
+    let w1 ← cI64 0x74756f207865646e
+    store .i64 oob 8 w1
+    let w2 ← cI64 0x6e756f6220666f20
+    store .i64 oob 16 w2
+    let w3 ← cI64 0xa7364
+    store .i64 oob 24 w3
+    let oobFd ← cI64 2
+    let oobLen ← cI64 27
+    let _ ← syscall 1 #[oobFd, oob, oobLen]
+    ret dflt
+    label lblMsg
     let msz ← load .i64 msg 8
     let len ← ibinImm .sub msz 1
     let ptr ← ibinImm .add msg 32
