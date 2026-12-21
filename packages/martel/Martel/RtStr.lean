@@ -1184,7 +1184,7 @@ def buildStRefSwap : IrFunc := mkFn .i64 do
     ret old
     pure #[(r, .i64), (nv, .i64)]
 
-def buildPanicCore : IrFunc := mkFn .i64 do
+def buildPanicCore (rt : RtIds) : IrFunc := mkFn .i64 do
     let dflt ← allocI64
     let msg ← allocI64
     let lblMsg ← freshLbl
@@ -1214,6 +1214,7 @@ def buildPanicCore : IrFunc := mkFn .i64 do
     storeImm .u8 nl 0 10
     let one ← cI64 1
     let _ ← syscall 1 #[fd2, nl, one]
+    callVoid rt.dec #[msg, one]
     ret dflt
     pure #[(dflt, .i64), (msg, .i64)]
 

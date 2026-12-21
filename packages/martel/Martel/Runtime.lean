@@ -97,7 +97,7 @@ def emitCoreRuntime (funcs : Array IrFunc) (rt : RtIds) (ro : RodataPool)
   fs := setFn fs rt.stMkRef (buildStMkRef rt)
   fs := setFn fs rt.stRefGet (buildStRefGet rt)
   fs := setFn fs rt.stRefSwap buildStRefSwap
-  fs := setFn fs rt.panicCore buildPanicCore
+  fs := setFn fs rt.panicCore (buildPanicCore rt)
   fs := setFn fs rt.dbgSleep (buildDbgSleep rt)
   return (fs, ro)
 

@@ -1186,7 +1186,9 @@ def rss : IO Nat := do
 @[noinline] def drive (io : Bool) (run : Nat → IO String) : IO Unit := do
   let z ← IO.mkRef 0
   if io then
-    for _ in [0:3] do IO.println (← run (← z.get))
+    for _ in [0:3] do
+      IO.println (← run (← z.get))
+      (← IO.getStdout).flush
     return
   let first ← run (← z.get)
   IO.println first
@@ -1215,6 +1217,7 @@ structure Cfg where
   exporter : String
   work : String
   jobs : Nat := 12
+  keep : Bool := false
   batch : Nat := 50
   flags : Array String := #[]
 
@@ -1385,7 +1388,7 @@ def cmdRun (c : Cfg) (lo hi : Nat) : IO UInt32 := do
         out.putStr s!"{k} {v.render}\n"
         if v matches .bad .. then IO.FS.writeFile s!"{c.work}/{k}.lean" (renderFile #[progOf k])
     all.modify (· ++ vs)
-    unless vs.any (·.2 matches .bad ..) do IO.FS.removeDirAll dir
+    unless c.keep || vs.any (·.2 matches .bad ..) do IO.FS.removeDirAll dir
     out.putStr s!"batch {a} done; {tally (← all.get)}\n"
     out.flush
   runPool c.jobs ((Array.range nb).map job)
@@ -1517,12 +1520,34 @@ def cmdCases (c : Cfg) (dir : String) : IO UInt32 := do
   IO.println (tally vs)
   return if vs.all (·.2 == .same) then 0 else 1
 
+def cmdRecheck (c : Cfg) : IO UInt32 := do
+  let all ← IO.mkRef #[]
+  let out ← IO.getStdout
+  let dirs := (← System.FilePath.readDir c.work).filter fun e => e.fileName.startsWith "b"
+  let job (dir : String) : IO Unit := do
+    unless ← System.FilePath.pathExists s!"{dir}/r" do return
+    let ks := (← System.FilePath.readDir s!"{dir}/r").filterMap fun e =>
+      if e.fileName.startsWith "stock." then (e.fileName.drop 6).toString.toNat? else none
+    let m ← shell dir martelStep (#[c.exporter, c.martel] ++ c.flags)
+    let vs ← if m.exitCode != 0 then pure (ks.map fun k => (k, Verdict.bad "compiler" s!"exit {m.exitCode}")) else do
+      let _ ← shell dir (runStep.replace "in stock martel;" "in martel;") (ks.map toString)
+      ks.mapM fun k => return (k, ← judge dir k (progOf k).2.1)
+    for (k, v) in vs do
+      unless v matches .same do out.putStr s!"{k} {v.render}\n"
+    all.modify (· ++ vs)
+    out.flush
+  runPool c.jobs (dirs.map fun e => job e.path.toString)
+  let vs ← all.get
+  IO.println s!"recheck: {tally vs}"
+  return if vs.any (·.2 matches .bad ..) then 1 else 0
+
 def parse (c : Cfg) : List String → Except String (Cfg × List String)
   | "--martel" :: p :: r => parse { c with martel := p } r
   | "--export" :: p :: r => parse { c with exporter := p } r
   | "--work" :: p :: r => parse { c with work := p } r
   | "--jobs" :: n :: r => parse { c with jobs := n.toNat! } r
   | "--batch" :: n :: r => parse { c with batch := n.toNat! } r
+  | "--keep" :: r => parse { c with keep := true } r
   | "--no-opt" :: r => parse { c with flags := c.flags.push "--no-opt" } r
   | "--no-avx512" :: r => parse { c with flags := c.flags.push "--no-avx512" } r
   | a :: r =>
@@ -1551,7 +1576,8 @@ def main (args : List String) : IO UInt32 := do
       return 0
     | ["shrink", k] => DiffTest.cmdShrink c k.toNat!
     | ["probe"] => DiffTest.cmdProbe c
+    | ["recheck"] => DiffTest.cmdRecheck c
     | ["cases", d] => DiffTest.cmdCases c d
     | _ =>
-      IO.eprintln "usage: DiffTest [--martel P] [--export P] [--work D] [--jobs N] [--batch N] [--no-opt] [--no-avx512] run LO HI | ops | show SEED | shrink SEED | probe | cases DIR"
+      IO.eprintln "usage: DiffTest [--martel P] [--export P] [--work D] [--jobs N] [--batch N] [--no-opt] [--no-avx512] [--keep] run LO HI | recheck | ops | show SEED | shrink SEED | probe | cases DIR"
       return 2
