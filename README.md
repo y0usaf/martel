@@ -3,7 +3,7 @@
 **A 100% pure-Lean 4 monorepo containing a self-hosting native x86-64 compiler, a POSIX/Bash 5.3 shell, a formally verified comment/hygiene linter, a verified SIMD grep engine, and compile-time-proved Linux OS laws.**
 
 - **Toolchain:** Lean `4.35.0` / Lake `5.0.0` (`lean-toolchain`), `warningAsError := true` with 28 strict linters enabled identically across all 6 `lakefile.lean`s.
-- **Codebase:** 127 `.lean` files, 51,514 LOC, **0 tracked non-Lean code files**, **0 comments** (`--`/`/-`), **0** `sorry`/`admit`/`native_decide`/`axiom`/`unsafe`/`dbg_trace`.
+- **Codebase:** 131 `.lean` files, 53,231 LOC, **0 tracked non-Lean code files**, **0 comments** (`--`/`/-`), **0** `sorry`/`admit`/`native_decide`/`axiom`/`unsafe`/`dbg_trace`.
 - **Verification:** **671** kernel-verified declarations audited with `#print axioms` (standard axioms `propext`, `Classical.choice`, `Quot.sound` only), plus 7/7 automated workspace gates (`lake exe leanos-check`).
 - **License:** [Apache-2.0](LICENSE) (matching `leanprover/lean4`).
 
@@ -13,11 +13,11 @@ All five packages under `packages/` are **standalone Lake packages with zero cro
 
 | Package | Path | Files / LOC | Executables | Role |
 |---|---|---:|---|---|
-| **martel** | `packages/martel/` | 34 / 16,601 | `martel`, `martel-ir-export`, `martel-core-check`, `martel-x86-selftest` | Self-hosting Lean 4 LIR1 → native static zero-libc x86-64 ELF64 compiler, register allocator, optimizer, runtime, and LIR1 exporter (`MartelExport` + `MartelKernel`). Zero references to sibling packages; target hooks are passed via CLI (`--override`, `--pin`, `--shell-jobctl`). |
-| **leash** | `packages/leash/` | 23 / 17,893 | `leash` | Pure-Lean POSIX + Bash 5.3 compatible shell with interactive TTY/plugins, NDJSON `--repl --json` agent protocol, sandboxed file builtins, and **412** proved theorems (0 `partial` defs). |
+| **martel** | `packages/martel/` | 38 / 18,349 | `martel`, `martel-ir-export`, `martel-core-check`, `martel-x86-selftest` | Self-hosting Lean 4 LIR1 → native static zero-libc x86-64 ELF64 compiler, register allocator, optimizer, runtime, and LIR1 exporter (`MartelExport` + `MartelKernel`). Zero references to sibling packages; target hooks are passed via CLI (`--override`, `--pin`, `--shell-jobctl`). |
+| **leash** | `packages/leash/` | 23 / 17,787 | `leash` | Pure-Lean POSIX + Bash 5.3 compatible shell with interactive TTY/plugins, NDJSON `--repl --json` agent protocol, sandboxed file builtins, and **412** proved theorems (0 `partial` defs). |
 | **cleanker** | `packages/cleanker/` | 18 / 4,591 | `cleanker` | Formally verified multi-language comment stripper and repository hygiene linter with **64** proved theorems (idempotence, comment-freeness, shebang/string/nested-block preservation, ByteArray fast-skip soundness). |
 | **lean-grep** | `packages/lean-grep/` | 13 / 2,419 | `lean-grep-ref`, `lean-grep-emit`, `lean-grep-pure` | Formally verified fixed-string / SWAR / AVX-512 grep engine (**88** proved theorems). |
-| **leanos** | `packages/leanos/` | 37 / 10,036 | `leanos-plan`, `leanos-emit`, `leanos-x86-emit`, `leanos-build`, `leanos-check` | Compile-time OS configuration laws (mount disjointness, port uniqueness, service DAG topological sort, sealed-cell/persist/mutable containment), direct zero-C x86-64 ELF64 emitter (**120** proved theorems), QEMU/KVM E2E harness, and 7-gate workspace verifier. |
+| **leanos** | `packages/leanos/` | 37 / 10,033 | `leanos-plan`, `leanos-emit`, `leanos-x86-emit`, `leanos-build`, `leanos-check` | Compile-time OS configuration laws (mount disjointness, port uniqueness, service DAG topological sort, sealed-cell/persist/mutable containment), direct zero-C x86-64 ELF64 emitter (**120** proved theorems), QEMU/KVM E2E harness, and 7-gate workspace verifier. |
 
 ## Verified Results & Benchmarks
 
@@ -25,21 +25,21 @@ All timings below are wall-clock medians measured on x86-64 Linux (microseconds 
 
 ### 1. Martel Self-Hosting 3-Stage Fixed Point & Stage 2 M1
 
-- **3-stage bootstrap fixed point:** `martel-stage1` → `martel-stage2` → `martel-stage3` achieves **`sha256(martel-stage2) == sha256(martel-stage3)`** (`2,005,744 B` static zero-libc ELF64).
-- **Self-compile time (`martel-stage2` compiling `martel.lir` → `martel-stage3`):** `1,343,687 µs` (`1.34 s`, 4,237 fdecls / 2,998,741 B LIR).
-- **Stage 2 M1 (native `martel-ir-export`):** `martel-stage2` compiles `MartelKernel` + `MartelExport.IrExport` (7,496 fdecls, 184 module inits) into a standalone `1,341,480 B` static zero-libc ELF64 in `996,522 µs`. Running `martel-ir-export-native --module Leash.Main --entry main` exports a **bit-identical** `2,541,888 B` `leash.lir` in `182,098 µs` median (matching/beating the Lean/C-compiled exporter at `183,394 µs`, and `0.908×` vs `clang`-built baseline).
-- **x86-64 encoder & IR checks:** `martel-x86-selftest` verifies `185/185` encodings against GNU `as` (`91.17 µs` median emit, `2,656 B` static ELF64); `martel-core-check --ir` verifies all 5 optimizer/register-allocator invariants in `300 µs`.
+- **3-stage bootstrap fixed point:** `martel-stage1` → `martel-stage2` → `martel-stage3` achieves **`sha256(martel-stage2) == sha256(martel-stage3)`** (`1,581,592 B` static zero-libc ELF64).
+- **Self-compile time (`martel-stage2` compiling `martel.lir` → `martel-stage3`):** `501,733 µs` (`0.50 s`, 4,232 fdecls / 2,642,661 B LIR).
+- **Stage 2 M1 (native `martel-ir-export`):** `martel-stage2` compiles `MartelKernel` + `MartelExport.IrExport` (7,496 fdecls, 184 module inits) into a standalone `1,333,544 B` static zero-libc ELF64 in `509,282 µs`. Running `martel-ir-export-native --module Leash.Main --entry main` exports a **bit-identical** `2,541,888 B` `leash.lir` in `182,098 µs` median (matching/beating the Lean/C-compiled exporter at `183,394 µs`, and `0.908×` vs `clang`-built baseline).
+- **x86-64 encoder & IR checks:** `martel-x86-selftest` verifies `157/157` encodings against GNU `as` (`89.45 µs` median emit, `2,656 B` static ELF64); `martel-core-check --ir` verifies all 5 optimizer/register-allocator invariants in `300 µs`.
 
 ### 2. `leash` Compiled Natively by `martel`
 
-- **Binary:** `1,619,923 B` static zero-libc x86-64 ELF64 compiled by `martel-stage2` in `1,037,192 µs`.
+- **Binary:** `1,610,339 B` static zero-libc x86-64 ELF64 compiled by `martel-stage2` in `539,095 µs`.
 - **Compatibility:** **65/65 (100%)** POSIX compliance matrix + **180/180 (100%)** Bash 5.3 parity suite (associative arrays, namerefs, `mapfile`, `shopt`, `PIPESTATUS`, `trap ERR/RETURN`, process substitution, `[[ ]]`, `(( ))`, brace expansion, ANSI-C quoting) + **12/12** interactive TTY/plugin/`SIGWINCH` tests.
 - **Startup latency (`leash -c 'echo ok'`):** `440 µs` median.
 - **Memory safety & streaming:** Constant-stack (`O(1)`) tail-looping destructor in `Martel.RtAlloc`; streaming 68 MB pipelines stay under `2 MB` VmHWM (`34,130 µs`).
 
 ### 3. `cleanker` Compiled Natively by `martel`
 
-- **Binary:** `508,488 B` static zero-libc x86-64 ELF64 compiled by `martel-stage2` in `351,850 µs`.
+- **Binary:** `492,392 B` static zero-libc x86-64 ELF64 compiled by `martel-stage2` in `174,168 µs`.
 - **Formal proofs:** **64/64** theorems in `Cleanker.Proofs` audited with `#print axioms` (standard axioms only).
 - **Differential parity & speed:** **50/50** differential parity tests pass; full-repository `cleanker dry-run --force` over all 127 `.lean` files (51,514 LOC) completes in `17,031 µs` (`17.0 ms`; up to `1,350×` faster than the Python reference scanner).
 
