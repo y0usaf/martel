@@ -735,13 +735,14 @@ def parseBuildConfig (cur : BuildConfig) : List String → Except String BuildCo
 
 def runBuildWithConfig (cfg : BuildConfig) : IO UInt32 := do
   let tStart ← IO.monoNanosNow
-  let leanEnv ← match ← probeLeanEnv with
-    | .ok e => pure e
+  let envTask ← IO.asTask probeLeanEnv .dedicated
+  let ws ← match ← discoverWorkspace cfg.rootDir with
+    | .ok w => pure w
     | .error e =>
       IO.eprintln s!"martel build: {e}"
       return 1
-  let ws ← match ← discoverWorkspace cfg.rootDir with
-    | .ok w => pure w
+  let leanEnv ← match ← IO.ofExcept (← IO.wait envTask) with
+    | .ok e => pure e
     | .error e =>
       IO.eprintln s!"martel build: {e}"
       return 1

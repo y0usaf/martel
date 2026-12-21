@@ -20,8 +20,8 @@ def sha256Init : Array UInt32 := #[
 @[inline] def rotr32 (x n : UInt32) : UInt32 :=
   (x >>> n) ||| (x <<< (32 - n))
 
-def sha256Compress (st : Array UInt32) (data : ByteArray) (off : Nat) : Array UInt32 := Id.run do
-  let mut w : Array UInt32 := arrReplicate 64 0
+def sha256CompressBuf (st w0 : Array UInt32) (data : ByteArray) (off : Nat) : Array UInt32 × Array UInt32 := Id.run do
+  let mut w := w0
   for i in [0:16] do
     let p := off + 4 * i
     let b0 := (data.get! p).toUInt32
@@ -58,8 +58,16 @@ def sha256Compress (st : Array UInt32) (data : ByteArray) (off : Nat) : Array UI
     c := b
     b := a
     a := t1 + t2
-  return #[arrGetD st 0 0 + a, arrGetD st 1 0 + b, arrGetD st 2 0 + c, arrGetD st 3 0 + d,
-           arrGetD st 4 0 + e, arrGetD st 5 0 + f, arrGetD st 6 0 + g, arrGetD st 7 0 + h]
+  let mut st' := st
+  st' := arrSet st' 0 (arrGetD st' 0 0 + a)
+  st' := arrSet st' 1 (arrGetD st' 1 0 + b)
+  st' := arrSet st' 2 (arrGetD st' 2 0 + c)
+  st' := arrSet st' 3 (arrGetD st' 3 0 + d)
+  st' := arrSet st' 4 (arrGetD st' 4 0 + e)
+  st' := arrSet st' 5 (arrGetD st' 5 0 + f)
+  st' := arrSet st' 6 (arrGetD st' 6 0 + g)
+  st' := arrSet st' 7 (arrGetD st' 7 0 + h)
+  return (st', w)
 
 def sha256PaddedTail (data : ByteArray) : ByteArray := Id.run do
   let n := data.size
@@ -74,12 +82,18 @@ def sha256PaddedTail (data : ByteArray) : ByteArray := Id.run do
   return tail
 
 def sha256 (data : ByteArray) : ByteArray := Id.run do
-  let mut st := sha256Init
+  let mut st : Array UInt32 := Array.mkEmpty 8
+  for i in [0:8] do st := st.push (arrGetD sha256Init i 0)
+  let mut w : Array UInt32 := arrReplicate 64 0
   for blk in [0:data.size / 64] do
-    st := sha256Compress st data (blk * 64)
+    let (st', w') := sha256CompressBuf st w data (blk * 64)
+    st := st'
+    w := w'
   let tail := sha256PaddedTail data
   for blk in [0:tail.size / 64] do
-    st := sha256Compress st tail (blk * 64)
+    let (st', w') := sha256CompressBuf st w tail (blk * 64)
+    st := st'
+    w := w'
   let mut out := ByteArray.emptyWithCapacity 32
   for i in [0:8] do
     let word := arrGetD st i 0
