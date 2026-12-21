@@ -40,7 +40,7 @@ def argsT (as : Array Arg) : AM Unit := do
   tok as.size.toUInt64
   for a in as do match a with | .erased => tok 0xe | .var v => var v
 
-def callT (fn : String) : AM Unit := do tok (strHash fn); modify fun s => { s with calls := s.calls.push fn }
+def callT (fn : String) : AM Unit := do tok (fn.hash); modify fun s => { s with calls := s.calls.push fn }
 
 def ctorT (i : CtorInfo) : AM Unit := do
   tok i.cidx.toUInt64; tok i.size.toNat.toUInt64; tok i.usizeCnt.toNat.toUInt64; tok i.ssize.toNat.toUInt64
@@ -58,7 +58,7 @@ def exprT : Expr → AM Unit
   | .box t v => do tok 29; tok (tyT t); var v
   | .unbox v => do tok 30; var v
   | .litNum lo hi => do tok 31; lit (mix64 lo ^^^ hi)
-  | .litStr s => do tok 32; lit (strHash s)
+  | .litStr s => do tok 32; lit (s.hash)
   | .isShared v => do tok 33; var v
 
 def bodyT : Nat → FnBody → AM Unit

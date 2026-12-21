@@ -236,36 +236,35 @@ def code (m : DMap) (v : UInt32) : UInt32 × DMap :=
 end DMap
 
 structure Enc where
-  out : ByteArray := ByteArray.emptyWithCapacity 256
+  out : Array UInt32 := Array.mkEmpty 256
   vars : DMap := {}
   jps : DMap := {}
   callees : Array UInt32 := #[]
 
 namespace Enc
 
-def u8 (e : Enc) (v : UInt8) : Enc := { e with out := e.out.push v }
+def u32 (e : Enc) (v : UInt32) : Enc :=
+  let ⟨out, vars, jps, callees⟩ := e
+  ⟨out.push v, vars, jps, callees⟩
 
-@[inline] def baPushU32 (b : ByteArray) (v : UInt32) : ByteArray :=
-  b.push v.toUInt8 |>.push (v >>> 8).toUInt8 |>.push (v >>> 16).toUInt8 |>.push (v >>> 24).toUInt8
-
-def u32 (e : Enc) (v : UInt32) : Enc := { e with out := baPushU32 e.out v }
+@[inline] def u8 (e : Enc) (v : UInt8) : Enc := e.u32 v.toUInt32
 
 def u64 (e : Enc) (v : UInt64) : Enc :=
   (e.u32 v.toUInt32).u32 (v >>> 32).toUInt32
 
 def str (e : Enc) (s : String) : Enc :=
   let e := e.u32 s.utf8ByteSize.toUInt32
-  { e with out := e.out ++ s.toUTF8 }
+  s.toUTF8.foldl (fun e b => e.u8 b) e
 
 def var (e : Enc) (v : UInt32) : Enc :=
   let ⟨out, vars, jps, callees⟩ := e
   let (c, vars) := vars.code v
-  Enc.mk (baPushU32 out c) vars jps callees
+  Enc.mk (out.push c) vars jps callees
 
 def jp (e : Enc) (v : UInt32) : Enc :=
   let ⟨out, vars, jps, callees⟩ := e
   let (c, jps) := jps.code v
-  Enc.mk (baPushU32 out c) vars jps callees
+  Enc.mk (out.push c) vars jps callees
 
 def ty (e : Enc) : IrType → Enc
   | .float => e.u8 0
@@ -379,10 +378,10 @@ def icf (decls : Array Decl) (pinned : HSet String) : HMap String String × Nat 
     let e := f.params.foldl (fun a p => a.var p.var) (e.u32 f.params.size.toUInt32)
     let e := Enc.body indexOf (e.ty f.retTy) f.body
     let key := e.out
-    match (shapes : HMap ByteArray UInt32).get? key with
+    match (shapes : HMap (Array UInt32) UInt32).get? key with
     | some c => (shapes, cls.push c, cs.push e.callees)
     | none => (shapes.insert key shapes.size.toUInt32, cls.push shapes.size.toUInt32, cs.push e.callees))
-    (({} : HMap ByteArray UInt32), (#[] : Array UInt32), (#[] : Array (Array UInt32)))
+    ((HMap.withCap fds.size : HMap (Array UInt32) UInt32), (#[] : Array UInt32), (#[] : Array (Array UInt32)))
   let counts := cls.foldl (fun c k => amod c k.toNat (· + 1)) (arrReplicate shapes.size 0)
   let active := (arrZipIdx cls).foldl (fun a (k, i) => if arrGetD counts k.toNat 0 ≥ 2 then a.push i else a) #[]
   let nAct := counts.foldl (fun n c => if c ≥ 2 then n + 1 else n) 0

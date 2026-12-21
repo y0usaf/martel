@@ -223,18 +223,12 @@ end ByteBuf
 class FastHash (α : Type) where
   fhash : α → UInt64
 
-def baHash (bs : ByteArray) : UInt64 :=
-  bs.foldl (fun h b => (h ^^^ b.toUInt64) * 1099511628211) 14695981039346656037
-
-def strHash (s : String) : UInt64 := baHash s.toUTF8
-
 @[inline] def mix64 (x : UInt64) : UInt64 :=
   let x := (x ^^^ (x >>> 30)) * 0xbf58476d1ce4e5b9
   let x := (x ^^^ (x >>> 27)) * 0x94d049bb133111eb
   x ^^^ (x >>> 31)
 
-instance : FastHash String := ⟨strHash⟩
-instance : FastHash ByteArray := ⟨baHash⟩
+instance : FastHash String := ⟨String.hash⟩
 instance : FastHash Nat := ⟨fun n => mix64 n.toUInt64⟩
 instance : FastHash UInt32 := ⟨fun n => mix64 n.toUInt64⟩
 instance : FastHash UInt64 := ⟨mix64⟩
@@ -420,18 +414,21 @@ def strMatchAt (s pat : String) (off j : Nat) : Nat → Bool
       else false
     else false
 
-def strContainsGo (s sub : String) (m i : Nat) : Nat → Bool
+@[inline] def strByteAt (s : String) (i : Nat) : UInt8 :=
+  if h : (⟨i⟩ : String.Pos.Raw) < s.rawEndPos then s.getUTF8Byte ⟨i⟩ h else 0
+
+def strContainsGo (s sub : String) (b : UInt8) (m i : Nat) : Nat → Bool
   | 0 => false
   | f + 1 =>
-    if strMatchAt s sub i 0 m then true
-    else strContainsGo s sub m (i + 1) f
+    if strByteAt s i == b && strMatchAt s sub i 0 m then true
+    else strContainsGo s sub b m (i + 1) f
 
 def strContains (s sub : String) : Bool :=
   let n := s.utf8ByteSize
   let m := sub.utf8ByteSize
   if m == 0 then true
   else if m > n then false
-  else strContainsGo s sub m 0 (n - m + 1)
+  else strContainsGo s sub (strByteAt sub 0) m 0 (n - m + 1)
 
 def strEndsWith (s suf : String) : Bool :=
   let n := s.utf8ByteSize

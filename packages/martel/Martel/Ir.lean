@@ -246,6 +246,11 @@ def rcThunkKind (rc : Option RtStubs) (i : Inst) : Option UInt8 :=
     if dst.isNone && (target == t.inc || target == t.dec) then some (if target == t.dec then 1 else 0) else none
   | _, _ => none
 
+@[inline] def isRcCall (rc : Option RtStubs) (i : Inst) : Bool :=
+  match rc, i with
+  | some t, .call dst _ target _ 1 => dst.isNone && (target == t.inc || target == t.dec)
+  | _, _ => false
+
 structure IrFunc where
   params : Array (VReg × Ty) := #[]
   retTy : Ty := .unit

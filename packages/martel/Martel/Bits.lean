@@ -6,7 +6,7 @@ namespace Martel
   if h : i < a.size then a.set i v h else a
 
 @[inline] def amod {α : Type} (a : Array α) (i : Nat) (f : α → α) : Array α :=
-  if h : i < a.size then aset a i (f a[i]) else a
+  a.modify i f
 
 structure Bits where
   words : Array UInt64
