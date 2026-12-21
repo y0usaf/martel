@@ -130,13 +130,69 @@ def AsmM.exec (m : AsmM α) (a : Asm) : Except String (α × Asm) :=
   | .ok v s => .ok (v, s)
   | .error e _ => .error e
 
-def toU8 (v : Int) : UInt8 := (v.emod 256).toNat.toUInt8
-def toU16 (v : Int) : UInt16 := (v.emod 65536).toNat.toUInt16
-def toU32 (v : Int) : UInt32 := (v.emod 4294967296).toNat.toUInt32
-def toU64 (v : Int) : UInt64 := (v.emod 18446744073709551616).toNat.toUInt64
+@[inline] def toU8 : Int → UInt8
+  | .ofNat n => n.toUInt8
+  | .negSucc m => ((0 : UInt32) - (m + 1).toUInt32).toUInt8
 
-def fitsI8 (v : Int) : Bool := decide (-128 ≤ v ∧ v ≤ 127)
-def fitsI32 (v : Int) : Bool := decide (-2147483648 ≤ v ∧ v ≤ 2147483647)
+@[inline] def toU16 : Int → UInt16
+  | .ofNat n => n.toUInt16
+  | .negSucc m => ((0 : UInt32) - (m + 1).toUInt32).toNat.toUInt16
+
+@[inline] def toU32 : Int → UInt32
+  | .ofNat n => n.toUInt32
+  | .negSucc m => 0 - (m + 1).toUInt32
+
+@[inline] def toU64 : Int → UInt64
+  | .ofNat n => n.toUInt64
+  | .negSucc m => 0 - (m + 1).toUInt64
+
+@[inline] def fitsI8 : Int → Bool
+  | .ofNat n => n ≤ 127
+  | .negSucc m => m ≤ 127
+
+@[inline] def fitsI32 : Int → Bool
+  | .ofNat n => n ≤ 2147483647
+  | .negSucc m => m ≤ 2147483647
+
+@[inline] def pushU32Raw (d : Array UInt8) (v : UInt32) : Array UInt8 :=
+  d.push v.toUInt8 |>.push (v >>> 8).toUInt8 |>.push (v >>> 16).toUInt8 |>.push (v >>> 24).toUInt8
+
+@[inline] def pushRexRaw (d : Array UInt8) (w : Bool) (r x b : UInt8) : Array UInt8 :=
+  let byte := 0x40 ||| (if w then 8 else 0) ||| (if r ≥ 8 then 4 else 0) ||| (if x ≥ 8 then 2 else 0) ||| (if b ≥ 8 then 1 else 0)
+  if byte != 0x40 || w then d.push byte else d
+
+@[inline] def modrmRegByte (reg rm : UInt8) : UInt8 :=
+  (0xc0 : UInt8) ||| ((reg &&& 7) <<< 3) ||| (rm &&& 7)
+
+def pushModrmMemRaw (d : Array UInt8) (reg : UInt8) (m : Mem) (dispScale : Int := 1) : Array UInt8 :=
+  let r := reg &&& 7
+  let b := m.base &&& 7
+  let (md, dlen, d8) : UInt8 × Nat × UInt8 :=
+    if m.disp == 0 && b != 5 then (0, 0, 0)
+    else if dispScale == 1 then
+      if fitsI8 m.disp then (1, 1, toU8 m.disp) else (2, 4, 0)
+    else if m.disp % dispScale == 0 && fitsI8 (m.disp / dispScale) then
+      (1, 1, toU8 (m.disp / dispScale))
+    else (2, 4, 0)
+  let d := match m.index with
+    | some idx =>
+      d.push (((md <<< 6) ||| (r <<< 3) ||| 4)) |>.push ((m.scale.bits <<< 6) ||| ((idx &&& 7) <<< 3) ||| b)
+    | none =>
+      if b == 4 then d.push (((md <<< 6) ||| (r <<< 3) ||| 4)) |>.push 0x24
+      else d.push (((md <<< 6) ||| (r <<< 3) ||| b))
+  if dlen == 1 then d.push d8
+  else if dlen == 4 then pushU32Raw d (toU32 m.disp)
+  else d
+
+@[inline] def setU32Raw (d : Array UInt8) (i : Nat) (v : UInt32) : Array UInt8 :=
+  let d := aset d i v.toUInt8
+  let d := aset d (i + 1) (v >>> 8).toUInt8
+  let d := aset d (i + 2) (v >>> 16).toUInt8
+  aset d (i + 3) (v >>> 24).toUInt8
+
+@[inline] def modCode (f : Array UInt8 → Array UInt8) : AsmM Unit :=
+  modify fun ⟨⟨d⟩, base, rtL, fnL, fx, lL, lB, lgB, st, rS⟩ =>
+    ⟨⟨f d⟩, base, rtL, fnL, fx, lL, lB, lgB, st, rS⟩
 
 def flag (c : Bool) (v : UInt8) : UInt8 := if c then v else 0
 
@@ -154,9 +210,7 @@ def emitU16 (v : UInt16) : AsmM Unit := modify fun a => { a with code := a.code.
 
 def emitU32 (v : UInt32) : AsmM Unit := modify fun a => { a with code := a.code.pushU32 v }
 
-def emitU64 (v : UInt64) : AsmM Unit := do
-  emitU32 v.toUInt32
-  emitU32 (v >>> 32).toUInt32
+def emitU64 (v : UInt64) : AsmM Unit := modify fun a => { a with code := a.code.pushU64 v }
 
 def emitI32 (v : Int) : AsmM Unit := emitU32 (toU32 v)
 
@@ -164,10 +218,8 @@ def patch8 (p : Nat) (b : UInt8) : AsmM Unit :=
   modify fun a => { a with code := ⟨aset a.code.data (p - a.base) b⟩ }
 
 def patch32 (p : Nat) (v : UInt32) : AsmM Unit :=
-  modify fun a =>
-    let i := p - a.base
-    let d := aset (aset a.code.data i v.toUInt8) (i + 1) (v >>> 8).toUInt8
-    { a with code := ⟨aset (aset d (i + 2) (v >>> 16).toUInt8) (i + 3) (v >>> 24).toUInt8⟩ }
+  modify fun ⟨⟨d⟩, base, rtL, fnL, fx, lL, lB, lgB, st, rS⟩ =>
+    ⟨⟨setU32Raw d (p - base) v⟩, base, rtL, fnL, fx, lL, lB, lgB, st, rS⟩
 
 def alignTo (n : Nat) : AsmM Unit := do
   let r := (← here) % n
@@ -192,20 +244,8 @@ def rexForce (w : Bool) (r x b : UInt8) : AsmM Unit :=
 
 def modrmReg (reg rm : UInt8) : AsmM Unit := emit ((0xc0 : UInt8) ||| ((reg &&& 7) <<< 3) ||| (rm &&& 7))
 
-def modrmMem (reg : UInt8) (m : Mem) (dispScale : Int := 1) : AsmM Unit := do
-  let r := reg &&& 7
-  let b := m.base &&& 7
-  let (md, dlen) : UInt8 × Nat :=
-    if m.disp == 0 && b != 5 then (0, 0)
-    else if m.disp % dispScale == 0 && fitsI8 (m.disp / dispScale) then (1, 1)
-    else (2, 4)
-  match m.index with
-  | some idx => emit2 ((md <<< 6) ||| (r <<< 3) ||| 4) ((m.scale.bits <<< 6) ||| ((idx &&& 7) <<< 3) ||| b)
-  | none =>
-    if b == 4 then emit2 ((md <<< 6) ||| (r <<< 3) ||| 4) 0x24
-    else emit ((md <<< 6) ||| (r <<< 3) ||| b)
-  if dlen == 1 then emit (toU8 (m.disp / dispScale))
-  else if dlen == 4 then emitI32 m.disp
+def modrmMem (reg : UInt8) (m : Mem) (dispScale : Int := 1) : AsmM Unit :=
+  modCode fun d => pushModrmMemRaw d reg m dispScale
 
 def evexRR (mm pp w ll reg vvvv rm op : UInt8) : AsmM Unit := do
   emitList
@@ -229,34 +269,32 @@ def evexMem (mm pp w ll : UInt8) (bcst : Bool) (reg vvvv : UInt8) (m : Mem) (dis
     , op ]
   modrmMem reg m dispScale
 
-def push (r : UInt8) : AsmM Unit := do
-  if r ≥ 8 then emit 0x41
-  emit (0x50 + (r &&& 7))
+def push (r : UInt8) : AsmM Unit :=
+  modCode fun d =>
+    let d := if r ≥ 8 then d.push 0x41 else d
+    d.push (0x50 + (r &&& 7))
 
-def pop (r : UInt8) : AsmM Unit := do
-  if r ≥ 8 then emit 0x41
-  emit (0x58 + (r &&& 7))
+def pop (r : UInt8) : AsmM Unit :=
+  modCode fun d =>
+    let d := if r ≥ 8 then d.push 0x41 else d
+    d.push (0x58 + (r &&& 7))
 
 def ret : AsmM Unit := emit 0xc3
 
-def syscall : AsmM Unit := emitList [0x0f, 0x05]
+def syscall : AsmM Unit := emit2 0x0f 0x05
 
-def cqo : AsmM Unit := emitList [0x48, 0x99]
+def cqo : AsmM Unit := emit2 0x48 0x99
 
 def xchgEaxEdi : AsmM Unit := emit 0x97
 
-def zeroEdx : AsmM Unit := emitList [0x31, 0xd2]
+def zeroEdx : AsmM Unit := emit2 0x31 0xd2
 
-def movRR (d s : UInt8) : AsmM Unit := do
-  if d != s then
-    rex true s 0 d
-    emit 0x89
-    modrmReg s d
+def movRR (d s : UInt8) : AsmM Unit :=
+  if d == s then pure ()
+  else modCode fun buf => pushRexRaw buf true s 0 d |>.push 0x89 |>.push (modrmRegByte s d)
 
-def movRR32 (d s : UInt8) : AsmM Unit := do
-  rex false s 0 d
-  emit 0x89
-  modrmReg s d
+def movRR32 (d s : UInt8) : AsmM Unit :=
+  modCode fun buf => pushRexRaw buf false s 0 d |>.push 0x89 |>.push (modrmRegByte s d)
 
 def bswap32 (d : UInt8) : AsmM Unit := do
   rex false 0 0 d
@@ -286,10 +324,8 @@ def movImm64 (d : UInt8) (v : Int) : AsmM Unit := do
     emit (0xb8 + (d &&& 7))
     emitU64 (toU64 v)
 
-def aluRR (op d s : UInt8) : AsmM Unit := do
-  rex true s 0 d
-  emit op
-  modrmReg s d
+def aluRR (op d s : UInt8) : AsmM Unit :=
+  modCode fun buf => pushRexRaw buf true s 0 d |>.push op |>.push (modrmRegByte s d)
 
 def addRR (d s : UInt8) : AsmM Unit := aluRR 0x01 d s
 def orRR (d s : UInt8) : AsmM Unit := aluRR 0x09 d s
@@ -315,16 +351,11 @@ def imulRRI (d s : UInt8) (imm : Int) : AsmM Unit := do
     modrmReg d s
     emitI32 imm
 
-def aluRI (ext d : UInt8) (imm : Int) : AsmM Unit := do
-  rex true 0 0 d
-  if fitsI8 imm then
-    emit 0x83
-    modrmReg ext d
-    emit (toU8 imm)
-  else
-    emit 0x81
-    modrmReg ext d
-    emitI32 imm
+def aluRI (ext d : UInt8) (imm : Int) : AsmM Unit :=
+  modCode fun buf =>
+    let buf := pushRexRaw buf true 0 0 d
+    if fitsI8 imm then buf.push 0x83 |>.push (modrmRegByte ext d) |>.push (toU8 imm)
+    else pushU32Raw (buf.push 0x81 |>.push (modrmRegByte ext d)) (toU32 imm)
 
 def orRI (d : UInt8) (imm : Int) : AsmM Unit := aluRI 1 d imm
 def xorRI (d : UInt8) (imm : Int) : AsmM Unit := aluRI 6 d imm
@@ -462,21 +493,30 @@ def cmovRR (cc d s : UInt8) : AsmM Unit := do
   emit2 0x0f (0x40 + cc)
   modrmReg d s
 
-def memOp (w : Bool) (ops : List UInt8) (reg : UInt8) (m : Mem) : AsmM Unit := do
-  rex w reg m.idxReg m.base
-  emitList ops
-  modrmMem reg m
+def memOp (w : Bool) (ops : List UInt8) (reg : UInt8) (m : Mem) : AsmM Unit :=
+  modCode fun buf =>
+    let buf := pushRexRaw buf w reg m.idxReg m.base
+    let buf := ops.foldl Array.push buf
+    pushModrmMemRaw buf reg m
 
-def movRM64 (d : UInt8) (m : Mem) : AsmM Unit := memOp true [0x8b] d m
-def movMR64 (m : Mem) (s : UInt8) : AsmM Unit := memOp true [0x89] s m
-def leaM (d : UInt8) (m : Mem) : AsmM Unit := memOp true [0x8d] d m
+def memOp1 (w : Bool) (op : UInt8) (reg : UInt8) (m : Mem) : AsmM Unit :=
+  modCode fun buf =>
+    pushModrmMemRaw (pushRexRaw buf w reg m.idxReg m.base |>.push op) reg m
 
-def loadU8 (d : UInt8) (m : Mem) : AsmM Unit := memOp false [0x0f, 0xb6] d m
-def loadU16 (d : UInt8) (m : Mem) : AsmM Unit := memOp false [0x0f, 0xb7] d m
-def loadU32 (d : UInt8) (m : Mem) : AsmM Unit := memOp false [0x8b] d m
-def loadI8 (d : UInt8) (m : Mem) : AsmM Unit := memOp true [0x0f, 0xbe] d m
-def loadI16 (d : UInt8) (m : Mem) : AsmM Unit := memOp true [0x0f, 0xbf] d m
-def loadI32 (d : UInt8) (m : Mem) : AsmM Unit := memOp true [0x63] d m
+def memOp2 (w : Bool) (op1 op2 : UInt8) (reg : UInt8) (m : Mem) : AsmM Unit :=
+  modCode fun buf =>
+    pushModrmMemRaw (pushRexRaw buf w reg m.idxReg m.base |>.push op1 |>.push op2) reg m
+
+def movRM64 (d : UInt8) (m : Mem) : AsmM Unit := memOp1 true 0x8b d m
+def movMR64 (m : Mem) (s : UInt8) : AsmM Unit := memOp1 true 0x89 s m
+def leaM (d : UInt8) (m : Mem) : AsmM Unit := memOp1 true 0x8d d m
+
+def loadU8 (d : UInt8) (m : Mem) : AsmM Unit := memOp2 false 0x0f 0xb6 d m
+def loadU16 (d : UInt8) (m : Mem) : AsmM Unit := memOp2 false 0x0f 0xb7 d m
+def loadU32 (d : UInt8) (m : Mem) : AsmM Unit := memOp1 false 0x8b d m
+def loadI8 (d : UInt8) (m : Mem) : AsmM Unit := memOp2 true 0x0f 0xbe d m
+def loadI16 (d : UInt8) (m : Mem) : AsmM Unit := memOp2 true 0x0f 0xbf d m
+def loadI32 (d : UInt8) (m : Mem) : AsmM Unit := memOp1 true 0x63 d m
 
 def loadU32Be (d : UInt8) (m : Mem) : AsmM Unit := do
   loadU32 d m
@@ -494,7 +534,7 @@ def storeU16 (m : Mem) (s : UInt8) : AsmM Unit := do
   emit 0x66
   memOp false [0x89] s m
 
-def storeU32 (m : Mem) (s : UInt8) : AsmM Unit := memOp false [0x89] s m
+def storeU32 (m : Mem) (s : UInt8) : AsmM Unit := memOp1 false 0x89 s m
 
 def storeImm8 (m : Mem) (imm : Int) : AsmM Unit := do
   memOp false [0xc6] 0 m
@@ -526,7 +566,12 @@ def memRip (w : Bool) (ops : List UInt8) (reg : UInt8) (kind : FixKind) (val : U
   addFixup kind val trail
   emitI32 0
 
-def leaRip (d : UInt8) (kind : FixKind) (val : UInt32) : AsmM Unit := memRip true [0x8d] d kind val
+def leaRip (d : UInt8) (kind : FixKind) (val : UInt32) : AsmM Unit :=
+  modify fun ⟨⟨buf⟩, base, rtL, fnL, fx, lL, lB, lgB, st, rS⟩ =>
+    let buf := pushRexRaw buf true d 0 0 |>.push 0x8d |>.push (((d &&& 7) <<< 3) ||| 5)
+    let p := base + buf.size
+    let buf := buf.push 0 |>.push 0 |>.push 0 |>.push 0
+    ⟨⟨buf⟩, base, rtL, fnL, fx.push { pos := p, kind, val, trail := 0 }, lL, lB, lgB, st, rS⟩
 
 def leaFunc (d : UInt8) (id : UInt32) : AsmM Unit := leaRip d .func id
 def leaRodata (d : UInt8) (off : UInt32) : AsmM Unit := leaRip d .ro off
@@ -541,11 +586,18 @@ def emitRel32 (ops : List UInt8) (kind : FixKind) (val : UInt32) : AsmM Unit := 
   addFixup kind val
   emitI32 0
 
+def emitRel32Op1 (op : UInt8) (kind : FixKind) (val : UInt32) : AsmM Unit :=
+  modify fun ⟨⟨buf⟩, base, rtL, fnL, fx, lL, lB, lgB, st, rS⟩ =>
+    let buf := buf.push op
+    let p := base + buf.size
+    let buf := buf.push 0 |>.push 0 |>.push 0 |>.push 0
+    ⟨⟨buf⟩, base, rtL, fnL, fx.push { pos := p, kind, val, trail := 0 }, lL, lB, lgB, st, rS⟩
+
 def jcc (cc : UInt8) (l : UInt32) : AsmM Unit := emitRel32 [0x0f, 0x80 + cc] .rt l
-def jmpLabel (l : UInt32) : AsmM Unit := emitRel32 [0xe9] .rt l
-def callLabel (l : UInt32) : AsmM Unit := emitRel32 [0xe8] .rt l
-def callFunc (id : UInt32) : AsmM Unit := emitRel32 [0xe8] .func id
-def jmpFunc (id : UInt32) : AsmM Unit := emitRel32 [0xe9] .func id
+def jmpLabel (l : UInt32) : AsmM Unit := emitRel32Op1 0xe9 .rt l
+def callLabel (l : UInt32) : AsmM Unit := emitRel32Op1 0xe8 .rt l
+def callFunc (id : UInt32) : AsmM Unit := emitRel32Op1 0xe8 .func id
+def jmpFunc (id : UInt32) : AsmM Unit := emitRel32Op1 0xe9 .func id
 
 def callR (r : UInt8) : AsmM Unit := do
   if r ≥ 8 then emit 0x41
@@ -571,16 +623,21 @@ def localLabel (id : Nat) : AsmM Unit := do
       else a.localLabels ++ arrReplicate (id + 1 - a.localLabels.size) none
     { a with localLabels := aset ls id (some p) }
 
-def branchLocal (shortOp : UInt8) (longOps : List UInt8) (target : Nat) : AsmM Unit := do
-  let a ← get
-  let isShort := !(a.longBranches.getD a.localBranches.size false)
-  if isShort then emit shortOp else emitList longOps
-  let p ← here
-  if isShort then emit 0 else emitU32 0
-  modify fun a => { a with localBranches := a.localBranches.push { pos := p, target, short := isShort } }
+def jmpLocal (target : Nat) : AsmM Unit :=
+  modify fun ⟨⟨buf⟩, base, rtL, fnL, fx, lL, lB, lgB, st, rS⟩ =>
+    let isShort := !(lgB.getD lB.size false)
+    let buf := buf.push (if isShort then 0xeb else 0xe9)
+    let p := base + buf.size
+    let buf := if isShort then buf.push 0 else buf.push 0 |>.push 0 |>.push 0 |>.push 0
+    ⟨⟨buf⟩, base, rtL, fnL, fx, lL, lB.push { pos := p, target, short := isShort }, lgB, st, rS⟩
 
-def jmpLocal (target : Nat) : AsmM Unit := branchLocal 0xeb [0xe9] target
-def jccLocal (cc : UInt8) (target : Nat) : AsmM Unit := branchLocal (0x70 + cc) [0x0f, 0x80 + cc] target
+def jccLocal (cc : UInt8) (target : Nat) : AsmM Unit :=
+  modify fun ⟨⟨buf⟩, base, rtL, fnL, fx, lL, lB, lgB, st, rS⟩ =>
+    let isShort := !(lgB.getD lB.size false)
+    let buf := if isShort then buf.push (0x70 + cc) else buf.push 0x0f |>.push (0x80 + cc)
+    let p := base + buf.size
+    let buf := if isShort then buf.push 0 else buf.push 0 |>.push 0 |>.push 0 |>.push 0
+    ⟨⟨buf⟩, base, rtL, fnL, fx, lL, lB.push { pos := p, target, short := isShort }, lgB, st, rS⟩
 
 def patchLocal (fidx : Nat) : AsmM Bool := do
   let a ← get
@@ -894,15 +951,13 @@ def movqXG (x g : UInt8) : AsmM Unit := sseRRExt (some 0x66) true [0x0f, 0x6e] x
 def xorpd (d s : UInt8) : AsmM Unit := sseRRExt (some 0x66) false [0x0f, 0x57] d s none
 
 def resolveFixups (rodataLen bssLen : Nat) : AsmM Unit := do
-  let a ← get
-  if a.base != 0 then throw "resolveFixups inside emitFunc"
-  let n := a.code.size
-  let fixups := a.fixups
-  let rtLabels := a.rtLabels
-  let funcLabels := a.funcLabels
+  let (base, n, fixups, rtLabels, funcLabels, buf0) ← modifyGet fun ⟨⟨d⟩, base, rtL, fnL, fx, lL, lB, lgB, st, rS⟩ =>
+    ((base, d.size, fx, rtL, fnL, d), ⟨ByteBuf.empty, base, rtL, fnL, fx, lL, lB, lgB, st, rS⟩)
+  if base != 0 then throw "resolveFixups inside emitFunc"
   let roBase := if rodataLen > 0 then rodataVaddr n bssLen else 0
   let bssBase := if bssLen > 0 then bssVaddr n rodataLen else 0
   let codeBase := codeVaddr bssLen
+  let mut buf := buf0
   for f in fixups do
     let target ← match f.kind with
       | .rt => match rtLabels[f.val.toNat]? with
@@ -915,7 +970,9 @@ def resolveFixups (rodataLen bssLen : Nat) : AsmM Unit := do
       | .bss => pure (bssBase + f.val.toNat)
     let rel : Int := (target : Int) - (codeBase + f.pos + 4 + f.trail)
     if !fitsI32 rel then throw "rel32 overflow"
-    patch32 f.pos (toU32 rel)
+    buf := setU32Raw buf f.pos (toU32 rel)
+  modify fun ⟨_, base, rtL, fnL, fx, lL, lB, lgB, st, rS⟩ =>
+    ⟨⟨buf⟩, base, rtL, fnL, fx, lL, lB, lgB, st, rS⟩
 
 def finish (entryLabel : Nat) (rodataLen bssLen : Nat) : AsmM (ByteArray × Nat) := do
   resolveFixups rodataLen bssLen

@@ -28,29 +28,24 @@ def icmpCc : CmpOp → UInt8
 def scaleOfU8 : UInt8 → Scale
   | 1 => .s1 | 2 => .s2 | 4 => .s4 | 8 => .s8 | _ => .s1
 
-def movImmI64 (d : UInt8) (v : I64) : AsmM Unit := do
-  if v.bits == 0 then
-    if d ≥ 8 then rex false d 0 d
-    emit 0x31
-    modrmReg d d
-  else if d != 4 && v.fitsI8 then
-    emit 0x6a
-    emit v.toUInt8
-    if d ≥ 8 then emit 0x41
-    emit (0x58 + (d &&& 7))
-  else if v.bits > 0 && v.bits ≤ 0xffffffff then
-    if d ≥ 8 then emit 0x41
-    emit (0xb8 + (d &&& 7))
-    emitU32 v.toUInt32
-  else if v.fitsI32 then
-    rex true 0 0 d
-    emit 0xc7
-    modrmReg 0 d
-    emitU32 v.toUInt32
-  else
-    rex true 0 0 d
-    emit (0xb8 + (d &&& 7))
-    emitU64 v.bits
+def movImmI64 (d : UInt8) (v : I64) : AsmM Unit :=
+  modCode fun buf =>
+    if v.bits == 0 then
+      let buf := if d ≥ 8 then pushRexRaw buf false d 0 d else buf
+      buf.push 0x31 |>.push (modrmRegByte d d)
+    else if d != 4 && v.fitsI8 then
+      let buf := buf.push 0x6a |>.push v.toUInt8
+      let buf := if d ≥ 8 then buf.push 0x41 else buf
+      buf.push (0x58 + (d &&& 7))
+    else if v.bits > 0 && v.bits ≤ 0xffffffff then
+      let buf := if d ≥ 8 then buf.push 0x41 else buf
+      pushU32Raw (buf.push (0xb8 + (d &&& 7))) v.toUInt32
+    else if v.fitsI32 then
+      pushU32Raw (pushRexRaw buf true 0 0 d |>.push 0xc7 |>.push (modrmRegByte 0 d)) v.toUInt32
+    else
+      let b := pushRexRaw buf true 0 0 d |>.push (0xb8 + (d &&& 7))
+      let b := pushU32Raw b v.bits.toUInt32
+      pushU32Raw b (v.bits >>> 32).toUInt32
 
 def noSpill : Int := -1
 
