@@ -87,7 +87,7 @@ def fixtures (dir : System.FilePath) : IO Unit := do
   IO.FS.writeFile (dir / "three") "1\n2\n3\n"
 
 def runner : String :=
-  "cd \"$1\" && { timeout -k 1 15 env --default-signal=PIPE \"$2\" -c \"$3\" 2>err </dev/null; echo $? >rc; } | head -c 4000000 >stdout"
+  "cd \"$1\" && { timeout -k 1 15 env --default-signal=PIPE LC_ALL=C.UTF-8 \"$2\" -c \"$3\" 2>err </dev/null; echo $? >rc; } | head -c 4000000 >stdout"
 
 def observe (base : System.FilePath) (shell script : String) : IO (ByteArray × String × ByteArray) := do
   let dir := base / "w"
