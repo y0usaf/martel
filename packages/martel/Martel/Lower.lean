@@ -447,9 +447,7 @@ def lowerExprM (destTy : IrType) (expr : Expr) : LowerM VReg := do
     liftBld (load .i64 v (8 + idx.toNat * 8))
   | .uproj idx var =>
     let v ← evalArg (.var var)
-    let nobjs ← liftBld (load .u8 v 6)
-    let slot ← liftBld (ibinImm .add nobjs idx.toNat)
-    liftBld (loadIdx .i64 v slot 8 8)
+    liftBld (load .i64 v (8 + idx.toNat * 8))
   | .sproj n off var =>
     let v ← evalArg (.var var)
     let disp : Int := 8 + n.toNat * 8 + off.toNat
@@ -624,9 +622,7 @@ def lowerBodyM : Nat → FnBody → LowerM Unit
     | .uset var idx y rest =>
       let obj ← evalArg (.var var)
       let yv ← evalArg (.var y)
-      let nobjs ← liftBld (load .u8 obj 6)
-      let slot ← liftBld (ibinImm .add nobjs idx.toNat)
-      liftBld (storeIdx .i64 obj slot 8 8 yv)
+      liftBld (store .i64 obj (8 + idx.toNat * 8) yv)
       lowerBodyM fuel rest
     | .sset var n off y ty rest =>
       let obj ← evalArg (.var var)

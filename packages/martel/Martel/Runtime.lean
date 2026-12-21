@@ -81,7 +81,7 @@ def emitCoreRuntime (funcs : Array IrFunc) (rt : RtIds) (ro : RodataPool)
   ro := ro'
   fs := setFn fs rt.strExtract fExt
   fs := setFn fs rt.strDecodeChar buildStrDecodeChar
-  fs := setFn fs rt.strNext buildStrNext
+  fs := setFn fs rt.strNext (buildStrNext rt)
   fs := setFn fs rt.strSet (buildStrSet rt)
   fs := setFn fs rt.strMemcmp buildStrMemcmp
   fs := setFn fs rt.baEmpty (buildBaEmpty rt)

@@ -825,7 +825,7 @@ def emitExternCall (funName : String) (args : Array VReg) (rt : RtIds) :
           | .strPosAtEnd =>
             let msz ← load .i64 (arrGetD args 0 VReg.none) 8
             let blen ← ibinImm .sub msz 1
-            let pos ← emitUintOfNat rt (arrGetD args 1 VReg.none)
+            let pos ← emitNatClamp (arrGetD args 1 VReg.none)
             icmp .uge pos blen
           | .strToUtf8 =>
             let s := arrGetD args 0 VReg.none
@@ -853,7 +853,7 @@ def emitExternCall (funName : String) (args : Array VReg) (rt : RtIds) :
             loadIdx .u8 (arrGetD args 0 VReg.none) idx 1 24
           | .baGetBang =>
             let ba := arrGetD args 0 VReg.none
-            let idx ← emitUintOfNat rt (arrGetD args 1 VReg.none)
+            let idx ← emitNatClamp (arrGetD args 1 VReg.none)
             let sz ← load .i64 ba 8
             let out ← cI64 0
             let lblOob ← freshLbl

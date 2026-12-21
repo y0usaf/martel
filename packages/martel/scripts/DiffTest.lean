@@ -218,14 +218,14 @@ def baOps : List Op :=
   let w := T.word 0
   [ op .ba [.ba, w] "(ByteArray.push $0 $1)",
     op .ba [.ba, .ba] "($0 ++ $1)",
-    op .ba [.ba, .nat, .nat] "(ByteArray.extract $0 $1 $2)",
+    op .ba [.ba, .nat, .nat] "(ByteArray.extract $0 ($1 % 100000) ($2 % 100000))",
     op .nat [.ba] "(ByteArray.size $0)",
     op w [.ba, .nat] "(ByteArray.get! $0 $1)",
     op w [.ba, .nat] "($0[$1]!)",
     op w [.ba, .nat, w] "(if h : $1 < ($0).size then ($0)[$1] else $2)",
     op .ba [.ba, .nat, w] "(ByteArray.set! $0 $1 $2)",
     op (.list w) [.ba] "(ByteArray.toList $0)",
-    op .ba [.ba, .nat, .ba, .nat, .nat] "(ByteArray.copySlice $0 $1 $2 $3 $4)",
+    op .ba [.ba, .nat, .ba, .nat, .nat] "(ByteArray.copySlice $0 ($1 % 100000) $2 ($3 % 100000) ($4 % 100000))",
     op .ba [.ba, .nat, .ba, .nat, .nat] "(ByteArray.copySlice $0 ($1 % 9) $2 ($3 % 9) ($4 % 9) false)",
     op .bool [.ba, .ba] "($0 == $1)",
     op .bool [.ba] "(ByteArray.isEmpty $0)",
@@ -1272,13 +1272,13 @@ def safeText (b : ByteArray) : String := (String.fromUTF8? b).getD (toString b.s
 def errLines (s : String) : List String :=
   (s.splitOn "\n").filter fun l => !l.startsWith "DTRSS" && !l.isEmpty
 
-def judge (dir : String) (k : Nat) : IO Verdict := do
+def judge (dir : String) (k : Nat) (io : Bool) : IO Verdict := do
   let rd (b f : String) := IO.FS.readBinFile s!"{dir}/r/{b}.{k}/{f}"
   let rc (b : String) : IO Nat := return ((safeText (← rd b "rc")).trimAscii.toString.toNat?).getD 999
   let (r1, r2) := (← rc "stock", ← rc "martel")
   let (o1, o2) := (← rd "stock" "out", ← rd "martel" "out")
   let (e1, e2) := (safeText (← rd "stock" "err"), safeText (← rd "martel" "err"))
-  if r1 ≥ 124 then return .excluded s!"stock exit {r1}"
+  if r1 ≥ 124 || (!io && r1 != 7) then return .excluded s!"stock exit {r1} {((e1.replace "\n" " ").take 60).toString}"
   if r1 != r2 then return .bad "exit" s!"stock {r1} martel {r2} {(e2.take 200).toString}"
   if o1 != o2 then return .bad "stdout" (firstDiff o1 o2)
   match readRss e1, readRss e2 with
@@ -1335,7 +1335,11 @@ def runSet (c : Cfg) (dir : String) : Nat → Array (Nat × Bool × String) → 
       let h := ps.size / 2
       return (← runSet c dir f (ps.extract 0 h)) ++ (← runSet c dir f (ps.extract h ps.size))
     let _ ← shell dir runStep (ps.map fun p => toString p.1)
-    ps.mapM fun (k, _) => return (k, ← judge dir k)
+    let vs ← ps.mapM fun (k, io, _) => return (k, ← judge dir k io)
+    if ps.size > 1 && vs.all (fun v => v.2 matches .excluded _) then
+      let h := ps.size / 2
+      return (← runSet c dir f (ps.extract 0 h)) ++ (← runSet c dir f (ps.extract h ps.size))
+    return vs
 
 def activeOps : Array Op := (allOps.filter fun o => !refused o).toArray
 

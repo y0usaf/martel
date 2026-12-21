@@ -479,6 +479,15 @@ def emitHeapUnlock (locked : VReg) : BldM Unit := do
   emit (.atomicAdd { base := lockAddr, index := VReg.none, disp := 0, scale := 1 } back)
   label lblSkip
 
+def emitNatClamp (n : VReg) : BldM VReg := do
+  let out ← cU64 0x8000000000000000
+  let lblBig ← freshLbl
+  brTestImm n 1 true lblBig
+  let v ← ibinImm .ushr n 1
+  mov out v
+  label lblBig
+  pure out
+
 def emitIncInline (rt : RtIds) (obj : VReg) (n : Int) : BldM Unit := do
   let lblSkip ← freshLbl
   brCmpImm .eq obj 0 lblSkip
