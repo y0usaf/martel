@@ -119,6 +119,31 @@ def jsonCheck (shell : String) (base : System.FilePath) : IO Bool := do
   | some text => pure ((text.splitOn "\"stdout\":\"a\uFFFDb\"").length == 2 && (text.splitOn "\"stderr\":\"e\\n\"").length == 2)
   | none => pure false
 
+def orphans : String :=
+  "for i in 1 2 3 4 5 6 7 8 9 10; do setsid sh -c 'sleep 0.2 & exit 0'; done\n\
+sh -c 'i=0; while [ $i -lt 200 ]; do (true &); i=$((i+1)); done; sleep 1; ps --ppid $1 -o stat= | grep -c Z >>count' _ $$\n\
+sleep 1\n\
+ps --ppid $$ -o stat= | grep -c Z >>count\n"
+
+def reapModes : List (String × String × Nat) :=
+  [ ("-c", "\"$2\" -c '. ./orphans' </dev/null", 1),
+    ("--repl", "cat orphans orphans | \"$2\" --repl", 2),
+    ("-c on a terminal", "script -qec '\"$LEASH\" -c \". ./orphans\"' /dev/null </dev/null", 1),
+    ("interactive", "{ sleep 1; cat orphans orphans; echo exit; sleep 8; } | script -qec '\"$LEASH\" -i' /dev/null", 2) ]
+
+def reapCheck (shell : String) (base : System.FilePath) (run : String) (rounds : Nat) : IO Bool := do
+  let dir := base / "r"
+  if ← dir.pathExists then IO.FS.removeDirAll dir
+  IO.FS.createDirAll dir
+  IO.FS.writeFile (dir / "orphans") orphans
+  let script := "cd \"$1\" && export HOME=\"$1\" SHELL=/bin/sh LEASH=\"$2\" && { " ++ run ++ "; } >log 2>&1"
+  let child ← IO.Process.spawn {
+    cmd := "timeout", args := #["-k", "1", "60", "sh", "-c", script, "_", dir.toString, shell] }
+  let _ ← child.wait
+  let count ← if ← (dir / "count").pathExists then IO.FS.readFile (dir / "count") else pure ""
+  let lines := (count.splitOn "\n").filter (!·.isEmpty)
+  pure (lines.length == 2 * rounds && lines.all (· == "0"))
+
 def main (args : List String) : IO UInt32 := do
   let some leash := args.head? | do
     IO.eprintln "usage: Parity.lean <leash> [bash]"
@@ -144,8 +169,12 @@ def main (args : List String) : IO UInt32 := do
     if !(← jsonCheck leash base) then
       failed := failed + 1
       IO.println "FAIL repl json with invalid bytes"
+    for (name, run, rounds) in reapModes do
+      if !(← reapCheck leash base run rounds) then
+        failed := failed + 1
+        IO.println s!"FAIL orphans reaped: {name}"
   finally
     IO.FS.removeDirAll base
-  let total := cases.length + 2
+  let total := cases.length + 2 + reapModes.length
   IO.println s!"parity: {total - failed}/{total} passed"
   pure (if failed == 0 then 0 else 1)

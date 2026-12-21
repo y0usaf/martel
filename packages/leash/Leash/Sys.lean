@@ -12,6 +12,7 @@ open Leash.Bytes
 @[extern "pipe2"] opaque _root_.Posix.pipe2 (addr : USize) (flags : UInt32) : BaseIO UInt32
 @[extern "waitpid"] opaque _root_.Posix.waitpid (pid : UInt32) (status : USize) (opts : UInt32) : BaseIO UInt32
 @[extern "syscall"] opaque _root_.Posix.syscall (nr : UInt64) (arg : UInt32) : BaseIO UInt64
+@[extern "syscall"] opaque _root_.Posix.syscall6 (nr a b c d e f : USize) : BaseIO USize
 @[extern "signal"] opaque _root_.Posix.signal (sig : UInt32) (handler : USize) : BaseIO USize
 @[extern "mmap"] opaque _root_.Posix.mmap (addr len : USize) (prot flags fd : UInt32) (off : UInt64) : BaseIO USize
 @[extern "munmap"] opaque _root_.Posix.munmap (addr len : USize) : BaseIO UInt32
@@ -180,12 +181,38 @@ def pipe : IO Pipe := do
 def defaultSigpipe : IO Unit := do
   let _ ← Posix.signal 13 0
 
+def decodeStatus (page : USize) : IO Int := do
+  let st := (le32 (← peek page 4) 0).toNat
+  pure (Int.ofNat (if st % 128 == 0 then st / 256 % 256 else 128 + st % 128))
+
 def waitPid (pid : UInt32) : IO Int := withPage fun page => do
   let rc ← Posix.waitpid pid page 0
   if failed rc then pure 127
-  else
-    let st := (le32 (← peek page 4) 0).toNat
-    pure (Int.ofNat (if st % 128 == 0 then st / 256 % 256 else 128 + st % 128))
+  else decodeStatus page
+
+def anyChild : USize := 0 - 1
+
+def interrupted : USize := 0 - 4
+
+def setSubreaper (on : Bool) : IO Unit := do
+  let _ ← Posix.syscall6 157 36 (if on then 1 else 0) 0 0 0 0
+
+def asSubreaper {α : Type} (act : IO α) : IO α := do
+  setSubreaper true
+  try act
+  finally setSubreaper false
+
+def reapZombies : IO Unit := do
+  repeat
+    let got ← Posix.syscall6 61 anyChild 0 1 0 0 0
+    if got == 0 || got > 0x7fffffff then break
+
+def waitPidReaping (pid : UInt32) : IO Int := withPage fun page => do
+  repeat
+    let got ← Posix.syscall6 61 anyChild page 0 0 0 0
+    if got == pid.toUSize then return ← decodeStatus page
+    if got > 0x7fffffff && got != interrupted then break
+  pure 127
 
 def forkChild (act : IO Int) : IO UInt32 := do
   (← IO.getStdout).flush

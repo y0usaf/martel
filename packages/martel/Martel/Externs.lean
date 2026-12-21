@@ -258,6 +258,7 @@ inductive ExternKind where
   | rtCall (f : RtFn) (args : Array Nat)
   | const (v : Int)
   | identity (i : Nat)
+  | childPid
   | uintOfNat (bits : Nat)
   | uintToNat (bits : Nat)
   | uintMask (bits : Nat)
@@ -384,6 +385,7 @@ def externTable : Array ExternDesc := #[
   { name := "Posix.write", minArity := 3, kind := .posix (.sys 1 0 false) },
   { name := "Posix.memrchr", minArity := 3, kind := .posix (.findByte) },
   { name := "Posix.memfd", minArity := 2, kind := .posix (.sys 319 0 true) },
+  { name := "IO.Process.Child.pid", minArity := 2, kind := .childPid },
   { name := "IO.Process.Child.kill", minArity := 2, kind := .rtCall .ioChildKill #[1] },
   { name := "IO.Process.Child.takeStdin", minArity := 2, kind := .rtCall .ioChildTakeStdin #[1] },
   { name := "IO.Process.Child.wait", minArity := 2, kind := .rtCall .ioChildWait #[1] },
@@ -764,6 +766,12 @@ def emitExternCall (funName : String) (args : Array VReg) (rt : RtIds) :
         | .posix op => emitPosix op (args.extract 0 desc.minArity)
         | .const v => cI64 v
         | .identity i => pure (arrGetD args i VReg.none)
+        | .childPid =>
+          let child := arrGetD args 1 VReg.none
+          let pid ← load .u32 child 32
+          let one ← cI64 1
+          callVoid rt.dec #[child, one]
+          pure pid
         | .uintOfNat bits =>
           let u ← emitUintOfNat rt (arrGetD args 0 VReg.none)
           maskUint u bits

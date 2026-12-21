@@ -865,10 +865,6 @@ def buildEntryMain (entryId : UInt32) (entryArity : Nat) (initFns : Array (UInt3
       let ps_ ← load .i64 argv 24
       callVoid rt.ioFgCont #[sp, ps_]
       label lblNormal
-      let c36 ← cI64 36
-      let c1p ← cI64 1
-      let z0 ← cI64 0
-      let _ ← syscall 157 #[c36, c1p, z0, z0, z0]
     let sigActOff ← allocStack 32
     let sigAct ← stackAddr sigActOff
     let sigIgn ← cI64 1

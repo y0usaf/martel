@@ -114,6 +114,7 @@ def runJsonLoop (initState : ReplState) : IO UInt32 := do
   let stdout ← IO.getStdout
   let mut state := initState
   repeat
+    reapZombies
     let line ← stdin.getLine
     if line.isEmpty then
       break
@@ -165,6 +166,7 @@ def runReplLoop (initState : ReplState) : IO UInt32 := do
   let mut lastCode : UInt32 := 0
   let mut buf := ""
   repeat
+    reapZombies
     let (bytes, newline) ← readDelim 0 10
     let line := decode bytes ++ (if newline then "\n" else "")
     if line.isEmpty then
@@ -567,6 +569,7 @@ def runInteractive (init : ReplState) (cliTheme : Option String) (cliSymbols : O
     let hk := { editHooksFor stRef st topFn (rpOpt.getD "") with
       head := if first then shown ++ preOut else ""
       reHead := startupHead cfg.bannerMode t stRef tail }
+    reapZombies
     let lineOpt ← Leash.Tty.readLineInteractive t p2 st.env interactiveHist st.cwd width osc cfg.aliases cfg.completions hk
     first := false
     st ← stRef.get

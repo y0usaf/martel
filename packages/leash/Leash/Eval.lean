@@ -1728,16 +1728,17 @@ def evalExternalState (s : ReplState) (cmdEnv : List (String × String))
         let statusFile ← mkFgStatusPath "run"
         let envArr := buildEnvOverrides s.initEnv cmdEnv
         try
-          let child ← IO.Process.spawn {
-            cmd := leashBin
-            args := (#["--fg-run", statusFile, exePath] ++ runArgs.toArray)
-            cwd := some (System.FilePath.mk s.cwd)
-            env := envArr
-            stdin := .inherit
-            stdout := .inherit
-            stderr := .inherit
-          }
-          let exitCode ← child.wait
+          let exitCode ← asSubreaper do
+            let child ← IO.Process.spawn {
+              cmd := leashBin
+              args := (#["--fg-run", statusFile, exePath] ++ runArgs.toArray)
+              cwd := some (System.FilePath.mk s.cwd)
+              env := envArr
+              stdin := .inherit
+              stdout := .inherit
+              stderr := .inherit
+            }
+            waitPidReaping child.pid
           let stTxt ← try IO.FS.readFile statusFile catch _ => pure ""
           try IO.FS.removeFile statusFile catch _ => pure ()
           if exitCode == 148 then
@@ -4108,7 +4109,7 @@ def evalArgvFuel (fuel : Nat) (s : ReplState) (cmdEnv : List (String × String))
                   stdout := .inherit
                   stderr := .inherit
                 }
-                let exitCode ← child.wait
+                let exitCode ← waitPidReaping child.pid
                 let stTxt ← try IO.FS.readFile statusFile catch _ => pure ""
                 try IO.FS.removeFile statusFile catch _ => pure ()
                 if exitCode == 148 then
