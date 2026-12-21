@@ -4710,12 +4710,14 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
 end
 
 def evalArgv (s : ReplState) (cmdEnv : List (String × String))
-    (argv : List String) (stdinOpt : Option String) : IO (ReplState × EvalResult) :=
-  evalArgvFuel defaultEvalFuel s cmdEnv argv stdinOpt
+    (argv : List String) (stdinOpt : Option String) : IO (ReplState × EvalResult) := do
+  let ((s', res), out, err) ← capture (evalArgvFuel defaultEvalFuel s cmdEnv argv stdinOpt)
+  pure (s', { res with stdout := decode out ++ res.stdout, stderr := decode err ++ res.stderr })
 
 def evalSource (s : ReplState) (path : String) (args : List String)
-    (stdinOpt : Option String) : IO (ReplState × EvalResult) :=
-  evalSourceFuel defaultEvalFuel s path args stdinOpt
+    (stdinOpt : Option String) : IO (ReplState × EvalResult) := do
+  let ((s', res), out, err) ← capture (evalSourceFuel defaultEvalFuel s path args stdinOpt)
+  pure (s', { res with stdout := decode out ++ res.stdout, stderr := decode err ++ res.stderr })
 
 def evalSCmd (s : ReplState) (cmd : SCmd) (stdinOpt : Option String) :
     IO (ReplState × EvalResult) :=

@@ -9,12 +9,15 @@ import Leash.Highlight
 import Leash.Render
 import Leash.Tty
 import Leash.Config
+import Leash.Sys
 
 open Leash.Path
 open Leash.Wire
 open Leash.State
 open Leash.Eval
 open Leash.Config
+open Leash.Bytes
+open Leash.Sys
 
 def versionStr : String := "leash 0.3.0"
 
@@ -42,9 +45,7 @@ def readProcEnviron : IO (List (String × String)) := do
       let b : UInt8 := if i < n then bytes.get! i else 0
       if b == 0 then
         if eq < i then
-          match String.fromUTF8? (bytes.extract start eq), String.fromUTF8? (bytes.extract (eq + 1) i) with
-          | some k, some v => entries := (k, v) :: entries
-          | _, _ => pure ()
+          entries := (decode (bytes.extract start eq), decode (bytes.extract (eq + 1) i)) :: entries
         start := i + 1
         eq := n
       else if b == 61 && eq == n then
@@ -141,8 +142,8 @@ def runJsonLoop (initState : ReplState) : IO UInt32 := do
       let resp : WireResp := {
         ok := res.ok
         exitCode := res.exitCode
-        stdout := res.stdout
-        stderr := res.stderr
+        stdout := printable res.stdout
+        stderr := printable res.stderr
         cwd := state.cwd
         durationMs := t1 - t0
         reset := res.didReset
@@ -154,15 +155,9 @@ def runJsonLoop (initState : ReplState) : IO UInt32 := do
         return code.toUInt32
   pure 0
 
-def emitRes (res : EvalResult) : IO UInt32 := do
-  if !res.stdout.isEmpty then
-    let o ← IO.getStdout
-    o.putStr res.stdout
-    o.flush
-  if !res.stderr.isEmpty then
-    let e ← IO.getStderr
-    e.putStr res.stderr
-    e.flush
+def emitExit (res : EvalResult) : IO UInt32 := do
+  writeOut (encode res.stdout)
+  writeErr (encode res.stderr)
   pure (if res.exitCode < 0 then 1 else res.exitCode.toNat.toUInt32)
 
 def runReplLoop (initState : ReplState) : IO UInt32 := do
@@ -176,7 +171,7 @@ def runReplLoop (initState : ReplState) : IO UInt32 := do
       if !buf.trimAscii.toString.isEmpty then
         let (nextState, res) ← evalInput state buf false
         state := nextState
-        lastCode ← emitRes res
+        lastCode ← emitExit res
       break
     buf := if buf.isEmpty then line else buf ++ line
     if buf.trimAscii.toString.isEmpty then
@@ -188,7 +183,7 @@ def runReplLoop (initState : ReplState) : IO UInt32 := do
     buf := ""
     let (nextState, res) ← evalInput state chunk false
     state := nextState
-    lastCode ← emitRes res
+    lastCode ← emitExit res
     if res.shouldExit then
       return lastCode
   pure lastCode
@@ -348,13 +343,11 @@ def loadRcConfig (baseCfg : LeashConfig) (init : ReplState) : IO (LeashConfig ×
 
 def runCmdWithConfig (initState : ReplState) (cmd : String) : IO (ReplState × EvalResult) := do
   if !hasConfigBuiltinStmt cmd then
-    evalInput initState cmd false false
+    evalInputStream initState cmd false false
   else
     let stmts := splitConfigStmts cmd
     let mut cfg := configFromEnv initState.env
     let mut st := initState
-    let mut outAcc := ""
-    let mut errAcc := ""
     let mut lastExit : Int := 0
     let mut lastOk := true
     let mut shouldExit := false
@@ -363,21 +356,19 @@ def runCmdWithConfig (initState : ReplState) (cmd : String) : IO (ReplState × E
       match evalConfigBuiltin cfg stmt with
       | some (cfg', res) =>
         cfg := cfg'
-        outAcc := outAcc ++ res.stdout
-        errAcc := errAcc ++ res.stderr
+        writeOut (encode res.stdout)
+        writeErr (encode res.stderr)
         lastExit := res.exitCode
         lastOk := res.ok
         st := setLastExit st res.exitCode
       | none =>
         let expanded := expandAlias cfg.aliases stmt
-        let (st', res) ← evalInput st expanded false
+        let (st', res) ← evalInputStream st expanded false
         st := st'
-        outAcc := outAcc ++ res.stdout
-        errAcc := errAcc ++ res.stderr
         lastExit := res.exitCode
         lastOk := res.ok
         shouldExit := res.shouldExit
-    pure (st, { ok := lastOk, exitCode := lastExit, stdout := outAcc, stderr := errAcc, shouldExit := shouldExit })
+    pure (st, { ok := lastOk, exitCode := lastExit, stdout := "", stderr := "", shouldExit := shouldExit })
 
 def runHooks (st : ReplState) (name : String) (args : List String) : IO (ReplState × String) := do
   let mut cur := st
@@ -615,7 +606,8 @@ def runInteractive (init : ReplState) (cliTheme : Option String) (cliSymbols : O
         out (Leash.Style.osc133Mark osc s!"D;{res.exitCode}")
       | none =>
         let expanded := expandAlias cfg.aliases line
-        let (st', res) ← evalInput st expanded false false
+        let (st', raw) ← evalInput st expanded false false
+        let res := { raw with stdout := printable raw.stdout, stderr := printable raw.stderr }
         let t1 ← IO.monoNanosNow
         let finalHist := if res.didReset && trimmed == "reset" then [] else nextHist
         interactiveHist := finalHist
@@ -734,7 +726,23 @@ theorem parseArgs_lc_bundle :
 theorem parseArgs_c_with_posargs :
     (parseArgs ["-c", "echo $1", "sh", "hi"] {}).map (fun o => (o.cmd, o.posArgs)) = .ok (some "echo $1", ["hi"]) := rfl
 
-def main (args : List String) : IO UInt32 := do
+def rawArgs (args : List String) : IO (List String) := do
+  try
+    let bytes ← IO.FS.readBinFile "/proc/self/cmdline"
+    if (String.fromUTF8? bytes).isSome then return args
+    let mut parts : List String := []
+    let mut start := 0
+    for i in [0:bytes.size] do
+      if bytes.get! i == 0 then
+        parts := decode (bytes.extract start i) :: parts
+        start := i + 1
+    pure (parts.take args.length).reverse
+  catch _ =>
+    pure args
+
+def main (argv : List String) : IO UInt32 := do
+  let args ← rawArgs argv
+  defaultSigpipe
   let stderr ← IO.getStderr
   let stdout ← IO.getStdout
   match parseArgs args {} with
@@ -768,14 +776,14 @@ def main (args : List String) : IO UInt32 := do
       | some c =>
         let isTty ← Leash.Tty.isInteractiveTty
         let (_, res) ← runCmdWithConfig { initState with interactiveTty := isTty } c
-        emitRes res
+        emitExit res
       | none =>
         match opts.scriptFile with
         | some path =>
           try
-            let src ← IO.FS.readFile (System.FilePath.mk path)
-            let (_, res) ← evalInput initState src false false
-            emitRes res
+            let src := decode (← IO.FS.readBinFile (System.FilePath.mk path))
+            let (_, res) ← evalInputStream initState src false false
+            emitExit res
           catch e =>
             stderr.putStr s!"leash: {path}: {e}\n"
             pure 127
