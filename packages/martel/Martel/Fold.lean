@@ -71,11 +71,11 @@ def aliasOf (params : Array Param) : FnBody → Option String
   | _ => none
 
 mutual
-def Alt.mapE (f : IrType → Expr → Option Expr) : Alt → Alt × Nat
+@[specialize] def Alt.mapE (f : IrType → Expr → Option Expr) : Alt → Alt × Nat
   | .ctor i b => let (b', n) := b.mapE f; (.ctor i b', n)
   | .dflt b => let (b', n) := b.mapE f; (.dflt b', n)
 
-def FnBody.mapE (f : IrType → Expr → Option Expr) : FnBody → FnBody × Nat
+@[specialize] def FnBody.mapE (f : IrType → Expr → Option Expr) : FnBody → FnBody × Nat
   | .vdecl v t e r =>
     let (r', n) := r.mapE f
     match f t e with
@@ -100,11 +100,11 @@ def FnBody.mapE (f : IrType → Expr → Option Expr) : FnBody → FnBody × Nat
 end
 
 mutual
-def Alt.hasE (p : IrType → Expr → Bool) : Alt → Bool
+@[specialize] def Alt.hasE (p : IrType → Expr → Bool) : Alt → Bool
   | .ctor _ b => b.hasE p
   | .dflt b => b.hasE p
 
-def FnBody.hasE (p : IrType → Expr → Bool) : FnBody → Bool
+@[specialize] def FnBody.hasE (p : IrType → Expr → Bool) : FnBody → Bool
   | .vdecl _ t e r => p t e || r.hasE p
   | .jdecl _ _ val r => val.hasE p || r.hasE p
   | .set _ _ _ r | .setTag _ _ r | .uset _ _ _ r | .sset _ _ _ _ _ r
@@ -130,7 +130,7 @@ def FnBody.callees (acc : Array String) : FnBody → Array String
   | _ => acc
 end
 
-def mapDeclBodies (decls : Array Decl) (f : IrType → Expr → Option Expr) : Array Decl × Nat :=
+@[specialize] def mapDeclBodies (decls : Array Decl) (f : IrType → Expr → Option Expr) : Array Decl × Nat :=
   decls.foldl (fun (acc, n) d => match d with
     | .fdecl name ps rt body =>
       if body.hasE (fun t e => (f t e).isSome) then
@@ -236,7 +236,7 @@ def code (m : DMap) (v : UInt32) : UInt32 × DMap :=
 end DMap
 
 structure Enc where
-  out : ByteBuf := ByteBuf.withCap 256
+  out : ByteArray := ByteArray.emptyWithCapacity 256
   vars : DMap := {}
   jps : DMap := {}
   callees : Array UInt32 := #[]
@@ -245,24 +245,27 @@ namespace Enc
 
 def u8 (e : Enc) (v : UInt8) : Enc := { e with out := e.out.push v }
 
-def u32 (e : Enc) (v : UInt32) : Enc := { e with out := e.out.pushU32 v }
+@[inline] def baPushU32 (b : ByteArray) (v : UInt32) : ByteArray :=
+  b.push v.toUInt8 |>.push (v >>> 8).toUInt8 |>.push (v >>> 16).toUInt8 |>.push (v >>> 24).toUInt8
+
+def u32 (e : Enc) (v : UInt32) : Enc := { e with out := baPushU32 e.out v }
 
 def u64 (e : Enc) (v : UInt64) : Enc :=
   (e.u32 v.toUInt32).u32 (v >>> 32).toUInt32
 
 def str (e : Enc) (s : String) : Enc :=
   let e := e.u32 s.utf8ByteSize.toUInt32
-  { e with out := e.out.pushBytes s.toUTF8 }
+  { e with out := e.out ++ s.toUTF8 }
 
 def var (e : Enc) (v : UInt32) : Enc :=
   let ⟨out, vars, jps, callees⟩ := e
   let (c, vars) := vars.code v
-  Enc.mk (out.pushU32 c) vars jps callees
+  Enc.mk (baPushU32 out c) vars jps callees
 
 def jp (e : Enc) (v : UInt32) : Enc :=
   let ⟨out, vars, jps, callees⟩ := e
   let (c, jps) := jps.code v
-  Enc.mk (out.pushU32 c) vars jps callees
+  Enc.mk (baPushU32 out c) vars jps callees
 
 def ty (e : Enc) : IrType → Enc
   | .float => e.u8 0
@@ -375,7 +378,7 @@ def icf (decls : Array Decl) (pinned : HSet String) : HMap String String × Nat 
     let e : Enc := if pinned.contains f.name then ({} : Enc).u8 1 |>.str f.name else ({} : Enc).u8 0
     let e := f.params.foldl (fun a p => a.var p.var) (e.u32 f.params.size.toUInt32)
     let e := Enc.body indexOf (e.ty f.retTy) f.body
-    let key := e.out.toByteArray
+    let key := e.out
     match (shapes : HMap ByteArray UInt32).get? key with
     | some c => (shapes, cls.push c, cs.push e.callees)
     | none => (shapes.insert key shapes.size.toUInt32, cls.push shapes.size.toUInt32, cs.push e.callees))

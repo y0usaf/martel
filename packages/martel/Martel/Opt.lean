@@ -642,9 +642,11 @@ def optimizeIr (f : IrFunc) : IrFunc × OptStats := Id.run do
         let (f', c) := runOptPass k f blocks
         f := f'
         if c then
+          let dceClean := k == 3 || (k == 4 && arrGetD clean 3 0 == version)
           version := version + 1
           any := true
           if k ≥ 2 then blocksOk := false
+          if dceClean then clean := aset clean 3 version
         else
           clean := aset clean k version
     if !any then break
