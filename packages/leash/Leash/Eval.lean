@@ -1701,8 +1701,8 @@ def withTerminal {α : Type} (act : IO α) : IO α := do
   | some fd =>
     try
       withSavedFds [1, 2] do
-        let _ ← cDup2 fd 1
-        let _ ← cDup2 fd 2
+        let _ ← Posix.dup2 fd 1
+        let _ ← Posix.dup2 fd 2
         act
     finally
       closeFd fd
@@ -2217,7 +2217,7 @@ def redirKeep (saved : IO.Ref (List (UInt32 × Option UInt32))) : IO Unit := do
 def redirInstall (saved : IO.Ref (List (UInt32 × Option UInt32))) (source : UInt32) (targets : List UInt32) : IO Unit := do
   for fd in targets do
     redirSave saved fd
-    let _ ← cDup2 source fd
+    let _ ← Posix.dup2 source fd
   closeFd source
 
 def redirOpen (saved : IO.Ref (List (UInt32 × Option UInt32))) (s : ReplState) (target : String)
@@ -2270,7 +2270,7 @@ def applyRedirsLoop
         next cur (.error s!"{n}: Bad file descriptor")
       else
         redirSave saved fd
-        let _ ← cDup2 source fd
+        let _ ← Posix.dup2 source fd
         next cur (.ok ())
     match r.op with
     | .heredoc _ body expand =>
@@ -2310,10 +2310,10 @@ def runPipeline (run : ReplState → SCmd → IO (ReplState × EvalResult)) (s :
     let pid ← forkChild do
       defaultSigpipe
       if let some fd := prev then
-        let _ ← cDup2 fd 0
+        let _ ← Posix.dup2 fd 0
         closeFd fd
       if let some p := link then
-        let _ ← cDup2 p.wr 1
+        let _ ← Posix.dup2 p.wr 1
         closeFd p.wr
         closeFd p.rd
       let (_, res) ← run s stage
@@ -3521,7 +3521,7 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
         let reader ← openHigh path .read
         let child ← forkChild do
           closeFd keeper
-          let _ ← cDup2 reader 0
+          let _ ← Posix.dup2 reader 0
           closeFd reader
           match parseScript src with
           | .error _ => pure 2
@@ -4774,7 +4774,7 @@ def evalInput (s : ReplState) (input : String) (forceReset : Bool := false)
   try
     let ((s', res), out, err) ← capture (withSavedFds [0] do
       if !s.interactiveTty then
-        let _ ← cDup2 nul 0
+        let _ ← Posix.dup2 nul 0
       evalInputStream s input forceReset recordHist)
     pure (s', { res with stdout := decode out, stderr := decode err })
   finally

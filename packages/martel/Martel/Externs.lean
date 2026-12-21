@@ -247,6 +247,13 @@ inductive SpecialExtern where
   | mixHash
   deriving BEq, Inhabited
 
+inductive PosixOp where
+  | sys (nr : Int) (zeros : Nat) (narrow : Bool)
+  | dynamic
+  | signal
+  | findByte
+  deriving Inhabited
+
 inductive ExternKind where
   | rtCall (f : RtFn) (args : Array Nat)
   | const (v : Int)
@@ -261,6 +268,7 @@ inductive ExternKind where
   | uintCmp (op : CmpOp) (bits : Nat)
   | fieldLoad (arg : Nat) (off : Int) (sub1 boxNat : Bool)
   | special (sp : SpecialExtern)
+  | posix (op : PosixOp)
   deriving Inhabited
 
 structure ExternDesc where
@@ -360,6 +368,21 @@ def externTable : Array ExternDesc := #[
   { name := "IO.FS.createDir", minArity := 1, kind := .rtCall .ioCreateDir #[0] },
   { name := "IO.FS.realPath", minArity := 1, kind := .rtCall .ioRealPath #[0] },
   { name := "IO.FS.removeFile", minArity := 1, kind := .rtCall .ioRemoveFile #[0] },
+  { name := "Posix.dup2", minArity := 2, kind := .posix (.sys 33 0 true) },
+  { name := "Posix.fcntl", minArity := 3, kind := .posix (.sys 72 0 true) },
+  { name := "Posix.close", minArity := 1, kind := .posix (.sys 3 0 true) },
+  { name := "Posix.lseek", minArity := 3, kind := .posix (.sys 8 0 false) },
+  { name := "Posix.fork", minArity := 0, kind := .posix (.sys 57 0 true) },
+  { name := "Posix.pipe2", minArity := 2, kind := .posix (.sys 293 0 true) },
+  { name := "Posix.waitpid", minArity := 3, kind := .posix (.sys 61 1 true) },
+  { name := "Posix.syscall", minArity := 2, kind := .posix (.dynamic) },
+  { name := "Posix.signal", minArity := 2, kind := .posix (.signal) },
+  { name := "Posix.mmap", minArity := 6, kind := .posix (.sys 9 0 false) },
+  { name := "Posix.munmap", minArity := 2, kind := .posix (.sys 11 0 true) },
+  { name := "Posix.read", minArity := 3, kind := .posix (.sys 0 0 false) },
+  { name := "Posix.write", minArity := 3, kind := .posix (.sys 1 0 false) },
+  { name := "Posix.memrchr", minArity := 3, kind := .posix (.findByte) },
+  { name := "Posix.memfd", minArity := 2, kind := .posix (.sys 319 0 true) },
   { name := "IO.Process.Child.kill", minArity := 2, kind := .rtCall .ioChildKill #[1] },
   { name := "IO.Process.Child.takeStdin", minArity := 2, kind := .rtCall .ioChildTakeStdin #[1] },
   { name := "IO.Process.Child.wait", minArity := 2, kind := .rtCall .ioChildWait #[1] },
@@ -666,6 +689,60 @@ def emitUintOfNat (rt : RtIds) (a : VReg) : BldM VReg := do
   label lDone
   pure out
 
+def emitPosix (op : PosixOp) (args : Array VReg) : BldM VReg := do
+  match op with
+  | .sys nr zeros narrow =>
+    let mut cargs := args
+    for _ in [0:zeros] do
+      cargs := cargs.push (← cI64 0)
+    let out ← allocI64
+    let lblRetry ← freshLbl
+    let lblDone ← freshLbl
+    label lblRetry
+    let rc ← syscall nr cargs
+    brCmpImm .eq rc (-4) lblRetry
+    mov out rc
+    brCmpImm .ge rc 0 lblDone
+    let bad ← cI64 (-1)
+    mov out bad
+    label lblDone
+    if narrow then un .zeroExt32 out else pure out
+  | .dynamic =>
+    let (st, len) ← pushArgs #[arrGetD args 1 VReg.none]
+    withDst (.syscall · (arrGetD args 0 VReg.none) st len)
+  | .signal =>
+    let off ← allocStack 32
+    let act ← stackAddr off
+    let zero ← cI64 0
+    store .i64 act 0 (arrGetD args 1 VReg.none)
+    store .i64 act 8 zero
+    store .i64 act 16 zero
+    store .i64 act 24 zero
+    let width ← cI64 8
+    let sig ← un .zeroExt32 (arrGetD args 0 VReg.none)
+    let _ ← syscall 13 #[sig, act, zero, width]
+    cI64 0
+  | .findByte =>
+    let buf := arrGetD args 0 VReg.none
+    let wanted ← ibinImm .and (arrGetD args 1 VReg.none) 0xff
+    let left ← allocI64
+    mov left (arrGetD args 2 VReg.none)
+    let out ← allocI64
+    let zero ← cI64 0
+    mov out zero
+    let lblLoop ← freshLbl
+    let lblDone ← freshLbl
+    label lblLoop
+    brCmpImm .eq left 0 lblDone
+    let next ← ibinImm .sub left 1
+    mov left next
+    let at_ ← ibin .add buf left
+    let byte ← load .u8 at_ 0
+    brCmp .ne byte wanted lblLoop
+    mov out at_
+    label lblDone
+    pure out
+
 def emitExternCall (funName : String) (args : Array VReg) (rt : RtIds) :
     BldM (Except String VReg) := do
   match lookupExtern funName with
@@ -683,6 +760,7 @@ def emitExternCall (funName : String) (args : Array VReg) (rt : RtIds) :
             for k in [0:idxs.size] do
               cargs := cargs.push (arrGetD args (arrGetD idxs k 0) VReg.none)
             call (f.id rt) cargs
+        | .posix op => emitPosix op (args.extract 0 desc.minArity)
         | .const v => cI64 v
         | .identity i => pure (arrGetD args i VReg.none)
         | .uintOfNat bits =>
