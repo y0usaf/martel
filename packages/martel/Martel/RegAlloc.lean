@@ -321,6 +321,30 @@ def blockSuccs (func : IrFunc) (blocks : Array (Nat × Nat)) (labelBlock : HMap 
       if !last.isJmp && b + 1 < nb && (s.isEmpty || s[0]? != some (b + 1)) then s.push (b + 1) else s
     | none => if !last.isExitLike && b + 1 < nb then #[b + 1] else #[]
 
+def labelDense (insts : Array Inst) (blocks : Array (Nat × Nat)) (b : Nat) (d : Array Nat) : Array Nat :=
+  if h : b < blocks.size then
+    match insts.getD blocks[b].1 .fence with
+    | .label id => labelDense insts blocks (b + 1) (aset d id.toNat (b + 1))
+    | _ => labelDense insts blocks (b + 1) d
+  else d
+  termination_by blocks.size - b
+
+def blockSuccsD (func : IrFunc) (blocks : Array (Nat × Nat)) (labelD : Array Nat) (b : Nat) (out : Array (Array Nat)) :
+    Array (Array Nat) :=
+  if h : b < blocks.size then
+    let nb := blocks.size
+    let be := blocks[b].2
+    let last := func.insts.getD (be - 1) .fence
+    let ss : Array Nat :=
+      if last.isBranch then
+        let tb := arrGetD labelD last.branchTargetD.toNat 0
+        let s : Array Nat := if tb == 0 then #[] else #[tb - 1]
+        if !last.isJmp && b + 1 < nb && (s.isEmpty || s[0]? != some (b + 1)) then s.push (b + 1) else s
+      else if !last.isExitLike && b + 1 < nb then #[b + 1] else #[]
+    blockSuccsD func blocks labelD (b + 1) (out.push ss)
+  else out
+  termination_by blocks.size - b
+
 def csrGroup (nKeys : Nat) (pairs : Array (Nat × Nat)) : Array Nat × Array Nat := Id.run do
   let mut cnt : Array Nat := arrReplicate (nKeys + 1) 0
   for (k, _) in pairs do
@@ -413,6 +437,118 @@ def markAll (marks : Array Bool) (list : Array Nat) : Array Bool := Id.run do
     if !arrGetD m x true then m := aset m x true
   return m
 
+def clobInsts (rc : Option RtStubs) (func : IrFunc) (needVec hasShift : Bool) (nV be k stop : Nat) (live : SparseSet)
+    (clobG clobV clobS : Array Bool) : SparseSet × Array Bool × Array Bool × Array Bool :=
+  if k < stop then
+    let inst := func.insts.getD (be - 1 - k) .fence
+    let d := inst.defV
+    let live := if d.isSome then live.remove d.idx else live
+    let (clobG, clobV, clobS) :=
+      if !live.list.isEmpty then
+        if isCallClobber rc inst then
+          let clobG := markAll (if clobG.isEmpty then arrReplicate nV false else clobG) live.list
+          let clobV := if needVec && isVecClobber inst then
+              markAll (if clobV.isEmpty then arrReplicate nV false else clobV) live.list
+            else clobV
+          (clobG, clobV, clobS)
+        else if hasShift && isScratchClob inst then
+          (clobG, clobV, markAll (if clobS.isEmpty then arrReplicate nV false else clobS) live.list)
+        else (clobG, clobV, clobS)
+      else (clobG, clobV, clobS)
+    let live := inst.foldUsesRw true func.callArgs live fun l u => l.add u.idx
+    clobInsts rc func needVec hasShift nV be (k + 1) stop live clobG clobV clobS
+  else (live, clobG, clobV, clobS)
+  termination_by stop - k
+
+def addRange (vals : Array Nat) (k stop : Nat) (live : SparseSet) : SparseSet :=
+  if k < stop then addRange vals (k + 1) stop (live.add (arrGetD vals k 0)) else live
+  termination_by stop - k
+
+def clobBlocks (rc : Option RtStubs) (func : IrFunc) (needVec hasShift liveOn : Bool) (blocks : Array (Nat × Nat))
+    (firstClob : Array (Option Nat)) (loStart loVals : Array Nat) (nV b : Nat) (live : SparseSet)
+    (clobG clobV clobS : Array Bool) : Array Bool × Array Bool × Array Bool :=
+  if h : b < blocks.size then
+    match firstClob.getD b none with
+    | some f0 =>
+      let be := blocks[b].2
+      let live := if liveOn then addRange loVals (arrGetD loStart b 0) (arrGetD loStart (b + 1) 0) live else live
+      let (live, clobG, clobV, clobS) := clobInsts rc func needVec hasShift nV be 0 (be - f0) live clobG clobV clobS
+      clobBlocks rc func needVec hasShift liveOn blocks firstClob loStart loVals nV (b + 1) live.clear clobG clobV clobS
+    | none => clobBlocks rc func needVec hasShift liveOn blocks firstClob loStart loVals nV (b + 1) live clobG clobV clobS
+  else (clobG, clobV, clobS)
+  termination_by blocks.size - b
+
+@[inline] def chooseReg (cls : RegClass) (freeM : UInt64) (inf : VInfo) (locs : Array Loc) : UInt8 :=
+  if freeM != 0 then
+    let hint := if inf.hint == noHint && inf.copyHint.isSome then
+        match locs.getD inf.copyHint.idx (.spill 0) with
+        | .reg pr => pr
+        | .spill _ => inf.hint
+      else inf.hint
+    if hint != noHint && (freeM &&& ((1 : UInt64) <<< hint.toUInt64)) != 0 then hint
+    else if cls == .gpr && (freeM &&& gprCallerMask) != 0 then ctz (freeM &&& gprCallerMask)
+    else ctz freeM
+  else noHint
+
+def lsAssign (cls : RegClass) (calleeMask : UInt64) (s e r : Nat) (w : Nat) (pr : UInt8) (active : Array Act)
+    (usedMask : UInt64) (minEnd : Nat) (locs : Array Loc) (usedCallee : UInt32) :
+    Array Act × UInt64 × Nat × Array Loc × UInt32 :=
+  let locs := aset locs r (.reg pr)
+  let usedCallee := if cls == .gpr && (calleeMask &&& ((1 : UInt64) <<< pr.toUInt64)) != 0 then
+      usedCallee ||| ((1 : UInt32) <<< pr.toUInt32) else usedCallee
+  (active.push { s, e, r, pr, w }, usedMask ||| ((1 : UInt64) <<< pr.toUInt64), (if e < minEnd then e else minEnd),
+    locs, usedCallee)
+
+def lsGo (info : Array VInfo) (intervals : Array (Nat × Nat × Nat × Nat)) (cls : RegClass) (anyClob hasShift : Bool)
+    (clobG clobS : Array Bool) (calleeMask allGpr : UInt64) (i : Nat) (active : Array Act) (usedMask : UInt64)
+    (minEnd : Nat) (sp : SpillState) (locs : Array Loc) (usedCallee : UInt32) : SpillState × Array Loc × UInt32 :=
+  if h : i < intervals.size then
+    let iv := intervals[i]
+    let s := iv.1
+    let e := iv.2.2.1
+    let r := iv.2.2.2
+    let inf := info.getD r {}
+    let (active, usedMask, minEnd) := if s ≥ minEnd && !active.isEmpty then
+        expireActive s (active.size + 1) active 0 usedMask u32Max
+      else (active, usedMask, minEnd)
+    let sp := if cls == .gpr && !sp.active.isEmpty && (sp.minEnd < s || (sp.minEnd == s && s != 0)) then
+        let sp := releaseSpills s (sp.active.size + 1) sp 0
+        { sp with minEnd := sp.active.foldl (fun m (se, _) => Nat.min m se) 0xFFFFFFFF }
+      else sp
+    let cand : UInt64 := match cls with
+      | .gpr =>
+        if anyClob && arrGetD clobG r false then calleeMask
+        else if hasShift && arrGetD clobS r false then allGpr &&& u64Not (bit 1 ||| bit 11)
+        else allGpr
+      | .vec => vecMask
+      | .mask => maskMask
+    let chosen := chooseReg cls (cand &&& u64Not usedMask) inf locs
+    if chosen != noHint then
+      let (active, usedMask, minEnd, locs, usedCallee) :=
+        lsAssign cls calleeMask s e r inf.weight chosen active usedMask minEnd locs usedCallee
+      lsGo info intervals cls anyClob hasShift clobG clobS calleeMask allGpr (i + 1) active usedMask minEnd sp locs
+        usedCallee
+    else
+      match pickVictim cand s (dens inf.weight e s) active with
+      | some idx =>
+        let (active, v) := swapRemove active idx
+        let vh := (info.getD v.r {}).copyHint
+        let vp := if vh.isSome then locs.getD vh.idx (.spill 0) else .reg 0
+        let (o, sp) := sp.alloc cls v.s v.e vp
+        let locs := aset locs v.r (.spill o)
+        let usedMask := usedMask &&& u64Not ((1 : UInt64) <<< v.pr.toUInt64)
+        let (active, usedMask, minEnd, locs, usedCallee) :=
+          lsAssign cls calleeMask s e r inf.weight v.pr active usedMask minEnd locs usedCallee
+        lsGo info intervals cls anyClob hasShift clobG clobS calleeMask allGpr (i + 1) active usedMask minEnd sp locs
+          usedCallee
+      | none =>
+        let hp := if inf.copyHint.isSome then locs.getD inf.copyHint.idx (.spill 0) else .reg 0
+        let (o, sp) := sp.alloc cls s e hp
+        lsGo info intervals cls anyClob hasShift clobG clobS calleeMask allGpr (i + 1) active usedMask minEnd sp
+          (aset locs r (.spill o)) usedCallee
+  else (sp, locs, usedCallee)
+  termination_by intervals.size - i
+
 def allocate (rc : Option RtStubs) (func : IrFunc) : Allocation := Id.run do
   let nV := func.nVRegs
   let nI := func.insts.size
@@ -453,11 +589,14 @@ def allocate (rc : Option RtStubs) (func : IrFunc) : Allocation := Id.run do
     let mut loStart : Array Nat := #[]
     let mut loVals : Array Nat := #[]
     if liveOn then
-      let labelBlock : HMap UInt32 Nat := (arrZipIdx sc.blocks).foldl (fun m ((bs, _), b) =>
-        match func.insts[bs]? with
-        | some (.label id) => m.insert id b
-        | _ => m) {}
-      let succs := blockSuccs func sc.blocks labelBlock
+      let succs := if maxLbl ≤ nI * 4 + 64 then
+          blockSuccsD func sc.blocks (labelDense func.insts sc.blocks 0 (arrReplicate maxLbl 0)) 0 (Array.mkEmpty nb)
+        else
+          let labelBlock : HMap UInt32 Nat := (arrZipIdx sc.blocks).foldl (fun m ((bs, _), b) =>
+            match func.insts[bs]? with
+            | some (.label id) => m.insert id b
+            | _ => m) {}
+          blockSuccs func sc.blocks labelBlock
       let mut edges : Array (Nat × Nat) := #[]
       for b in [0:nb] do
         for t in arrGetD succs b #[] do
@@ -472,33 +611,11 @@ def allocate (rc : Option RtStubs) (func : IrFunc) : Allocation := Id.run do
       loStart := ls
       loVals := lv
     if anyClob then
-      let mut live : SparseSet := SparseSet.new nV
-      for b in [0:nb] do
-        let (_, be) := sc.blocks.getD b (0, 0)
-        match sc.firstClob.getD b none with
-        | some f0 =>
-          if liveOn then
-            for k in [arrGetD loStart b 0:arrGetD loStart (b + 1) 0] do
-              live := live.add (arrGetD loVals k 0)
-          for k in [0:be - f0] do
-            let inst := func.insts.getD (be - 1 - k) .fence
-            match inst.def? with
-            | some d => live := live.remove d.idx
-            | none => pure ()
-            if !live.list.isEmpty then
-              if isCallClobber rc inst then
-                if clobG.isEmpty then clobG := arrReplicate nV false
-                clobG := markAll clobG live.list
-                if needVec && isVecClobber inst then
-                  if clobV.isEmpty then clobV := arrReplicate nV false
-                  clobV := markAll clobV live.list
-              else if hasShift && isScratchClob inst then
-                if clobS.isEmpty then clobS := arrReplicate nV false
-                clobS := markAll clobS live.list
-            for u in inst.uses func.callArgs do
-              live := live.add u.idx
-          live := live.clear
-        | none => pure ()
+      let (g, v, sc2) := clobBlocks rc func needVec hasShift liveOn sc.blocks sc.firstClob loStart loVals nV 0
+        (SparseSet.new nV) clobG clobV clobS
+      clobG := g
+      clobV := v
+      clobS := sc2
   else if nI > 0 then
     maxLbl := 1
   let mut locs : Array Loc := arrReplicate nV (.spill 0)
@@ -521,65 +638,11 @@ def allocate (rc : Option RtStubs) (func : IrFunc) : Allocation := Id.run do
           intervals := intervals.push (inf.start, (if inf.isParam then 0 else 1), inf.stop, r)
     intervals := arrStableSort intervals fun (a1, a2, a3, a4) (b1, b2, b3, b4) =>
       a1 < b1 || (a1 == b1 && (a2 < b2 || (a2 == b2 && (a3 < b3 || (a3 == b3 && a4 < b4)))))
-    let mut active : Array Act := #[]
-    let mut usedMask : UInt64 := 0
-    let mut minEnd := u32Max
-    for (s, _, e, r) in intervals do
-      let inf := info.getD r {}
-      if s ≥ minEnd && !active.isEmpty then
-        let (a1, u1, m1) := expireActive s (active.size + 1) active 0 usedMask u32Max
-        active := a1
-        usedMask := u1
-        minEnd := m1
-      if cls == .gpr && !sp.active.isEmpty && (sp.minEnd < s || (sp.minEnd == s && s != 0)) then
-        sp := releaseSpills s (sp.active.size + 1) sp 0
-        sp := { sp with minEnd := sp.active.foldl (fun m (se, _) => Nat.min m se) 0xFFFFFFFF }
-      let cand : UInt64 := match cls with
-        | .gpr =>
-          if anyClob && arrGetD clobG r false then calleeMask
-          else if hasShift && arrGetD clobS r false then allGpr &&& u64Not (bit 1 ||| bit 11)
-          else allGpr
-        | .vec => vecMask
-        | .mask => maskMask
-      let freeM := cand &&& u64Not usedMask
-      let chosen : Option UInt8 :=
-        if freeM != 0 then
-          let hint := if inf.hint == noHint && inf.copyHint.isSome then
-              match locs.getD inf.copyHint.idx (.spill 0) with
-              | .reg pr => pr
-              | .spill _ => inf.hint
-            else inf.hint
-          if hint != noHint && (freeM &&& ((1 : UInt64) <<< hint.toUInt64)) != 0 then some hint
-          else if cls == .gpr && (freeM &&& gprCallerMask) != 0 then some (ctz (freeM &&& gprCallerMask))
-          else some (ctz freeM)
-        else none
-      let mut assign := chosen
-      if chosen.isNone then
-        match pickVictim cand s (dens inf.weight e s) active with
-        | some idx =>
-          let (a1, v) := swapRemove active idx
-          active := a1
-          let vh := (info.getD v.r {}).copyHint
-          let vp := if vh.isSome then locs.getD vh.idx (.spill 0) else .reg 0
-          let (o, sp1) := sp.alloc cls v.s v.e vp
-          sp := sp1
-          locs := aset locs v.r (.spill o)
-          usedMask := usedMask &&& u64Not ((1 : UInt64) <<< v.pr.toUInt64)
-          assign := some v.pr
-        | none => pure ()
-      match assign with
-      | some pr =>
-        locs := aset locs r (.reg pr)
-        if cls == .gpr && (calleeMask &&& ((1 : UInt64) <<< pr.toUInt64)) != 0 then
-          usedCallee := usedCallee ||| ((1 : UInt32) <<< pr.toUInt32)
-        usedMask := usedMask ||| ((1 : UInt64) <<< pr.toUInt64)
-        if e < minEnd then minEnd := e
-        active := active.push { s, e, r, pr, w := inf.weight }
-      | none =>
-        let hp := if inf.copyHint.isSome then locs.getD inf.copyHint.idx (.spill 0) else .reg 0
-        let (o, sp1) := sp.alloc cls s e hp
-        sp := sp1
-        locs := aset locs r (.spill o)
+    let (sp1, locs1, uc1) := lsGo info intervals cls anyClob hasShift clobG clobS calleeMask allGpr 0 #[] 0 u32Max
+      sp locs usedCallee
+    sp := sp1
+    locs := locs1
+    usedCallee := uc1
   let calleeGprs := gprCallee6.filter fun r => (usedCallee &&& ((1 : UInt32) <<< r.toUInt32)) != 0
   let align := if sp.hasVecSpill then 64 else 16
   let gbase := alignUp func.stackBytes.toNat 8
