@@ -307,129 +307,200 @@ def blockPreds (blocks : Array Block) : Array Nat × Array Nat := Id.run do
         fill := aset fill sx (pos + 1)
   return (cnt, list)
 
-def dceCandidates (f : IrFunc) (n : Nat) : Array Bool × Bool := Id.run do
-  let mut cand : Array Bool := arrReplicate n false
-  let mut any := false
-  for inst in f.insts do
+def dceCandGo (insts : Array Inst) (n : Nat) (i : Nat) (cand : Array Bool) : Array Bool :=
+  if h : i < insts.size then
+    let inst := insts[i]
     if isPureRemovable inst then
-      match inst.def? with
-      | some d =>
-        if d.idx < n && !arrGetD cand d.idx true then
-          cand := aset cand d.idx true
-          any := true
-      | none => pure ()
-  return (cand, any)
+      let d := inst.defV
+      dceCandGo insts n (i + 1) (if d.idx < n then aset cand d.idx true else cand)
+    else dceCandGo insts n (i + 1) cand
+  else cand
+  termination_by insts.size - i
 
 structure DceOps where
   inst : Array Nat := #[]
   defv : Array Nat := #[]
-  kind : Array UInt8 := #[]
+  kind : Array Nat := #[]
   uStart : Array Nat := #[]
   uses : Array Nat := #[]
   bStart : Array Nat := #[]
   dead : Array Bool
   removed : Nat := 0
 
-def buildDceOps (f : IrFunc) (blocks : Array Block) (n : Nat) (cand : Array Bool) : DceOps := Id.run do
-  let mut o : DceOps := { dead := arrReplicate f.insts.size false }
-  for b in blocks do
-    o := { o with bStart := o.bStart.push o.inst.size }
-    for idx in [b.start:b.stop] do
-      let inst := arrGetD f.insts idx .fence
+def dceOpsGo (insts : Array Inst) (args : CallArgs) (cand : Array Bool) (n : Nat) (idx stop : Nat)
+    (oi od ok us uu : Array Nat) (bs : Array Nat) (dead : Array Bool) (removed : Nat) : DceOps :=
+  if h : idx < stop then
+    if h2 : idx < insts.size then
+      let inst := insts[idx]
       if isNoop inst then
-        o := { o with dead := aset o.dead idx true, removed := o.removed + 1 }
+        dceOpsGo insts args cand n (idx + 1) stop oi od ok us uu bs (aset dead idx true) (removed + 1)
       else
         let rem := isPureRemovable inst
-        let dv := match inst.def? with
-          | some d => d.idx
-          | none => n
-        if rem && dv ≥ n && (inst.def?).isSome then
-          o := { o with dead := aset o.dead idx true, removed := o.removed + 1 }
+        let dvr := inst.defV
+        let dv := if dvr.isSome then dvr.idx else n
+        if rem && dv ≥ n && dvr.isSome then
+          dceOpsGo insts args cand n (idx + 1) stop oi od ok us uu bs (aset dead idx true) (removed + 1)
         else
-          let u0 := o.uses.size
-          let mut us := o.uses
-          for u in inst.uses f.callArgs do
-            if arrGetD cand u.idx false then us := us.push u.idx
+          let u0 := uu.size
+          let uu := inst.foldUsesRw true args uu fun acc u => if arrGetD cand u.idx false then acc.push u.idx else acc
           let dc := if dv < n && arrGetD cand dv false then dv else n
-          if us.size > u0 || dc < n || (rem && dv < n) then
-            o := { o with inst := o.inst.push idx, defv := o.defv.push dv,
-                          kind := o.kind.push (if rem then (if dv < n then 1 else 2) else 0),
-                          uStart := o.uStart.push u0, uses := us }
+          if uu.size > u0 || dc < n || (rem && dv < n) then
+            dceOpsGo insts args cand n (idx + 1) stop (oi.push idx) (od.push dv)
+              (ok.push (if rem then (if dv < n then 1 else 2) else 0)) (us.push u0) uu bs dead removed
           else
-            o := { o with uses := us }
-  o := { o with bStart := o.bStart.push o.inst.size, uStart := o.uStart.push o.uses.size }
-  return o
+            dceOpsGo insts args cand n (idx + 1) stop oi od ok us uu bs dead removed
+    else ⟨oi, od, ok, us, uu, bs, dead, removed⟩
+  else ⟨oi, od, ok, us, uu, bs, dead, removed⟩
+  termination_by stop - idx
 
-def dceAddUses (o : DceOps) (k : Nat) (ls : SparseSet) : SparseSet := Id.run do
-  let mut s := ls
-  for j in [arrGetD o.uStart k 0:arrGetD o.uStart (k + 1) 0] do
-    s := s.add (arrGetD o.uses j 0)
-  return s
+def dceOpsBlocks (insts : Array Inst) (args : CallArgs) (cand : Array Bool) (n : Nat) (blocks : Array Block)
+    (bi : Nat) (o : DceOps) : DceOps :=
+  if h : bi < blocks.size then
+    let b := blocks[bi]
+    match o with
+    | ⟨oi, od, ok, us, uu, bs, dead, removed⟩ =>
+      dceOpsBlocks insts args cand n blocks (bi + 1)
+        (dceOpsGo insts args cand n b.start b.stop oi od ok us uu (bs.push oi.size) dead removed)
+  else
+    match o with
+    | ⟨oi, od, ok, us, uu, bs, dead, removed⟩ => ⟨oi, od, ok, us.push uu.size, uu, bs.push oi.size, dead, removed⟩
+  termination_by blocks.size - bi
 
-def dceBlock (o : DceOps) (n bi : Nat) (ls : SparseSet) (mark : Bool) (dead : Array Bool) (removed : Nat) :
-    SparseSet × Array Bool × Nat := Id.run do
-  let k0 := arrGetD o.bStart bi 0
-  let k1 := arrGetD o.bStart (bi + 1) 0
-  let mut s := ls
-  let mut dead := dead
-  let mut removed := removed
-  for j in [0:k1 - k0] do
-    let k := k1 - 1 - j
+@[inline] def ssAdd (pos list : Array Nat) (v : Nat) : Array Nat × Array Nat :=
+  if h : v < pos.size then
+    if pos[v] == 0 then (pos.set v (list.size + 1) h, list.push v) else (pos, list)
+  else (pos, list)
+
+@[inline] def ssRemove (pos list : Array Nat) (v : Nat) : Array Nat × Array Nat :=
+  let p := arrGetD pos v 0
+  if p == 0 then (pos, list)
+  else
+    let last := arrGetD list (list.size - 1) 0
+    let list := aset list (p - 1) last
+    let pos := aset pos last p
+    (aset pos v 0, list.pop)
+
+def dceSuccGo (succs : Array Nat) (needIn : Array (Array Nat)) (i : Nat) (xs : Array Nat) (e : Nat)
+    (pos list : Array Nat) : SparseSet :=
+  if h2 : e < xs.size then
+    let (pos, list) := ssAdd pos list xs[e]
+    dceSuccGo succs needIn i xs (e + 1) pos list
+  else if h : i < succs.size then
+    dceSuccGo succs needIn (i + 1) (arrGetD needIn succs[i] #[]) 0 pos list
+  else ⟨pos, list⟩
+  termination_by (succs.size - i, xs.size - e)
+
+def dceLiveGo (o : DceOps) (n : Nat) (k0 : Nat) (j u ustop : Nat) (pos list : Array Nat) : SparseSet :=
+  if _h : u < ustop then
+    let (pos, list) := ssAdd pos list (arrGetD o.uses u 0)
+    dceLiveGo o n k0 j (u + 1) ustop pos list
+  else if j > k0 then
+    let k := j - 1
     let kind := arrGetD o.kind k 0
     let dv := arrGetD o.defv k n
+    let u0 := arrGetD o.uStart k 0
+    let u1 := arrGetD o.uStart (k + 1) 0
     if kind == 1 then
-      if s.contains dv then
-        s := dceAddUses o k (s.remove dv)
-      else if mark then
-        dead := aset dead (arrGetD o.inst k 0) true
-        removed := removed + 1
+      if arrGetD pos dv 0 != 0 then
+        let (pos, list) := ssRemove pos list dv
+        dceLiveGo o n k0 k u0 u1 pos list
+      else dceLiveGo o n k0 k 0 0 pos list
     else if kind == 2 then
-      s := dceAddUses o k s
+      dceLiveGo o n k0 k u0 u1 pos list
     else
-      if dv < n then s := s.remove dv
-      s := dceAddUses o k s
-  return (s, dead, removed)
+      let (pos, list) := if dv < n then ssRemove pos list dv else (pos, list)
+      dceLiveGo o n k0 k u0 u1 pos list
+  else ⟨pos, list⟩
+  termination_by (j, ustop - u)
 
-def dceB (f : IrFunc) (blocks : Array Block) : IrFunc × Bool := Id.run do
+def dceMarkGo (o : DceOps) (n : Nat) (k0 : Nat) (j u ustop : Nat) (pos list : Array Nat) (dead : Array Bool)
+    (removed : Nat) : SparseSet × Array Bool × Nat :=
+  if _h : u < ustop then
+    let (pos, list) := ssAdd pos list (arrGetD o.uses u 0)
+    dceMarkGo o n k0 j (u + 1) ustop pos list dead removed
+  else if j > k0 then
+    let k := j - 1
+    let kind := arrGetD o.kind k 0
+    let dv := arrGetD o.defv k n
+    let u0 := arrGetD o.uStart k 0
+    let u1 := arrGetD o.uStart (k + 1) 0
+    if kind == 1 then
+      if arrGetD pos dv 0 != 0 then
+        let (pos, list) := ssRemove pos list dv
+        dceMarkGo o n k0 k u0 u1 pos list dead removed
+      else dceMarkGo o n k0 k 0 0 pos list (aset dead (arrGetD o.inst k 0) true) (removed + 1)
+    else if kind == 2 then
+      dceMarkGo o n k0 k u0 u1 pos list dead removed
+    else
+      let (pos, list) := if dv < n then ssRemove pos list dv else (pos, list)
+      dceMarkGo o n k0 k u0 u1 pos list dead removed
+  else (⟨pos, list⟩, dead, removed)
+  termination_by (j, ustop - u)
+
+def ssClearGo (pos list : Array Nat) (i : Nat) : Array Nat :=
+  if h : i < list.size then ssClearGo (aset pos list[i] 0) list (i + 1) else pos
+  termination_by list.size - i
+
+def dcePushPreds (predList : Array Nat) (k stop : Nat) (inWork : Array Bool) (work : Array Nat) :
+    Array Bool × Array Nat :=
+  if h : k < stop then
+    let p := arrGetD predList k 0
+    if !arrGetD inWork p true then dcePushPreds predList (k + 1) stop (aset inWork p true) (work.push p)
+    else dcePushPreds predList (k + 1) stop inWork work
+  else (inWork, work)
+  termination_by stop - k
+
+def dceFixGo (o : DceOps) (n : Nat) (blocks : Array Block) (predStart predList : Array Nat) :
+    Nat → Array Nat → Array Bool → Array (Array Nat) → Array Nat → Array (Array Nat)
+  | 0, _, _, needIn, _ => needIn
+  | fuel + 1, work, inWork, needIn, pos =>
+    if h : 0 < work.size then
+      let bi := work[work.size - 1]
+      let work := work.pop
+      let inWork := aset inWork bi false
+      let succs := (arrGetD blocks bi default).succs
+      match dceSuccGo succs needIn 0 #[] 0 pos (Array.mkEmpty 16) with
+      | ⟨pos, list⟩ =>
+        match dceLiveGo o n (arrGetD o.bStart bi 0) (arrGetD o.bStart (bi + 1) 0) 0 0 pos list with
+        | ⟨pos, list⟩ =>
+          if list.size != (arrGetD needIn bi #[]).size then
+            let pos := ssClearGo pos list 0
+            let needIn := aset needIn bi list
+            let (inWork, work) := dcePushPreds predList (arrGetD predStart bi 0) (arrGetD predStart (bi + 1) 0) inWork work
+            dceFixGo o n blocks predStart predList fuel work inWork needIn pos
+          else
+            let pos := ssClearGo pos list 0
+            dceFixGo o n blocks predStart predList fuel work inWork needIn pos
+    else needIn
+
+def dceMarkBlocks (o : DceOps) (n : Nat) (blocks : Array Block) (needIn : Array (Array Nat)) (bi : Nat)
+    (pos : Array Nat) (dead : Array Bool) (removed : Nat) : Array Bool × Nat :=
+  if h : bi < blocks.size then
+    match dceSuccGo blocks[bi].succs needIn 0 #[] 0 pos (Array.mkEmpty 16) with
+    | ⟨pos, list⟩ =>
+      match dceMarkGo o n (arrGetD o.bStart bi 0) (arrGetD o.bStart (bi + 1) 0) 0 0 pos list dead removed with
+      | (⟨pos, list⟩, dead, removed) =>
+        dceMarkBlocks o n blocks needIn (bi + 1) (ssClearGo pos list 0) dead removed
+  else (dead, removed)
+  termination_by blocks.size - bi
+
+def dceB (f : IrFunc) (blocks : Array Block) : IrFunc × Bool :=
   let n := f.nVRegs
-  if n == 0 || f.insts.isEmpty then return (f, false)
+  if n == 0 || f.insts.isEmpty then (f, false)
+  else
   let nb := blocks.size
-  if nb == 0 then return (f, false)
-  let (cand, _) := dceCandidates f n
-  let o := buildDceOps f blocks n cand
-  let mut needIn : Array (Array Nat) := arrReplicate nb #[]
-  let mut ls := SparseSet.new n
+  if nb == 0 then (f, false)
+  else
+  let cand := dceCandGo f.insts n 0 (arrReplicate n false)
+  let o := dceOpsBlocks f.insts f.callArgs cand n blocks 0 { dead := arrReplicate f.insts.size false }
   let (predStart, predList) := blockPreds blocks
-  let mut work : Array Nat := Array.mkEmpty nb
-  for bi in [0:nb] do
-    work := work.push bi
-  let mut inWork := arrReplicate nb true
-  for _ in [0:nb + (n + 1) * (predList.size + 1)] do
-    match work.back? with
-    | none => break
-    | some bi =>
-      work := work.pop
-      inWork := aset inWork bi false
-      ls := succNeed blocks needIn (arrGetD blocks bi default) ls
-      ls := (dceBlock o n bi ls false #[] 0).1
-      if ls.list.size != (arrGetD needIn bi #[]).size then
-        needIn := aset needIn bi ls.list
-        for k in [arrGetD predStart bi 0:arrGetD predStart (bi + 1) 0] do
-          let p := arrGetD predList k 0
-          if !arrGetD inWork p true then
-            inWork := aset inWork p true
-            work := work.push p
-      ls := ls.clear
-  let mut dead := o.dead
-  let mut removed := o.removed
-  for bi in [0:nb] do
-    ls := succNeed blocks needIn (arrGetD blocks bi default) ls
-    let (ls', dead', removed') := dceBlock o n bi ls true dead removed
-    ls := ls'.clear
-    dead := dead'
-    removed := removed'
-  if removed == 0 then return (f, false)
-  return (compactRemove f dead, true)
+  let work : Array Nat := Array.range nb
+  let fuel := nb + (n + 1) * (predList.size + 1)
+  let needIn := dceFixGo o n blocks predStart predList fuel work (arrReplicate nb true) (arrReplicate nb #[])
+    (arrReplicate n 0)
+  let (dead, removed) := dceMarkBlocks o n blocks needIn 0 (arrReplicate n 0) o.dead o.removed
+  if removed == 0 then (f, false)
+  else (compactRemove f dead, true)
 
 structure OptStats where
   rounds : Nat := 0

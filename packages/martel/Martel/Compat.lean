@@ -7,32 +7,7 @@ namespace Martel
   if h : i < a.size then a[i] else default
 
 @[inline] def arrSet {α : Type} (a : Array α) (i : Nat) (v : α) : Array α :=
-  if h : i < a.size then
-    let n := a.size
-    if hn : n == 1 then
-      #[v]
-    else
-      let j := if i == 0 then 1 else 0
-      have hj : j < a.size := by
-        simp only [j]
-        split <;> simp only [beq_iff_eq] at hn <;> omega
-      let a0 := a.swap i j h hj
-      have ha0 : a0.size = n := by simp [a0, n]
-      let a1 := a0.push v
-      have ha1 : a1.size = n + 1 := by simp [a1, ha0]
-      have hj1 : j < a1.size := by
-        simp only [j]
-        split <;> simp only [beq_iff_eq] at hn <;> omega
-      have hn1 : n < a1.size := by omega
-      let a2 := a1.swap j n hj1 hn1
-      have ha2 : a2.size = n + 1 := by simp [a2, ha1]
-      have hi2 : i < a2.size := by omega
-      have hj2 : j < a2.size := by
-        simp only [j]
-        split <;> simp only [beq_iff_eq] at hn <;> omega
-      (a2.swap i j hi2 hj2).pop
-  else
-    a
+  if h : i < a.size then a.set i v h else a
 
 @[inline] def arrModify {α : Type} (a : Array α) (i : Nat) (f : α → α) : Array α :=
   if h : i < a.size then
@@ -40,11 +15,7 @@ namespace Martel
   else
     a
 
-def arrReplicate {α : Type} (n : Nat) (v : α) : Array α := Id.run do
-  let mut out : Array α := Array.mkEmpty n
-  for _ in [0:n] do
-    out := out.push v
-  return out
+@[inline] def arrReplicate {α : Type} (n : Nat) (v : α) : Array α := Array.replicate n v
 
 def arrMap {α β : Type} (a : Array α) (f : α → β) : Array β := Id.run do
   let mut out : Array β := Array.mkEmpty a.size

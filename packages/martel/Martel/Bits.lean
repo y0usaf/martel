@@ -3,13 +3,7 @@ import Martel.Compat
 namespace Martel
 
 @[inline] def aset {α : Type} (a : Array α) (i : Nat) (v : α) : Array α :=
-  let n := a.size
-  if h : i < n then
-    let a1 := a.push v
-    have h1 : i < a1.size := by simp [a1, Array.size_push]; omega
-    have h2 : n < a1.size := by simp [a1, n, Array.size_push]
-    (a1.swap i n h1 h2).pop
-  else a
+  if h : i < a.size then a.set i v h else a
 
 @[inline] def amod {α : Type} (a : Array α) (i : Nat) (f : α → α) : Array α :=
   if h : i < a.size then aset a i (f a[i]) else a

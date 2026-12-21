@@ -49,15 +49,17 @@ def Ty.isPtr (t : Ty) : Bool := t.elemTy?.isSome
 
 structure VReg where
   id : UInt32
-  deriving BEq, Hashable, Inhabited, Repr
+  deriving Hashable, Inhabited, Repr
 
-def VReg.none : VReg := ⟨0xFFFFFFFF⟩
+instance : BEq VReg := ⟨fun a b => a.id == b.id⟩
 
-def VReg.isNone (v : VReg) : Bool := v.id == 0xFFFFFFFF
+@[inline] def VReg.none : VReg := ⟨0xFFFFFFFF⟩
 
-def VReg.isSome (v : VReg) : Bool := v.id != 0xFFFFFFFF
+@[inline] def VReg.isNone (v : VReg) : Bool := v.id == 0xFFFFFFFF
 
-def VReg.idx (v : VReg) : Nat := v.id.toNat
+@[inline] def VReg.isSome (v : VReg) : Bool := v.id != 0xFFFFFFFF
+
+@[inline] def VReg.idx (v : VReg) : Nat := v.id.toNat
 
 abbrev FnId := UInt32
 
@@ -237,6 +239,55 @@ def Inst.usesRw (rw : Bool) (args : CallArgs) (i : Inst) : Array VReg :=
 
 def Inst.uses (args : CallArgs) (i : Inst) : Array VReg := i.usesRw true args
 
+@[inline] def MemAddr.foldUses {β : Type} (a : MemAddr) (acc : β) (f : β → VReg → β) : β :=
+  let acc := if a.base.isSome then f acc a.base else acc
+  if a.index.isSome then f acc a.index else acc
+
+@[specialize] def foldArgsGo {β : Type} (args : CallArgs) (f : β → VReg → β) (i stop : Nat) (acc : β) : β :=
+  if h : i < stop then
+    if h2 : i < args.size then foldArgsGo args f (i + 1) stop (f acc args[i].1) else acc
+  else acc
+  termination_by stop - i
+
+@[inline] def foldArgs {β : Type} (args : CallArgs) (start : UInt32) (len : UInt8) (acc : β) (f : β → VReg → β) : β :=
+  foldArgsGo args f start.toNat (start.toNat + len.toNat) acc
+
+@[inline] def optFold {β : Type} (v : VReg) (acc : β) (f : β → VReg → β) : β := if v.isSome then f acc v else acc
+
+@[specialize] def Inst.foldUsesRw {β : Type} (rw : Bool) (args : CallArgs) (i : Inst) (acc : β) (f : β → VReg → β) : β :=
+  match i with
+  | .iaddInPlaceImm reg _ => if rw then f acc reg else acc
+  | .atomicAdd addr val => let u := addr.foldUses acc f; if rw then f u val else u
+  | .atomicLoad _ addr => addr.foldUses acc f
+  | .atomicStore addr val => f (addr.foldUses acc f) val
+  | .spawnThread _ func arg st => f (f (f acc func) arg) st
+  | .memOr8 addr val | .memOr64 addr val => f (addr.foldUses acc f) val
+  | .memOr8Imm addr _ => addr.foldUses acc f
+  | .mov _ v _ | .un _ _ v | .ibinImm _ _ v _ | .icmpImm _ _ v _ | .branchZ v _ | .branchICmpImm _ v _ _
+  | .branchTestImm v _ _ _ | .mmapAnon _ v | .idivModConst _ _ v _ | .printI64 v | .printF64 v | .exit v
+  | .ret (some (v, _)) => f acc v
+  | .ibin _ _ a b | .fbin _ _ _ a b | .icmp _ _ a b | .fcmp _ _ _ a b | .vbin16F _ _ a b | .vand16F _ a b
+  | .vxor16F _ a b | .vcmpEq64U8 _ a b | .vcmp16F _ _ a b | .vbit _ _ a b | .branchICmp _ a b _
+  | .branchTest a b _ _ | .branchFCmp _ _ a b _ | .munmap a b | .printHexBytes a b => f (f acc a) b
+  | .selectICmp _ _ a b t e => f (f (f (f acc a) b) t) e
+  | .vblendM16F _ a b m => f (f (f acc a) b) m
+  | .vmask _ mg _ a b m => f (f (f (f acc mg) a) b) m
+  | .selectICmpImm _ _ a t e _ => f (f (f acc a) t) e
+  | .vfmadd231 acc' a b | .vfnmadd231 acc' a b | .vdpbusd acc' a b =>
+    if rw then f (f (f acc acc') a) b else f (f acc a) b
+  | .vmulK16F acc' s m | .vsubRK16F acc' s m => if rw then f (f (f acc acc') s) m else f (f acc s) m
+  | .load _ _ addr | .lea _ addr | .prefetchT0 addr => addr.foldUses acc f
+  | .store _ addr val => f (addr.foldUses acc f) val
+  | .storeImm _ base index _ _ _ => optFold index (optFold base acc f) f
+  | .vfmadd231Bcst acc' a base index _ _ =>
+    optFold index (optFold base (if rw then f (f acc acc') a else f acc a) f) f
+  | .sha256Blocks s d n => f (f (f acc s) d) n
+  | .memsetU8 base start stop _ _ => optFold stop (f (f acc base) start) f
+  | .call _ _ _ st len | .tailCall _ st len => foldArgs args st len acc f
+  | .syscall _ num st len => foldArgs args st len (f acc num) f
+  | .indirectCall _ _ func st len => foldArgs args st len (f acc func) f
+  | _ => acc
+
 def Inst.mapUses (rw : Bool) (f : VReg → VReg) (args : CallArgs) (i : Inst) : Inst × CallArgs :=
   match i with
   | .iaddInPlaceImm reg imm => (.iaddInPlaceImm (if rw then f reg else reg) imm, args)
@@ -301,41 +352,56 @@ def Inst.mapUses (rw : Bool) (f : VReg → VReg) (args : CallArgs) (i : Inst) : 
   | .indirectCall d c func st len => (.indirectCall d c (f func) st len, mapArgs f args st len)
   | _ => (i, args)
 
-def Inst.dst? : Inst → Option VReg
+def Inst.dstV : Inst → VReg
   | .mov d .. | .constI64 d _ | .constF32 d _ | .constF64 d _ | .ibin d .. | .ibinImm d .. | .idivModConst d ..
   | .vcmp16F d .. | .vconstBits d _ | .vand16F d .. | .vxor16F d .. | .vmask d .. | .vblendM16F d ..
   | .vbit d .. | .leaFunc d _ | .spawnThread d .. | .atomicLoad d _ | .un d .. | .fbin d .. | .icmp d ..
   | .icmpImm d .. | .fcmp d .. | .selectICmp d .. | .selectICmpImm d .. | .load d .. | .vzero d
   | .vbin16F d .. | .vcmpEq64U8 d .. | .clockNs d | .mmapAnon d _ | .leaRodata d _ | .leaBss d _
-  | .stackAddr d _ | .lea d _ | .syscall d .. => some d
-  | .call d .. | .indirectCall d .. => if d.isSome then some d else none
-  | _ => none
+  | .stackAddr d _ | .lea d _ | .syscall d .. | .call d .. | .indirectCall d .. => d
+  | _ => VReg.none
 
-def Inst.def? : Inst → Option VReg
-  | .iaddInPlaceImm reg _ => some reg
-  | .atomicAdd _ val => some val
+def Inst.defV : Inst → VReg
+  | .iaddInPlaceImm reg _ => reg
+  | .atomicAdd _ val => val
   | .vfmadd231 acc .. | .vfnmadd231 acc .. | .vfmadd231Bcst acc .. | .vdpbusd acc .. | .vmulK16F acc ..
-  | .vsubRK16F acc .. => some acc
-  | i => i.dst?
+  | .vsubRK16F acc .. => acc
+  | i => i.dstV
 
-def Inst.branchTarget? : Inst → Option UInt32
+@[inline] def Inst.dst? (i : Inst) : Option VReg :=
+  let d := i.dstV
+  if d.isSome then some d else none
+
+@[inline] def Inst.def? (i : Inst) : Option VReg :=
+  let d := i.defV
+  if d.isSome then some d else none
+
+def Inst.isBranch : Inst → Bool
+  | .jmp _ | .branchZ _ _ | .branchICmp _ _ _ _ | .branchICmpImm _ _ _ _ | .branchTest _ _ _ _
+  | .branchTestImm _ _ _ _ | .branchFCmp _ _ _ _ _ => true
+  | _ => false
+
+def Inst.branchTargetD : Inst → UInt32
   | .jmp t | .branchZ _ t | .branchICmp _ _ _ t | .branchICmpImm _ _ _ t | .branchTest _ _ _ t
-  | .branchTestImm _ _ _ t | .branchFCmp _ _ _ _ t => some t
-  | _ => none
+  | .branchTestImm _ _ _ t | .branchFCmp _ _ _ _ t => t
+  | _ => 0
 
-def Inst.isLabel : Inst → Bool
+@[inline] def Inst.branchTarget? (i : Inst) : Option UInt32 :=
+  if i.isBranch then some i.branchTargetD else none
+
+@[inline] def Inst.isLabel : Inst → Bool
   | .label _ => true
   | _ => false
 
-def Inst.isJmp : Inst → Bool
+@[inline] def Inst.isJmp : Inst → Bool
   | .jmp _ => true
   | _ => false
 
-def Inst.isExitLike : Inst → Bool
+@[inline] def Inst.isExitLike : Inst → Bool
   | .ret _ | .tailCall .. | .exit _ => true
   | _ => false
 
-def Inst.isTerminator (i : Inst) : Bool := i.branchTarget?.isSome || i.isExitLike
+@[inline] def Inst.isTerminator (i : Inst) : Bool := i.isBranch || i.isExitLike
 
 structure RtStubs where
   inc : FnId
