@@ -1,5 +1,6 @@
 import Leash.ShellAst
 import Leash.State
+import Leash.Bytes
 
 namespace Leash.ShellParse
 
@@ -723,6 +724,9 @@ def scanSqRaw (st : PSt) : Except SynErr (String × PSt) :=
 
 def isOctalDigit (c : Char) : Bool := c >= '0' && c <= '7'
 
+def byteChar (n : Nat) : Char :=
+  if n < 128 then Char.ofNat n else Leash.Bytes.rawChar (UInt8.ofNat n)
+
 def hexDigitVal (c : Char) : Option Nat :=
   if c >= '0' && c <= '9' then some (c.toNat - '0'.toNat)
   else if c >= 'a' && c <= 'f' then some (c.toNat - 'a'.toNat + 10)
@@ -760,7 +764,7 @@ def decodeAnsiCFuel : Nat → List Char → List Char → String
       match tl with
       | h1 :: h2 :: tl2 =>
         match hexDigitVal h1, hexDigitVal h2 with
-        | some v1, some v2 => decodeAnsiCFuel f tl2 (Char.ofNat (v1 * 16 + v2) :: acc)
+        | some v1, some v2 => decodeAnsiCFuel f tl2 (byteChar (v1 * 16 + v2) :: acc)
         | some v1, none => decodeAnsiCFuel f (h2 :: tl2) (Char.ofNat v1 :: acc)
         | _, _ => decodeAnsiCFuel f tl ('x' :: '\\' :: acc)
       | h1 :: tl2 =>
@@ -771,7 +775,7 @@ def decodeAnsiCFuel : Nat → List Char → List Char → String
     | c :: tl =>
       if isOctalDigit c then
         let (v, tl') := takeOctalChars 2 (c.toNat - '0'.toNat) tl
-        decodeAnsiCFuel f tl' (Char.ofNat (v % 256) :: acc)
+        decodeAnsiCFuel f tl' (byteChar (v % 256) :: acc)
       else
         decodeAnsiCFuel f tl (c :: '\\' :: acc)
   | f + 1, c :: rest, acc => decodeAnsiCFuel f rest (c :: acc)
