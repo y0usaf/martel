@@ -423,3 +423,16 @@ import Leash.FastScan
 #print axioms Leash.State.mem_takeWhile_mem
 #print axioms Leash.State.assocGet_assocSet_self
 #print axioms Leash.State.refName_nil
+#print axioms Leash.Complete.splitCompWord_rejoin
+#print axioms Leash.Complete.splitCompWord_tilde_dir
+#print axioms Leash.Complete.splitCompWord_tilde_nested
+#print axioms Leash.Complete.splitCompWord_tilde_root
+#print axioms Leash.Complete.splitCompWord_bare_tilde
+#print axioms Leash.Complete.fileCand_keeps_dirPart
+#print axioms Leash.Complete.fileCand_dir_slash
+#print axioms Leash.Complete.fileCand_tilde_dev
+#print axioms Leash.Complete.fileCand_tilde_nested
+#print axioms Leash.Complete.tildeHomeCands_bare
+#print axioms Leash.Complete.tildeHomeCands_no_home
+#print axioms Leash.Complete.tildeHomeCands_other
+#print axioms Leash.Complete.commonPrefix_tilde_keeps

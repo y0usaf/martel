@@ -30,6 +30,17 @@ def commonPrefix : List (List Char) → List Char
   | [] => []
   | x :: xs => xs.foldl (fun acc y => (acc.zip y).takeWhile (fun (a, b) => a == b) |>.map Prod.fst) x
 
+def splitCompWord (word : String) : String × String :=
+  let rev := word.toList.reverse
+  (String.ofList (rev.dropWhile (· != '/')).reverse, String.ofList (rev.takeWhile (· != '/')).reverse)
+
+def fileCand (dirPart name : String) (isD : Bool) : Cand :=
+  if isD then ⟨dirPart ++ name ++ "/", "directory", "dir"⟩
+  else ⟨dirPart ++ name, "file", "file"⟩
+
+def tildeHomeCands (home word : String) : List Cand :=
+  if word == "~" && !home.isEmpty then [⟨"~/", "home directory", "dir"⟩] else []
+
 def cycleIdx (idx len : Nat) (fwd : Bool) : Nat :=
   match len with
   | 0 => 0
@@ -442,6 +453,62 @@ theorem completeSubcmdOrCustom_alias_uses_aliases (aliases : List (String × Str
 theorem builtin_subcmds_pure_ascii :
     (gitSubcmdCands ++ luinSubcmdCands ++ nixSubcmdCands ++ adbSubcmdCands).all
       (fun c => isPrintableAscii c.text && isPrintableAscii c.desc) = true := by
+  decide
+
+theorem splitCompWord_rejoin (word : String) :
+    (splitCompWord word).1 ++ (splitCompWord word).2 = word := by
+  unfold splitCompWord
+  dsimp only
+  rw [← String.ofList_append, ← List.reverse_append, List.takeWhile_append_dropWhile,
+    List.reverse_reverse, String.ofList_toList]
+
+theorem splitCompWord_tilde_dir :
+    splitCompWord "~/de" = ("~/", "de") := by
+  decide
+
+theorem splitCompWord_tilde_nested :
+    splitCompWord "~/dev/de" = ("~/dev/", "de") := by
+  decide
+
+theorem splitCompWord_tilde_root :
+    splitCompWord "~/" = ("~/", "") := by
+  decide
+
+theorem splitCompWord_bare_tilde :
+    splitCompWord "~" = ("", "~") := by
+  decide
+
+theorem fileCand_keeps_dirPart (dirPart name : String) (isD : Bool) :
+    (dirPart.toList.isPrefixOf (fileCand dirPart name isD).text.toList) = true := by
+  cases isD <;> simp [fileCand, String.toList_append, List.isPrefixOf_iff_prefix]
+
+theorem fileCand_dir_slash (dirPart name : String) :
+    (fileCand dirPart name true).text = dirPart ++ name ++ "/" ∧
+      (fileCand dirPart name true).kind = "dir" := by
+  simp [fileCand]
+
+theorem fileCand_tilde_dev :
+    (fileCand (splitCompWord "~/de").1 "dev" true).text = "~/dev/" := by
+  decide
+
+theorem fileCand_tilde_nested :
+    (fileCand (splitCompWord "~/dev/de").1 "developing" true).text = "~/dev/developing/" := by
+  decide
+
+theorem tildeHomeCands_bare (home : String) (h : home ≠ "") :
+    tildeHomeCands home "~" = [⟨"~/", "home directory", "dir"⟩] := by
+  simp [tildeHomeCands, h]
+
+theorem tildeHomeCands_no_home (word : String) :
+    tildeHomeCands "" word = [] := by
+  simp [tildeHomeCands]
+
+theorem tildeHomeCands_other (home word : String) (h : word ≠ "~") :
+    tildeHomeCands home word = [] := by
+  simp [tildeHomeCands, h]
+
+theorem commonPrefix_tilde_keeps :
+    commonPrefix ["~/dev/".toList, "~/docs/".toList] = "~/d".toList := by
   decide
 
 end Leash.Complete

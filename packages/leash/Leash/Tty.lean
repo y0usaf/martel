@@ -3,6 +3,7 @@ import Leash.Highlight
 import Leash.Path
 import Leash.Complete
 import Leash.Config
+import Leash.ShellParse
 
 namespace Leash.Tty
 
@@ -349,24 +350,20 @@ def listPathExecs (env : List (String × String)) (word : String) : IO (List Can
   let uniq := ((acc.toArray.qsort (· < ·)).toList).eraseDups.take 48
   pure (uniq.map (fun n => ⟨n, "executable", "exec"⟩))
 
-def listFileCands (cwd : String) (word : String) : IO (List Cand) := do
-  let cs := word.toList
-  let slash := cs.reverse.span (· != '/')
-  let base := String.ofList slash.1.reverse
-  let dirPart := String.ofList slash.2.reverse
-  let dirFull := Leash.Path.resolvePath cwd (if dirPart.isEmpty then "." else dirPart)
+def listFileCands (home cwd : String) (word : String) : IO (List Cand) := do
+  let (dirPart, base) := splitCompWord word
+  let dirFs := Leash.ShellParse.expandTildeWord home false dirPart
+  let dirFull := Leash.Path.resolvePath cwd (if dirFs.isEmpty then "." else dirFs)
+  let homeCands := tildeHomeCands home word
   try
     let entries ← System.FilePath.readDir (System.FilePath.mk dirFull)
     let mut acc : List Cand := []
     for e in entries do
       if e.fileName.startsWith base && (base.startsWith "." || !e.fileName.startsWith ".") then
         let isD ← e.path.isDir
-        let txt := dirPart ++ e.fileName ++ (if isD then "/" else "")
-        let desc := if isD then "directory" else "file"
-        let kind := if isD then "dir" else "file"
-        acc := ⟨txt, desc, kind⟩ :: acc
-    pure ((acc.toArray.qsort (fun a b => a.text < b.text)).toList)
-  catch _ => pure []
+        acc := fileCand dirPart e.fileName isD :: acc
+    pure (homeCands ++ (acc.toArray.qsort (fun a b => a.text < b.text)).toList)
+  catch _ => pure homeCands
 
 def gitBranchSubcmds : List String :=
   ["switch", "checkout", "merge", "rebase", "branch", "diff", "log", "push", "pull", "show"]
@@ -374,6 +371,7 @@ def gitBranchSubcmds : List String :=
 def listCandidates (env : List (String × String)) (cwd : String) (beforeWord : List Char)
     (word : String) (first : Bool) (aliases : List (String × String) := [])
     (customComps : List (String × List String) := []) : IO (List Cand) := do
+  let home := (envVal env "HOME").getD ""
   let prevToks := splitPrevTokens beforeWord
   let prevCmd := prevToks.headD ""
   let prevArg := prevToks.drop 1 |>.headD ""
@@ -388,7 +386,7 @@ def listCandidates (env : List (String × String)) (cwd : String) (beforeWord : 
       return (filterByPrefix word customAll).take 64
   if !first && prevCmd == "git" && prevToks.length == 1 then
     let subs := filterByPrefix word gitSubcmdCands
-    let files ← listFileCands cwd word
+    let files ← listFileCands home cwd word
     return (subs ++ files).take 64
   if !first && prevCmd == "git" && gitBranchSubcmds.contains prevArg then
     let brs ← filterByPrefix word <$> listGitBranches cwd
@@ -396,14 +394,14 @@ def listCandidates (env : List (String × String)) (cwd : String) (beforeWord : 
     let rems ← if prevArg == "push" || prevArg == "pull" || prevArg == "fetch" then
         filterByPrefix word <$> listGitRemotes cwd
       else pure []
-    let files ← listFileCands cwd word
+    let files ← listFileCands home cwd word
     return (brs ++ tgs ++ rems ++ files).take 64
   if !first && prevToks.length == 1 then
     let subs := filterByPrefix word (subcmdsFor prevCmd)
     if !subs.isEmpty then
-      let files ← listFileCands cwd word
+      let files ← listFileCands home cwd word
       return (subs ++ files).take 64
-  let files ← listFileCands cwd word
+  let files ← listFileCands home cwd word
   if first && !word.contains '/' then
     let als := filterByPrefix word (aliasNameCands aliases)
     let bs := filterByPrefix word builtinCands
