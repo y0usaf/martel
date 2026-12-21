@@ -305,6 +305,7 @@ structure G where
   mult : Nat := 1
   cost : Nat := 1
   ops : Array Op := #[]
+  dense : Bool := false
   deriving Inhabited
 
 abbrev M := StateM G
@@ -945,13 +946,17 @@ def genFn : M Tm := do
 
 def genUser : M Tm := do
   let k := (← get).users.size
+  let dense := (← get).dense
   let n := 1 + (← rand 5)
   let mut cs : List Ctor := []
   for i in [0:n] do
     let m ← if ← chance 10 then pure (6 + (← rand 6)) else rand 5
+    let m := if i == 0 && dense then m + 3 else m
     let mut as := []
     for _ in [0:m] do
-      let a ← if i > 0 && (← chance 30) then pure (T.user k) else genTy 1
+      let a ← if i > 0 && (← chance 30) then pure (T.user k)
+        else if i == 0 && dense then pick [.word 0, .word 0, .bool, .word 1, .word 2, .word 3, .word 4, .char]
+        else genTy 1
       as := a :: as
     cs := cs ++ [⟨s!"c{i}", as⟩]
   modify fun g => { g with users := g.users.push cs }
@@ -1125,7 +1130,7 @@ def genProg (seed : Nat) (ops : Array Op) : Prog := Id.run do
       for a in f.args do e := e ++ .s " " ++ (← gen 1 a)
       es := .stmt (e ++ .s ") ++ \"\\n\"; ") :: es
     return ds.push (.s "def run (z : Nat) : IO String := do {\n  let mut r := \"\"; " ++ es.foldr (fun a b => b ++ a) .nil ++ .s "return r }")
-  let (ds, _) := act.run { rng := seed.toUInt64 * 0x2545F4914F6CDD1D + 77, ops }
+  let (ds, _) := act.run { rng := seed.toUInt64 * 0x2545F4914F6CDD1D + 77, ops, dense := seed ≥ 1000000 }
   return { seed, io, decls := ds }
 
 def Prog.render (p : Prog) : String :=
