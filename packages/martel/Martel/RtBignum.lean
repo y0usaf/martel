@@ -1233,6 +1233,7 @@ def buildIntNegSucc (rt : RtIds) : IrFunc := buildFn 1 .i64 fun ps => do
   let one ← cI64 1
   let r2 ← call rt.intFromSignNat #[one, t]
   emitDec1 rt t
+  emitDec1 rt n
   ret r2
 
 def buildIntCmp (rt : RtIds) (op : CmpOp) : IrFunc := buildFn 2 .i64 fun ps => do
