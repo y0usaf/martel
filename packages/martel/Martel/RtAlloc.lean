@@ -77,6 +77,11 @@ def buildAlloc : IrFunc := mkFn .i64 do
     let chunk_sz ← cI64 (16 * 1024 * 1024)
     let p ← allocI64
     emit (.mmapAnon p chunk_sz)
+    let lbl_first ← freshLbl
+    brCmpImm .eq cur 0 lbl_first
+    let advice ← cI64 14
+    let _ ← syscall 28 #[p, chunk_sz, advice]
+    label lbl_first
     let new_end ← ibin .add p chunk_sz
     let new_cur ← ibin .add p bsz
     store .i64 cur_addr 0 new_cur
