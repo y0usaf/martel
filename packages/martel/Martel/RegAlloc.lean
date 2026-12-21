@@ -252,66 +252,62 @@ def scanCtl (maxLbl : Nat) (inst : Inst) : Nat × Bool :=
     | some t => (Nat.max maxLbl (t.toNat + 1), true)
     | none => (maxLbl, false)
 
-def scanFunc (rc : Option RtStubs) (func : IrFunc) (info0 : Array VInfo) : Scan := Id.run do
-  let nV := func.nVRegs
-  let mut info := info0
-  let mut blocks : Array (Nat × Nat) := #[]
-  let mut firstClobs : Array (Option Nat) := #[]
-  let mut rawUses : Array (Nat × Nat) := #[]
-  let mut rawDefs : Array (Nat × Nat) := #[]
-  let mut isGlobal : Array Bool := arrReplicate nV false
-  let mut nGlobal := 0
-  let mut defStamp : Array Nat := arrReplicate nV 0
-  let mut anyClob := false
-  let mut hasShift := false
-  let mut maxLbl := 0
-  let mut bStart := 0
-  let mut bTag := 0
-  let mut firstClob : Option Nat := none
-  let mut splitNext := false
-  for i in [0:func.insts.size] do
-    let inst := func.insts.getD i .fence
-    if i > 0 && (splitNext || inst.isLabel) then
-      blocks := blocks.push (bStart, i)
-      firstClobs := firstClobs.push firstClob
-      anyClob := anyClob || firstClob.isSome
-      bStart := i
-      bTag := bTag + 1
-      firstClob := none
-    info := hintInfo rc func info inst
-    let (ml, sp) := scanCtl maxLbl inst
-    maxLbl := ml
-    splitNext := sp
-    if isCallClobber rc inst then
-      firstClob := firstClob <|> some i
-    else if isScratchClob inst then
-      firstClob := firstClob <|> some i
-      hasShift := true
+def scanAccess (nV w i : Nat) (info : Array VInfo) (u : VReg) : Array VInfo :=
+  let r := u.idx
+  if r < nV then amod info r (·.access w i) else info
+
+def scanGlobal (nV stamp : Nat) (defStamp : Array Nat) (isGlobal : Array Bool) (u : VReg) : Array Bool :=
+  let r := u.idx
+  if r < nV && arrGetD defStamp r 0 != stamp && !arrGetD isGlobal r true then aset isGlobal r true else isGlobal
+
+def scanRawUse (nV stamp bTag : Nat) (defStamp : Array Nat) (rawUses : Array (Nat × Nat)) (u : VReg) :
+    Array (Nat × Nat) :=
+  let r := u.idx
+  if r < nV && arrGetD defStamp r 0 != stamp then rawUses.push (bTag, r) else rawUses
+
+def scanGo (rc : Option RtStubs) (func : IrFunc) (nV i : Nat) (info : Array VInfo) (blocks : Array (Nat × Nat))
+    (firstClobs : Array (Option Nat)) (rawUses rawDefs : Array (Nat × Nat)) (isGlobal : Array Bool)
+    (defStamp : Array Nat) (anyClob hasShift : Bool) (maxLbl bStart bTag firstClob : Nat) (splitNext : Bool) : Scan :=
+  if h : i < func.insts.size then
+    let inst := func.insts[i]
+    let split := i > 0 && (splitNext || inst.isLabel)
+    let blocks := if split then blocks.push (bStart, i) else blocks
+    let firstClobs := if split then firstClobs.push (if firstClob == noPos then none else some firstClob) else firstClobs
+    let anyClob := anyClob || (split && firstClob != noPos)
+    let bStart := if split then i else bStart
+    let bTag := if split then bTag + 1 else bTag
+    let firstClob := if split then noPos else firstClob
+    let info := hintInfo rc func info inst
+    let ml := (scanCtl maxLbl inst).1
+    let sp := (scanCtl maxLbl inst).2
+    let isCall := isCallClobber rc inst
+    let isScr := !isCall && isScratchClob inst
+    let firstClob := if (isCall || isScr) && firstClob == noPos then i else firstClob
+    let hasShift := hasShift || isScr
     let w := depthWeights.getD (Nat.min (func.loopDepths.getD i 0).toNat 6) 1
     let stamp := bTag + 1
-    for u in inst.uses func.callArgs do
-      let r := u.idx
-      if r < nV then
-        info := amod info r (·.access w i)
-        if defStamp.getD r 0 != stamp then
-          if !isGlobal.getD r true then
-            isGlobal := aset isGlobal r true
-            nGlobal := nGlobal + 1
-          rawUses := rawUses.push (bTag, r)
-    match inst.def? with
-    | some d =>
-      let r := d.idx
-      if r < nV then
-        info := amod info r (·.access w i)
-        if defStamp.getD r 0 != stamp then
-          defStamp := aset defStamp r stamp
-          rawDefs := rawDefs.push (bTag, r)
-    | none => pure ()
-  blocks := blocks.push (bStart, func.insts.size)
-  firstClobs := firstClobs.push firstClob
-  anyClob := anyClob || firstClob.isSome
-  return { info, blocks, firstClob := firstClobs, rawUses, rawDefs, isGlobal, nGlobal, defStamp,
-           anyClob, hasShift, maxLbl }
+    let info := inst.foldUsesRw true func.callArgs info (scanAccess nV w i)
+    let isGlobal := inst.foldUsesRw true func.callArgs isGlobal (scanGlobal nV stamp defStamp)
+    let rawUses := inst.foldUsesRw true func.callArgs rawUses (scanRawUse nV stamp bTag defStamp)
+    let d := inst.defV
+    let r := d.idx
+    let hasD := d.isSome && r < nV
+    let info := if hasD then amod info r (·.access w i) else info
+    let newD := hasD && arrGetD defStamp r 0 != stamp
+    let defStamp := if newD then aset defStamp r stamp else defStamp
+    let rawDefs := if newD then rawDefs.push (bTag, r) else rawDefs
+    scanGo rc func nV (i + 1) info blocks firstClobs rawUses rawDefs isGlobal defStamp anyClob hasShift ml bStart
+      bTag firstClob sp
+  else
+    let fc := if firstClob == noPos then none else some firstClob
+    { info, blocks := blocks.push (bStart, func.insts.size), firstClob := firstClobs.push fc, rawUses, rawDefs,
+      isGlobal, nGlobal := isGlobal.foldl (fun n g => if g then n + 1 else n) 0, defStamp,
+      anyClob := anyClob || fc.isSome, hasShift, maxLbl }
+  termination_by func.insts.size - i
+
+def scanFunc (rc : Option RtStubs) (func : IrFunc) (info0 : Array VInfo) : Scan :=
+  let nV := func.nVRegs
+  scanGo rc func nV 0 info0 #[] #[] #[] #[] (arrReplicate nV false) (arrReplicate nV 0) false false 0 0 0 noPos false
 
 def blockSuccs (func : IrFunc) (blocks : Array (Nat × Nat)) (labelBlock : HMap UInt32 Nat) : Array (Array Nat) :=
   let nb := blocks.size
@@ -339,6 +335,77 @@ def csrGroup (nKeys : Nat) (pairs : Array (Nat × Nat)) : Array Nat × Array Nat
       vals := aset vals pos v
       fill := aset fill k (pos + 1)
   return (cnt, vals)
+
+def liveUses (blocks : Array (Nat × Nat)) (useList : Array Nat) (stamp k stop : Nat) (inMark stack : Array Nat)
+    (lo hi : Nat) : Array Nat × Array Nat × Nat × Nat :=
+  if k < stop then
+    let ub := arrGetD useList k 0
+    let nw := arrGetD inMark ub 0 != stamp
+    let inMark := if nw then aset inMark ub stamp else inMark
+    let p := (blocks.getD ub (0, 0)).1
+    let lo := if nw then Nat.min lo p else lo
+    let hi := if nw then Nat.max hi p else hi
+    let stack := if nw then stack.push ub else stack
+    liveUses blocks useList stamp (k + 1) stop inMark stack lo hi
+  else (inMark, stack, lo, hi)
+  termination_by stop - k
+
+def liveWalk (blocks : Array (Nat × Nat)) (firstClob : Array (Option Nat)) (predStart predList : Array Nat)
+    (stamp v k stop fuel : Nat) (inMark outMark defMark stack : Array Nat) (loPairs : Array (Nat × Nat))
+    (lo hi : Nat) : Array Nat × Array Nat × Array Nat × Array (Nat × Nat) × Nat × Nat :=
+  if k < stop then
+    let pb := arrGetD predList k 0
+    let oNew := arrGetD outMark pb 0 != stamp
+    let outMark := if oNew then aset outMark pb stamp else outMark
+    let p1 := (blocks.getD pb (0, 0)).2 - 1
+    let lo := if oNew then Nat.min lo p1 else lo
+    let hi := if oNew then Nat.max hi p1 else hi
+    let loPairs := if oNew && (firstClob.getD pb none).isSome then loPairs.push (pb, v) else loPairs
+    let iNew := arrGetD inMark pb 0 != stamp && arrGetD defMark pb 0 != stamp
+    let inMark := if iNew then aset inMark pb stamp else inMark
+    let p2 := (blocks.getD pb (0, 0)).1
+    let lo := if iNew then Nat.min lo p2 else lo
+    let hi := if iNew then Nat.max hi p2 else hi
+    let stack := if iNew then stack.push pb else stack
+    liveWalk blocks firstClob predStart predList stamp v (k + 1) stop fuel inMark outMark defMark stack loPairs lo hi
+  else
+    match fuel with
+    | 0 => (inMark, outMark, stack, loPairs, lo, hi)
+    | fuel + 1 =>
+      if stack.isEmpty then (inMark, outMark, stack, loPairs, lo, hi)
+      else
+        let b := arrGetD stack (stack.size - 1) 0
+        liveWalk blocks firstClob predStart predList stamp v (arrGetD predStart b 0) (arrGetD predStart (b + 1) 0)
+          fuel inMark outMark defMark stack.pop loPairs lo hi
+  termination_by (fuel, stop - k)
+
+def liveDefs (defList : Array Nat) (stamp k stop : Nat) (defMark : Array Nat) : Array Nat :=
+  if k < stop then liveDefs defList stamp (k + 1) stop (aset defMark (arrGetD defList k 0) stamp)
+  else defMark
+  termination_by stop - k
+
+def liveVregs (blocks : Array (Nat × Nat)) (firstClob : Array (Option Nat))
+    (predStart predList useStart useList defStart defList : Array Nat) (info : Array VInfo)
+    (nV v : Nat) (inMark outMark defMark stack : Array Nat) (loPairs : Array (Nat × Nat)) :
+    Array VInfo × Array (Nat × Nat) :=
+  if v < nV then
+    let u0 := arrGetD useStart v 0
+    let u1 := arrGetD useStart (v + 1) 0
+    if u0 < u1 then
+      let stamp := v + 1
+      let defMark := liveDefs defList stamp (arrGetD defStart v 0) (arrGetD defStart (v + 1) 0) defMark
+      let (inMark, stack, lo, hi) := liveUses blocks useList stamp u0 u1 inMark stack noPos 0
+      let (inMark, outMark, stack, loPairs, lo, hi) :=
+        liveWalk blocks firstClob predStart predList stamp v 0 0 (blocks.size + 1) inMark outMark defMark stack
+          loPairs lo hi
+      let info := amod info v fun inf => (inf.touch lo).touch hi
+      liveVregs blocks firstClob predStart predList useStart useList defStart defList info nV (v + 1) inMark outMark
+        defMark stack loPairs
+    else
+      liveVregs blocks firstClob predStart predList useStart useList defStart defList info nV (v + 1) inMark outMark
+        defMark stack loPairs
+  else (info, loPairs)
+  termination_by nV - v
 
 def markAll (marks : Array Bool) (list : Array Nat) : Array Bool := Id.run do
   let mut m := marks
@@ -398,51 +465,9 @@ def allocate (rc : Option RtStubs) (func : IrFunc) : Allocation := Id.run do
       let (predStart, predList) := csrGroup nb edges
       let (useStart, useList) := csrGroup nV (arrMap sc.rawUses fun (b, r) => (r, b))
       let (defStart, defList) := csrGroup nV (arrMap sc.rawDefs fun (b, r) => (r, b))
-      let mut inMark : Array Nat := arrReplicate nb 0
-      let mut outMark : Array Nat := arrReplicate nb 0
-      let mut defMark : Array Nat := arrReplicate nb 0
-      let mut loPairs : Array (Nat × Nat) := #[]
-      let mut stack : Array Nat := #[]
-      for v in [0:nV] do
-        let u0 := arrGetD useStart v 0
-        let u1 := arrGetD useStart (v + 1) 0
-        if u0 < u1 then
-          let stamp := v + 1
-          let mut lo := noPos
-          let mut hi := 0
-          let mut touched := false
-          for k in [arrGetD defStart v 0:arrGetD defStart (v + 1) 0] do
-            defMark := aset defMark (arrGetD defList k 0) stamp
-          for k in [u0:u1] do
-            let ub := arrGetD useList k 0
-            if arrGetD inMark ub 0 != stamp then
-              inMark := aset inMark ub stamp
-              let p := (sc.blocks.getD ub (0, 0)).1
-              lo := Nat.min lo p
-              hi := Nat.max hi p
-              touched := true
-              stack := stack.push ub
-          for _ in [0:nb + 1] do
-            match stack.back? with
-            | none => break
-            | some b =>
-              stack := stack.pop
-              for k in [arrGetD predStart b 0:arrGetD predStart (b + 1) 0] do
-                let pb := arrGetD predList k 0
-                if arrGetD outMark pb 0 != stamp then
-                  outMark := aset outMark pb stamp
-                  let p := (sc.blocks.getD pb (0, 0)).2 - 1
-                  lo := Nat.min lo p
-                  hi := Nat.max hi p
-                  if (sc.firstClob.getD pb none).isSome then loPairs := loPairs.push (pb, v)
-                if arrGetD inMark pb 0 != stamp && arrGetD defMark pb 0 != stamp then
-                  inMark := aset inMark pb stamp
-                  let p := (sc.blocks.getD pb (0, 0)).1
-                  lo := Nat.min lo p
-                  hi := Nat.max hi p
-                  stack := stack.push pb
-          if touched then
-            info := amod info v fun inf => (inf.touch lo).touch hi
+      let (info1, loPairs) := liveVregs sc.blocks sc.firstClob predStart predList useStart useList defStart defList
+        info nV 0 (arrReplicate nb 0) (arrReplicate nb 0) (arrReplicate nb 0) #[] #[]
+      info := info1
       let (ls, lv) := csrGroup nb loPairs
       loStart := ls
       loVals := lv
