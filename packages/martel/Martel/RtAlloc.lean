@@ -5,7 +5,7 @@ namespace Martel.LeanIr
 open Martel.Ir Bld
 
 def heapDirectMin : Int := 64 * 1024
-def heapDirectCache : Int := 16384 * 1024
+def heapDirectCache : Int := 2048 * 1024
 
 def buildAlloc : IrFunc := mkFn .i64 do
     let raw_sz ← allocI64
