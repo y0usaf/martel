@@ -1,0 +1,4 @@
+.lake/
+build/
+packages/*/.lake/
+packages/*/build/

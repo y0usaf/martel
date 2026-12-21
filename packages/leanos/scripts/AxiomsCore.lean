@@ -1,0 +1,33 @@
+import LeanOS
+
+#print axioms LeanOS.allDistinct_iff_nodup
+#print axioms LeanOS.pickReady_spec
+#print axioms LeanOS.readyService_iff
+#print axioms LeanOS.respectsDepsPrefix_append_one
+#print axioms LeanOS.topoLoop_sound
+#print axioms LeanOS.topoSort_implies_depsExist
+#print axioms LeanOS.topoSort_sound
+#print axioms LeanOS.respectsDepsPrefix_exists_index
+#print axioms LeanOS.topoSort_respects_deps
+#print axioms LeanOS.pickReady_of_exists
+#print axioms LeanOS.find_first_ready_in_perm
+#print axioms LeanOS.topoLoop_complete
+#print axioms LeanOS.topoSort_iff_exists_valid_order
+#print axioms LeanOS.hostValid_implies_mountsDisjoint
+#print axioms LeanOS.hostValid_implies_portsUnique
+#print axioms LeanOS.hostValid_implies_acyclic
+#print axioms LeanOS.hostValid_implies_mutableSafe
+#print axioms LeanOS.hostValid_implies_cellsIsolated
+#print axioms LeanOS.hostValid_implies_adaptersClean
+#print axioms LeanOS.hostValid_implies_kernelModulesValid
+#print axioms LeanOS.hostValid_implies_persistPathsSafe
+#print axioms LeanOS.activate_updates_current
+#print axioms LeanOS.activate_zero_residue
+#print axioms LeanOS.rollback_after_activate_restores_gen
+#print axioms LeanOS.gc_preserves_current_pkgs
+#print axioms LeanOS.gc_preserves_previous_pkgs
+#print axioms LeanOS.gc_preserves_kept_pkgs
+#print axioms LeanOS.Gen1.valid
+#print axioms LeanOS.Gen2.valid
+#print axioms LeanOS.ExampleDesktop.valid
+#print axioms LeanOS.ExampleDesktop.validGen2

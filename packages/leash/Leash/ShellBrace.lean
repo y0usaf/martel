@@ -1,0 +1,242 @@
+import Leash.ShellAst
+
+namespace Leash.ShellBrace
+
+open Leash.ShellAst
+
+def maxBraceExpand : Nat := 1024
+
+def wordToRawParts : SWord → List (SPart × Bool)
+  | [] => []
+  | .lit s :: rest =>
+    (s.toList.map (fun c => (.lit (String.singleton c), true))) ++ wordToRawParts rest
+  | p :: rest => (p, false) :: wordToRawParts rest
+
+def coalesceLits : SWord → SWord
+  | [] => []
+  | .lit a :: rest =>
+    match coalesceLits rest with
+    | .lit b :: tl => .lit (a ++ b) :: tl
+    | tl => .lit a :: tl
+  | p :: rest => p :: coalesceLits rest
+
+def padNum (width : Nat) (n : Int) : String :=
+  let neg := n < 0
+  let absStr := toString (if neg then -n else n).toNat
+  let target := if neg && width > 0 then width - 1 else width
+  let pad := if absStr.length < target then String.ofList (List.replicate (target - absStr.length) '0') else ""
+  (if neg then "-" else "") ++ pad ++ absStr
+
+def hasLeadingZeroPad (s : String) : Bool :=
+  let cs := if s.startsWith "-" then s.toList.drop 1 else s.toList
+  cs.length > 1 && cs.head? == some '0'
+
+def parseSignedInt (s : String) : Option Int :=
+  if s.isEmpty then none
+  else
+    let (neg, body) :=
+      if s.startsWith "-" then (true, String.ofList (s.toList.drop 1))
+      else (false, s)
+    if body.isEmpty || !body.toList.all Char.isDigit then none
+    else
+      match body.toNat? with
+      | some n => some (if neg then -(Int.ofNat n) else Int.ofNat n)
+      | none => none
+
+def goIntSeq (fuel : Nat) (step b : Int) (padded : Bool) (width : Nat) (cur : Int) (acc : List String) : List String :=
+  match fuel with
+  | 0 => acc.reverse
+  | f + 1 =>
+    let done := if step > 0 then cur > b else cur < b
+    if done then acc.reverse
+    else
+      let s := if padded then padNum width cur else toString cur
+      goIntSeq f step b padded width (cur + step) (s :: acc)
+
+def goCharSeq (fuel : Nat) (step b : Int) (cur : Int) (acc : List String) : List String :=
+  match fuel with
+  | 0 => acc.reverse
+  | f + 1 =>
+    let done := if step > 0 then cur > b else cur < b
+    if done then acc.reverse
+    else goCharSeq f step b (cur + step) (String.singleton (Char.ofNat cur.toNat) :: acc)
+
+def expandIntSeq (aStr bStr : String) (stepOpt : Option String) : Option (List String) := do
+  let a ← parseSignedInt aStr
+  let b ← parseSignedInt bStr
+  let rawStep ←
+    match stepOpt with
+    | none => some (if a <= b then (1 : Int) else -1)
+    | some ss =>
+      match parseSignedInt ss with
+      | some 0 => none
+      | some st => some st
+      | none => none
+  let step :=
+    if a <= b then (if rawStep < 0 then -rawStep else rawStep)
+    else (if rawStep > 0 then -rawStep else rawStep)
+  if step == 0 then none
+  let padded := hasLeadingZeroPad aStr || hasLeadingZeroPad bStr
+  let width := if padded then max aStr.length bStr.length else 0
+  some (goIntSeq maxBraceExpand step b padded width a [])
+
+def expandCharSeq (aStr bStr : String) (stepOpt : Option String) : Option (List String) :=
+  match aStr.toList, bStr.toList with
+  | [ca], [cb] =>
+    if !ca.isAlpha || !cb.isAlpha then none
+    else if ca.isUpper != cb.isUpper then none
+    else
+      let a : Int := Int.ofNat ca.toNat
+      let b : Int := Int.ofNat cb.toNat
+      let rawStep : Option Int :=
+        match stepOpt with
+        | none => some (if a <= b then 1 else -1)
+        | some ss =>
+          match parseSignedInt ss with
+          | some 0 => none
+          | some st => some st
+          | none => none
+      match rawStep with
+      | none => none
+      | some rs =>
+        let step :=
+          if a <= b then (if rs < 0 then -rs else rs)
+          else (if rs > 0 then -rs else rs)
+        some (goCharSeq maxBraceExpand step b a [])
+  | _, _ => none
+
+def splitDotDotAux (curRev : List Char) (accRev : List (List Char)) : List Char → List (List Char)
+  | [] => (curRev.reverse :: accRev).reverse
+  | '.' :: '.' :: rest => splitDotDotAux [] (curRev.reverse :: accRev) rest
+  | c :: rest => splitDotDotAux (c :: curRev) accRev rest
+
+def splitDotDot (s : String) : List String :=
+  (splitDotDotAux [] [] s.toList).map String.ofList
+
+def tryExpandSeq (body : SWord) : Option (List SWord) :=
+  match body with
+  | [.lit s] =>
+    let parts := splitDotDot s
+    match parts with
+    | [a, b] =>
+      match expandIntSeq a b none with
+      | some xs => some (xs.map (fun x => [.lit x]))
+      | none => (expandCharSeq a b none).map (fun xs => xs.map (fun x => [.lit x]))
+    | [a, b, st] =>
+      match expandIntSeq a b (some st) with
+      | some xs => some (xs.map (fun x => [.lit x]))
+      | none => (expandCharSeq a b (some st)).map (fun xs => xs.map (fun x => [.lit x]))
+    | _ => none
+  | _ => none
+
+def isRawChar (item : SPart × Bool) (c : Char) : Bool :=
+  match item with
+  | (.lit s, true) => s == String.singleton c
+  | _ => false
+
+def scanBraceClose (depth : Nat) (curRev : List (SPart × Bool))
+    (altsRev : List (List (SPart × Bool))) (hasComma : Bool) :
+    List (SPart × Bool) →
+    Option (List (List (SPart × Bool)) × Bool × List (SPart × Bool))
+  | [] => none
+  | y :: ys =>
+    if isRawChar y '{' then
+      scanBraceClose (depth + 1) (y :: curRev) altsRev hasComma ys
+    else if isRawChar y '}' then
+      if depth == 0 then
+        some ((curRev.reverse :: altsRev).reverse, hasComma, ys)
+      else
+        scanBraceClose (depth - 1) (y :: curRev) altsRev hasComma ys
+    else if depth == 0 && isRawChar y ',' then
+      scanBraceClose 0 [] (curRev.reverse :: altsRev) true ys
+    else
+      scanBraceClose depth (y :: curRev) altsRev hasComma ys
+
+def scanBraceOpen (prefixRev : List (SPart × Bool)) : List (SPart × Bool) →
+    Option (List (SPart × Bool) × List (List (SPart × Bool)) × Bool × List (SPart × Bool))
+  | [] => none
+  | x :: rest =>
+    if isRawChar x '{' then
+      match scanBraceClose 0 [] [] false rest with
+      | some (alts, hasComma, after) =>
+        if hasComma then
+          some (prefixRev.reverse, alts, true, after)
+        else
+          match alts with
+          | [single] =>
+            let sw := coalesceLits (single.map (·.1))
+            match tryExpandSeq sw with
+            | some _ => some (prefixRev.reverse, [single], false, after)
+            | none => scanBraceOpen (x :: prefixRev) rest
+          | _ => scanBraceOpen (x :: prefixRev) rest
+      | none => scanBraceOpen (x :: prefixRev) rest
+    else
+      scanBraceOpen (x :: prefixRev) rest
+
+def findTopBrace (items : List (SPart × Bool)) :
+    Option (List (SPart × Bool) × List (List (SPart × Bool)) × Bool × List (SPart × Bool)) :=
+  scanBraceOpen [] items
+
+def hasUnquotedBrace : SWord → Bool
+  | [] => false
+  | .lit s :: rest => s.toList.contains '{' || hasUnquotedBrace rest
+  | _ :: rest => hasUnquotedBrace rest
+
+def expandBraceFuel (fuel : Nat) (w : SWord) : List SWord :=
+  if !hasUnquotedBrace w then [w]
+  else
+    match fuel with
+    | 0 => [w]
+    | f + 1 =>
+      let items := wordToRawParts w
+      match findTopBrace items with
+      | none => [w]
+      | some (pre, alts, isComma, after) =>
+        let preW := coalesceLits (pre.map (·.1))
+        let afterWords := expandBraceFuel f (coalesceLits (after.map (·.1)))
+        let bodyWords : List SWord :=
+          if isComma then
+            alts.flatMap (fun alt => expandBraceFuel f (coalesceLits (alt.map (·.1))))
+          else
+            match alts with
+            | [single] => (tryExpandSeq (coalesceLits (single.map (·.1)))).getD [coalesceLits (single.map (·.1))]
+            | _ => []
+        let combined := bodyWords.flatMap (fun bw =>
+          afterWords.map (fun aw => coalesceLits (preW ++ bw ++ aw)))
+        combined.take maxBraceExpand
+
+def expandBraceWord (w : SWord) : List SWord :=
+  expandBraceFuel (w.foldl (fun n p => n + match p with | .lit s => s.length | _ => 1) 0 * 4 + 16) w
+
+def expandBraceWords (ws : List SWord) : List SWord :=
+  ws.flatMap expandBraceWord
+
+theorem expandBraceWord_quoted_noop (s : String) :
+    expandBraceWord [.dq [.lit s]] = [[.dq [.lit s]]] := by
+  simp [expandBraceWord, expandBraceFuel, hasUnquotedBrace]
+
+def flattenLitWords (ws : List SWord) : List String :=
+  ws.map (fun w => w.foldl (fun acc p => acc ++ match p with | .lit t => t | _ => "") "")
+
+theorem expandBraceFuel_zero (w : SWord) :
+    expandBraceFuel 0 w = [w] := by
+  unfold expandBraceFuel
+  split <;> rfl
+
+theorem expandBraceLit_list :
+    flattenLitWords (expandBraceFuel 4 [.lit "{a,b,c}"]) = ["a", "b", "c"] := by
+  decide
+
+theorem goIntSeq_1_5 :
+    goIntSeq 10 1 5 false 0 1 [] = ["1", "2", "3", "4", "5"] := by decide
+
+theorem goIntSeq_5_1 :
+    goIntSeq 10 (-1) 1 false 0 5 [] = ["5", "4", "3", "2", "1"] := by decide
+
+theorem goIntSeq_pad_1_3 :
+    goIntSeq 10 1 3 true 2 1 [] = ["01", "02", "03"] := by decide
+
+theorem goCharSeq_a_e :
+    goCharSeq 10 1 ('e'.toNat : Int) ('a'.toNat : Int) [] = ["a", "b", "c", "d", "e"] := by decide
+
+end Leash.ShellBrace

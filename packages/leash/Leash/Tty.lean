@@ -1,0 +1,684 @@
+import Leash.Theme
+import Leash.Highlight
+import Leash.Path
+import Leash.Complete
+import Leash.Config
+
+namespace Leash.Tty
+
+open Leash.Style
+open Leash.Highlight
+open Leash.Complete
+
+def runInherit (cmd : String) (args : Array String) : IO UInt32 := do
+  try
+    let child ← IO.Process.spawn { cmd := cmd, args := args, stdin := .inherit, stdout := .inherit, stderr := .inherit }
+    child.wait
+  catch _ => pure 127
+
+def runCapture (cmd : String) (args : Array String) : IO (UInt32 × String) := do
+  try
+    let child ← IO.Process.spawn { cmd := cmd, args := args, stdin := .inherit, stdout := .piped, stderr := .null }
+    let out ← child.stdout.readToEnd
+    let code ← child.wait
+    pure (code, out)
+  catch _ => pure (127, "")
+
+def isInteractiveTty : IO Bool := do
+  if !(← (← IO.getStdin).isTty) then return false
+  (← IO.getStdout).isTty
+
+@[noinline] def nativeTermCols : IO Nat := do
+  let x ← IO.monoMsNow
+  pure (x - x)
+
+@[noinline] def nativePollWinch : IO Bool := do
+  let x ← IO.monoMsNow
+  pure (x == 0 && x != 0)
+
+@[noinline] def nativeReadByte : IO Nat := do
+  let bs ← (← IO.getStdin).read 1
+  if bs.size == 0 then pure 256 else pure (bs.get! 0).toNat
+
+def termWidth : IO Nat := do
+  let n ← nativeTermCols
+  if n > 0 then return n
+  match (← IO.getEnv "COLUMNS").bind String.toNat? with
+  | some c => pure (if c < 40 then 40 else c)
+  | none => pure 80
+
+def putOut (s : String) : IO Unit := do
+  let o ← IO.getStdout
+  o.putStr s
+  o.flush
+
+def envVal (env : List (String × String)) (k : String) : Option String :=
+  match env.find? (fun p => p.1 == k) with
+  | some (_, v) => if v.isEmpty then none else some v
+  | none => none
+
+def historyPath (env : List (String × String)) : Option String :=
+  match envVal env "XDG_STATE_HOME" with
+  | some xdg => some (xdg ++ "/leash/history")
+  | none =>
+    match envVal env "HOME" with
+    | some h => some (h ++ "/.local/state/leash/history")
+    | none => none
+
+def recordHistoryRev (ctrl : Leash.Config.HistControl) (histRev : List String) (line : String) : List String :=
+  if Leash.Config.isBlankStr line then histRev
+  else
+    let skipSpace := (ctrl == .ignoreSpace || ctrl == .ignoreBoth) && Leash.Config.isLeadingSpace line
+    let skipDup := (ctrl == .ignoreDups || ctrl == .ignoreBoth) && histRev.head? == some line
+    if skipSpace || skipDup then histRev
+    else
+      let base := if ctrl == .eraseDups then histRev.filter (· != line) else histRev
+      line :: base
+
+def loadHistory (path : String) (maxSize : Nat := Leash.Config.defaultHistSize)
+    (ctrl : Leash.Config.HistControl := .ignoreBoth) : IO (List String) := do
+  try
+    let txt ← IO.FS.readFile (System.FilePath.mk path)
+    let lines := (txt.splitOn "\n").map (fun l =>
+      if l.endsWith "\r" then (l.dropEnd 1).toString else l)
+    let recordedRev := lines.foldl (fun acc l => recordHistoryRev ctrl acc l) []
+    pure ((recordedRev.take maxSize).reverse)
+  catch _ => pure []
+
+def saveHistory (path : String) (hist : List String) (maxSize : Nat := Leash.Config.defaultHistSize) : IO Unit := do
+  try
+    let fp := System.FilePath.mk path
+    match fp.parent with
+    | some dir => IO.FS.createDirAll dir
+    | none => pure ()
+    let trimmed := Leash.Config.trimHistory maxSize hist
+    let content := if trimmed.isEmpty then "" else String.intercalate "\n" trimmed ++ "\n"
+    IO.FS.writeFile fp content
+  catch _ => pure ()
+
+def appendHistory (path : String) (line : String) : IO Unit := do
+  let trimmed := line.trimAscii.toString
+  if trimmed.isEmpty then return ()
+  try
+    let fp := System.FilePath.mk path
+    match fp.parent with
+    | some dir => IO.FS.createDirAll dir
+    | none => pure ()
+    let h ← IO.FS.Handle.mk fp IO.FS.Mode.append
+    h.putStr (line ++ "\n")
+    h.flush
+  catch _ => pure ()
+
+structure LineSt where
+  buf : List Char := []
+  cur : Nat := 0
+  hidx : Nat := 0
+  draft : List Char := []
+  menu : MenuState := {}
+  searching : Bool := false
+  searchQuery : List Char := []
+  searchSkip : Nat := 0
+  searchSavedBuf : List Char := []
+  searchSavedCur : Nat := 0
+
+structure EditHooks where
+  binds : List String := []
+  runBind : String → List Char → Nat → IO (List Char × Nat × String) := fun _ b c => pure (b, c, "")
+  compFor : String → Bool := fun _ => false
+  runComp : String → List String → Nat → String → Nat → IO (List String) := fun _ _ _ _ _ => pure []
+  top : Nat → String := fun _ => ""
+  rprompt : String := ""
+  head : String := ""
+  reHead : Nat → IO String := fun _ => pure ""
+
+def suggestion (history : List String) (buf : List Char) : List Char :=
+  if buf.isEmpty then []
+  else
+    match history.reverse.find? (fun h => buf.isPrefixOf h.toList && h.length > buf.length) with
+    | some h => h.toList.drop buf.length
+    | none => []
+
+def findHistMatch (query : String) (skip : Nat) : List String → Option String
+  | [] => none
+  | h :: rest =>
+    if containsSub h query then
+      match skip with
+      | 0 => some h
+      | k + 1 => findHistMatch query k rest
+    else findHistMatch query skip rest
+
+def reverseSearch (history : List String) (query : String) (skip : Nat) : Option String :=
+  if query.isEmpty then
+    match history.reverse.drop skip with
+    | h :: _ => some h
+    | [] => none
+  else
+    findHistMatch query skip history.reverse
+
+def searchPrompt (t : Theme) (query : String) (matched : Option String) : String :=
+  let lbl := match matched with
+    | some _ => "(reverse-i-search)'" ++ query ++ "': "
+    | none => "(failed reverse-i-search)'" ++ query ++ "': "
+  let body := match matched with
+    | some m => highlightCmd t m
+    | none => ""
+  t.paint t.muted lbl ++ body
+
+def redraw (t : Theme) (p2 : String) (history : List String) (width : Nat) (st : LineSt) (rp : String := "") : IO Unit := do
+  if st.searching then
+    let q := String.ofList st.searchQuery
+    let matched := reverseSearch history q st.searchSkip
+    let line := searchPrompt t q matched
+    putOut ("\r" ++ esc ++ "2K" ++ esc ++ "J" ++ line)
+  else
+    let s := String.ofList st.buf
+    let ghost := if !st.menu.active && st.cur == st.buf.length then suggestion history st.buf else []
+    let ghostS := if ghost.isEmpty then "" else t.paint t.muted (String.ofList ghost)
+    let col := visibleLen p2 + visibleLen (String.ofList (st.buf.take st.cur))
+    let move := if col == 0 then "" else esc ++ toString col ++ "C"
+    let menuLines := if st.menu.active then renderMenu t st.menu width else []
+    if menuLines.isEmpty then
+      let rl := visibleLen rp
+      let used := visibleLen p2 + visibleLen s + ghost.length
+      let rpS := if rp.isEmpty || used + rl + 2 > width then "" else esc ++ toString (width - rl + 1) ++ "G" ++ rp
+      putOut ("\r" ++ esc ++ "2K" ++ esc ++ "J" ++ p2 ++ highlightCmd t s ++ ghostS ++ rpS ++ "\r" ++ move)
+    else
+      let block := String.join (menuLines.map (fun l => "\r\n" ++ esc ++ "2K" ++ l))
+      let up := esc ++ toString menuLines.length ++ "A"
+      putOut ("\r" ++ esc ++ "2K" ++ esc ++ "J" ++ p2 ++ highlightCmd t s ++ block ++ up ++ "\r" ++ move)
+
+def clearBelowRedrawFinal (t : Theme) (p2 : String) (line : String) : IO Unit :=
+  putOut ("\r" ++ esc ++ "2K" ++ esc ++ "J" ++ p2 ++ highlightCmd t line ++ "\r\n")
+
+def readByte : IO (Option UInt8) := do
+  let mut b ← nativeReadByte
+  for _ in [0:64] do
+    if b != 257 then break
+    b ← nativeReadByte
+  if b < 256 then pure (some b.toUInt8) else pure none
+
+def utf8Extra (b : UInt8) : Nat :=
+  if b < 0xC0 then 0 else if b < 0xE0 then 1 else if b < 0xF0 then 2 else 3
+
+def readUtf8 (lead : UInt8) : IO (Option Char) := do
+  let mut bytes : Array UInt8 := #[lead]
+  for _ in [0:utf8Extra lead] do
+    match ← readByte with
+    | some b => bytes := bytes.push b
+    | none => pure ()
+  match String.fromUTF8? (ByteArray.mk bytes) with
+  | some s => pure s.toList.head?
+  | none => pure none
+
+inductive Key where
+  | ch (c : Char)
+  | enter
+  | backspace
+  | delete
+  | left
+  | right
+  | up
+  | down
+  | home
+  | endK
+  | tab
+  | backTab
+  | escKey
+  | ctrl (c : Char)
+  | alt (c : Char)
+  | winch
+  | eof
+  | ignore
+
+def keyBytes : Key → String
+  | .ch c => String.singleton c
+  | .ctrl c => String.singleton (Char.ofNat (c.toNat - 64))
+  | .alt c => "\x1b" ++ String.singleton c
+  | .enter => "\r"
+  | .tab => "\t"
+  | .backspace => "\x7f"
+  | .escKey => "\x1b"
+  | .up => "\x1b[A"
+  | .down => "\x1b[B"
+  | .right => "\x1b[C"
+  | .left => "\x1b[D"
+  | .home => "\x1b[H"
+  | .endK => "\x1b[F"
+  | .delete => "\x1b[3~"
+  | .backTab => "\x1b[Z"
+  | _ => ""
+
+def readEscapeTimed : IO Key := do
+  let _ ← runInherit "stty" #["min", "0", "time", "1"]
+  let first ← readByte
+  let k ←
+    match first with
+    | none => pure .escKey
+    | some 0x5B =>
+      match ← readByte with
+      | some 0x41 => pure .up
+      | some 0x42 => pure .down
+      | some 0x43 => pure .right
+      | some 0x44 => pure .left
+      | some 0x48 => pure .home
+      | some 0x46 => pure .endK
+      | some 0x5A => pure .backTab
+      | some d =>
+        if d ≥ 0x30 && d ≤ 0x39 then
+          let mut last := d
+          let mut n : Nat := 0
+          while last != 0x7E && n < 6 do
+            match ← readByte with
+            | some x => last := x
+            | none => last := 0x7E
+            n := n + 1
+          if d == 0x33 then pure .delete
+          else if d == 0x31 || d == 0x37 then pure .home
+          else if d == 0x34 || d == 0x38 then pure .endK
+          else pure .ignore
+        else pure .ignore
+      | none => pure .ignore
+    | some 0x4F =>
+      match ← readByte with
+      | some 0x48 => pure .home
+      | some 0x46 => pure .endK
+      | _ => pure .ignore
+    | some b => pure (if b ≥ 32 && b < 127 then .alt (Char.ofNat b.toNat) else .escKey)
+  let _ ← runInherit "stty" #["min", "1", "time", "0"]
+  pure k
+
+def readKey : IO Key := do
+  let n ← nativeReadByte
+  if n == 257 then return .winch
+  match (if n < 256 then some n.toUInt8 else none) with
+  | none => pure .eof
+  | some b =>
+    if b == 13 || b == 10 then pure .enter
+    else if b == 127 || b == 8 then pure .backspace
+    else if b == 9 then pure .tab
+    else if b == 27 then readEscapeTimed
+    else if b < 32 then pure (.ctrl (Char.ofNat (b.toNat + 64)))
+    else if b < 128 then pure (.ch (Char.ofNat b.toNat))
+    else
+      match ← readUtf8 b with
+      | some c => pure (.ch c)
+      | none => pure .ignore
+
+def isWordBreak (c : Char) : Bool :=
+  c == ' ' || c == '|' || c == ';' || c == '&' || c == '<' || c == '>' || c == '('
+
+def splitPrevTokens (before : List Char) : List String :=
+  let s := String.ofList before
+  (s.splitOn " ").filter (fun x => !x.isEmpty)
+
+def listGitBranches (cwd : String) : IO (List Cand) := do
+  let (code, out) ← runCapture "git" #["-C", cwd, "branch", "--format=%(refname:short)"]
+  if code != 0 then pure []
+  else
+    let bs := (out.splitOn "\n").map (fun l => l.trimAscii.toString) |>.filter (fun l => !l.isEmpty)
+    pure (bs.eraseDups.map (fun b => ⟨b, "git branch", "br"⟩))
+
+def listGitTags (cwd : String) : IO (List Cand) := do
+  let (code, out) ← runCapture "git" #["-C", cwd, "tag", "--list"]
+  if code != 0 then pure []
+  else
+    let ts := (out.splitOn "\n").map (fun l => l.trimAscii.toString) |>.filter (fun l => !l.isEmpty)
+    pure (ts.eraseDups.take 24 |>.map (fun tg => ⟨tg, "git tag", "tag"⟩))
+
+def listGitRemotes (cwd : String) : IO (List Cand) := do
+  let (code, out) ← runCapture "git" #["-C", cwd, "remote"]
+  if code != 0 then pure []
+  else
+    let rs := (out.splitOn "\n").map (fun l => l.trimAscii.toString) |>.filter (fun l => !l.isEmpty)
+    pure (rs.eraseDups.map (fun r => ⟨r, "git remote", "rem"⟩))
+
+def listPathExecs (env : List (String × String)) (word : String) : IO (List Cand) := do
+  if word.isEmpty || word.contains '/' then return []
+  let pathStr := (envVal env "PATH").getD "/usr/local/bin:/usr/bin:/bin"
+  let dirs := (pathStr.splitOn ":").filter (fun d => !d.isEmpty)
+  let mut acc : List String := []
+  for d in dirs do
+    try
+      let entries ← System.FilePath.readDir (System.FilePath.mk d)
+      for e in entries do
+        if e.fileName.startsWith word then
+          let isD ← e.path.isDir
+          if !isD then
+            acc := e.fileName :: acc
+    catch _ => pure ()
+  let uniq := ((acc.toArray.qsort (· < ·)).toList).eraseDups.take 48
+  pure (uniq.map (fun n => ⟨n, "executable", "exec"⟩))
+
+def listFileCands (cwd : String) (word : String) : IO (List Cand) := do
+  let cs := word.toList
+  let slash := cs.reverse.span (· != '/')
+  let base := String.ofList slash.1.reverse
+  let dirPart := String.ofList slash.2.reverse
+  let dirFull := Leash.Path.resolvePath cwd (if dirPart.isEmpty then "." else dirPart)
+  try
+    let entries ← System.FilePath.readDir (System.FilePath.mk dirFull)
+    let mut acc : List Cand := []
+    for e in entries do
+      if e.fileName.startsWith base && (base.startsWith "." || !e.fileName.startsWith ".") then
+        let isD ← e.path.isDir
+        let txt := dirPart ++ e.fileName ++ (if isD then "/" else "")
+        let desc := if isD then "directory" else "file"
+        let kind := if isD then "dir" else "file"
+        acc := ⟨txt, desc, kind⟩ :: acc
+    pure ((acc.toArray.qsort (fun a b => a.text < b.text)).toList)
+  catch _ => pure []
+
+def gitBranchSubcmds : List String :=
+  ["switch", "checkout", "merge", "rebase", "branch", "diff", "log", "push", "pull", "show"]
+
+def listCandidates (env : List (String × String)) (cwd : String) (beforeWord : List Char)
+    (word : String) (first : Bool) (aliases : List (String × String) := [])
+    (customComps : List (String × List String) := []) : IO (List Cand) := do
+  let prevToks := splitPrevTokens beforeWord
+  let prevCmd := prevToks.headD ""
+  let prevArg := prevToks.drop 1 |>.headD ""
+  if word.startsWith "-" && !first then
+    let flags := filterByPrefix word (flagCandsFor prevCmd)
+    return flags
+  if !first && (prevCmd == "alias" || prevCmd == "unalias") then
+    return (completeSubcmdOrCustom customComps aliases prevCmd word).take 64
+  if !first && prevToks.length == 1 then
+    let customAll := customCompletionCands customComps prevCmd
+    if !customAll.isEmpty then
+      return (filterByPrefix word customAll).take 64
+  if !first && prevCmd == "git" && prevToks.length == 1 then
+    let subs := filterByPrefix word gitSubcmdCands
+    let files ← listFileCands cwd word
+    return (subs ++ files).take 64
+  if !first && prevCmd == "git" && gitBranchSubcmds.contains prevArg then
+    let brs ← filterByPrefix word <$> listGitBranches cwd
+    let tgs ← filterByPrefix word <$> listGitTags cwd
+    let rems ← if prevArg == "push" || prevArg == "pull" || prevArg == "fetch" then
+        filterByPrefix word <$> listGitRemotes cwd
+      else pure []
+    let files ← listFileCands cwd word
+    return (brs ++ tgs ++ rems ++ files).take 64
+  if !first && prevToks.length == 1 then
+    let subs := filterByPrefix word (subcmdsFor prevCmd)
+    if !subs.isEmpty then
+      let files ← listFileCands cwd word
+      return (subs ++ files).take 64
+  let files ← listFileCands cwd word
+  if first && !word.contains '/' then
+    let als := filterByPrefix word (aliasNameCands aliases)
+    let bs := filterByPrefix word builtinCands
+    let exs ← listPathExecs env word
+    let seenAl := als.map (·.text)
+    let bsFiltered := bs.filter (fun c => !seenAl.contains c.text)
+    let seen := seenAl ++ bsFiltered.map (·.text)
+    let exFiltered := exs.filter (fun c => !seen.contains c.text)
+    pure ((als ++ bsFiltered ++ exFiltered ++ files).take 64)
+  else
+    pure (files.take 64)
+
+def openOrApplyComplete (env : List (String × String)) (cwd : String) (st : LineSt)
+    (aliases : List (String × String) := []) (customComps : List (String × List String) := [])
+    (hk : EditHooks := {}) : IO LineSt := do
+  let before := st.buf.take st.cur
+  let after := st.buf.drop st.cur
+  let wordRev := before.reverse.takeWhile (fun c => !isWordBreak c)
+  let start := before.length - wordRev.length
+  let word := String.ofList wordRev.reverse
+  let beforeWord := before.take start
+  let head := beforeWord.reverse.dropWhile (· == ' ')
+  let first := match head with
+    | [] => true
+    | c :: _ => c == '|' || c == ';' || c == '&' || c == '('
+  let segRev := beforeWord.reverse.takeWhile (fun c => c != '|' && c != ';' && c != '&' && c != '(')
+  let toks := splitPrevTokens segRev.reverse
+  let dyn ← match toks with
+    | cmd :: _ =>
+      if !first && hk.compFor cmd then
+        hk.runComp cmd (toks ++ [word]) toks.length (String.ofList st.buf) st.cur
+      else pure []
+    | [] => pure []
+  let cands ← if dyn.isEmpty then listCandidates env cwd beforeWord word first aliases customComps
+    else pure (dyn.map (fun c => ⟨c, "completion", "arg"⟩))
+  match cands with
+  | [] => pure st
+  | [one] =>
+    let fill := one.text.toList ++ (if one.text.endsWith "/" || one.kind == "dir" then [] else [' '])
+    let nb := beforeWord ++ fill ++ after
+    pure { st with buf := nb, cur := start + fill.length, menu := {} }
+  | many =>
+    let pre := commonPrefix (many.map (fun c => c.text.toList))
+    let (buf1, cur1) :=
+      if pre.length > wordRev.length then
+        (beforeWord ++ pre ++ after, start + pre.length)
+      else
+        (st.buf, st.cur)
+    let ms := openMenu many start buf1 cur1
+    let (pb, pc) := previewMenu ms
+    pure { st with buf := pb, cur := pc, menu := ms }
+
+def stepMenu (st : LineSt) (fwd : Bool) : LineSt :=
+  let ms' := moveMenu st.menu fwd
+  let (pb, pc) := previewMenu ms'
+  { st with buf := pb, cur := pc, menu := ms' }
+
+def histAt (history : List String) (i : Nat) : List Char :=
+  ((history[i]?).getD "").toList
+
+def physRows (s : String) (w : Nat) : Nat :=
+  if s.isEmpty then 0 else (s.splitOn "\n").foldl (fun acc l => acc + max 1 ((visibleLen l + w - 1) / max 1 w)) 0
+
+def redrawTop (hk : EditHooks) (oldW newW : Nat) (extra : String) (oldHead newHead : String := "") : IO Unit := do
+  let t0 := hk.top oldW
+  let rows := physRows t0 newW + physRows oldHead newW
+  let up := if rows == 0 then "" else esc ++ toString rows ++ "A"
+  let t1 := hk.top newW
+  let body := if t1.isEmpty then "" else String.join (t1.splitOn "\n" |>.map (· ++ "\r\n"))
+  let headS := if newHead.isEmpty then "" else String.intercalate "\r\n" (newHead.splitOn "\n") ++ "\r\n"
+  putOut ("\r" ++ esc ++ "2K" ++ (if extra.isEmpty then up else "") ++ "\r" ++ esc ++ "J" ++ extra ++ headS ++ body)
+
+def insCh (st : LineSt) (c : Char) : LineSt :=
+  { st with buf := st.buf.take st.cur ++ c :: st.buf.drop st.cur, cur := st.cur + 1 }
+
+def delBack (st : LineSt) : LineSt :=
+  if st.cur == 0 then st else { st with buf := st.buf.take (st.cur - 1) ++ st.buf.drop st.cur, cur := st.cur - 1 }
+
+def toEnd (history : List String) (st : LineSt) : LineSt :=
+  let nb := if st.cur == st.buf.length then st.buf ++ suggestion history st.buf else st.buf
+  { st with buf := nb, cur := nb.length }
+
+def eofOut : IO Unit := putOut ("\r" ++ esc ++ "2K" ++ esc ++ "J\r\n")
+
+def ctrlCOut (t : Theme) (p2 : String) (st : LineSt) : IO Unit :=
+  putOut ("\r" ++ esc ++ "2K" ++ esc ++ "J" ++ p2 ++ highlightCmd t (String.ofList st.buf) ++ t.paint t.muted " ^C" ++ "\r\n")
+
+def editLoop (t : Theme) (p2 : String) (env : List (String × String))
+    (history : List String) (cwd : String) (width : Nat) (init : LineSt)
+    (aliases : List (String × String) := []) (customComps : List (String × List String) := [])
+    (hk : EditHooks := {}) : IO (Option String) := do
+  let mut st := init
+  let mut done := false
+  let mut out : Option String := none
+  let mut width := width
+  let mut head := hk.head
+  while !done do
+    redraw t p2 history width st hk.rprompt
+    let k ← if (← nativePollWinch) then pure Key.winch else readKey
+    if let .winch := k then
+      let _ ← nativePollWinch
+      let w ← termWidth
+      if head.isEmpty then
+        redrawTop hk width w ""
+      else
+        let nh ← hk.reHead w
+        redrawTop hk width w "" head nh
+        head := nh
+      width := w
+      continue
+    if !st.searching && !hk.binds.isEmpty && hk.binds.contains (keyBytes k) then
+      let (nb, nc, wout) ← hk.runBind (keyBytes k) st.buf st.cur
+      st := { st with buf := nb, cur := min nc nb.length, menu := {} }
+      if !wout.isEmpty then
+        head := ""
+        let o := String.join ((wout.splitOn "\n").intersperse "\r\n")
+        redrawTop hk width width (o ++ (if wout.endsWith "\n" then "" else "\r\n"))
+      continue
+    if st.searching then
+      match k with
+      | .enter =>
+        let q := String.ofList st.searchQuery
+        let chosen := (reverseSearch history q st.searchSkip).getD (String.ofList st.searchSavedBuf)
+        clearBelowRedrawFinal t p2 chosen
+        out := some chosen
+        done := true
+      | .escKey | .ctrl 'G' | .ctrl 'C' =>
+        st := { st with searching := false, buf := st.searchSavedBuf, cur := st.searchSavedCur, searchQuery := [], searchSkip := 0 }
+      | .ctrl 'R' =>
+        st := { st with searchSkip := st.searchSkip + 1 }
+      | .backspace =>
+        let nq := if st.searchQuery.isEmpty then [] else st.searchQuery.dropLast
+        st := { st with searchQuery := nq, searchSkip := 0 }
+      | .ch c =>
+        st := { st with searchQuery := st.searchQuery ++ [c], searchSkip := 0 }
+      | .left | .right | .home | .endK =>
+        let q := String.ofList st.searchQuery
+        let chosen := (reverseSearch history q st.searchSkip).getD (String.ofList st.searchSavedBuf)
+        let nb := chosen.toList
+        st := { st with searching := false, buf := nb, cur := nb.length, searchQuery := [], searchSkip := 0 }
+      | .eof =>
+        eofOut
+        done := true
+      | _ => pure ()
+    else if st.menu.active then
+      match k with
+      | .tab | .down | .right =>
+        st := stepMenu st true
+      | .backTab | .up | .left =>
+        st := stepMenu st false
+      | .enter =>
+        let (nb, nc) := acceptMenu st.menu
+        st := { st with buf := nb, cur := nc, menu := {} }
+      | .escKey | .ctrl 'G' =>
+        let (nb, nc) := cancelMenu st.menu
+        st := { st with buf := nb, cur := nc, menu := {} }
+      | .ch c =>
+        st := { insCh st c with menu := {} }
+      | .backspace => st := { delBack st with menu := {} }
+      | .ctrl 'C' =>
+        ctrlCOut t p2 st
+        out := some ""
+        done := true
+      | .eof =>
+        eofOut
+        done := true
+      | _ =>
+        st := { st with menu := {} }
+    else
+      match k with
+      | .enter =>
+        clearBelowRedrawFinal t p2 (String.ofList st.buf)
+        out := some (String.ofList st.buf)
+        done := true
+      | .eof =>
+        eofOut
+        done := true
+      | .ch c => st := insCh st c
+      | .backspace => st := delBack st
+      | .delete =>
+        st := { st with buf := st.buf.take st.cur ++ st.buf.drop (st.cur + 1) }
+      | .left =>
+        st := { st with cur := st.cur - 1 }
+      | .right =>
+        st := if st.cur == st.buf.length then toEnd history st else { st with cur := st.cur + 1 }
+      | .home =>
+        st := { st with cur := 0 }
+      | .endK | .ctrl 'E' => st := toEnd history st
+      | .up =>
+        if st.hidx != 0 then
+          let draft := if st.hidx == history.length then st.buf else st.draft
+          let nb := histAt history (st.hidx - 1)
+          st := { st with buf := nb, cur := nb.length, hidx := st.hidx - 1, draft := draft }
+      | .down =>
+        if st.hidx < history.length then
+          let ni := st.hidx + 1
+          let nb := if ni == history.length then st.draft else histAt history ni
+          st := { st with buf := nb, cur := nb.length, hidx := ni }
+      | .tab =>
+        st ← openOrApplyComplete env cwd st aliases customComps hk
+      | .ctrl 'R' =>
+        st := { st with searching := true, searchQuery := [], searchSkip := 0, searchSavedBuf := st.buf, searchSavedCur := st.cur }
+      | .ctrl 'A' => st := { st with cur := 0 }
+      | .ctrl 'B' => st := { st with cur := st.cur - 1 }
+      | .ctrl 'F' => st := { st with cur := min st.buf.length (st.cur + 1) }
+      | .ctrl 'K' => st := { st with buf := st.buf.take st.cur }
+      | .ctrl 'U' => st := { st with buf := st.buf.drop st.cur, cur := 0 }
+      | .ctrl 'W' =>
+        let before := st.buf.take st.cur
+        let keep := (before.reverse.dropWhile (· == ' ')).dropWhile (· != ' ') |>.reverse
+        st := { st with buf := keep ++ st.buf.drop st.cur, cur := keep.length }
+      | .ctrl 'C' =>
+        ctrlCOut t p2 st
+        out := some ""
+        done := true
+      | .ctrl 'D' =>
+        if st.buf.isEmpty then
+          putOut "\r\n"
+          done := true
+        else
+          st := { st with buf := st.buf.take st.cur ++ st.buf.drop (st.cur + 1) }
+      | .ctrl 'L' =>
+        head := ""
+        putOut (esc ++ "H" ++ esc ++ "2J")
+      | _ => pure ()
+  pure out
+
+def readLineInteractive (t : Theme) (promptLine2 : String) (env : List (String × String))
+    (history : List String) (cwd : String) (width : Nat) (osc : Bool)
+    (aliases : List (String × String) := []) (customComps : List (String × List String) := [])
+    (hk : EditHooks := {}) : IO (Option String) := do
+  if !(← isInteractiveTty) then
+    putOut promptLine2
+    let line ← (← IO.getStdin).getLine
+    if line.isEmpty then return none
+    let s1 := if line.endsWith "\n" then (line.dropEnd 1).toString else line
+    return some (if s1.endsWith "\r" then (s1.dropEnd 1).toString else s1)
+  let (gc, saved) ← runCapture "stty" #["-g"]
+  let _ ← runInherit "stty" #["raw", "-echo", "min", "1", "time", "0"]
+  try
+    let p2 := promptLine2 ++ osc133Mark osc "B"
+    editLoop t p2 env history cwd width { hidx := history.length } aliases customComps hk
+  finally
+    let restored ← if gc == 0 && !saved.trimAscii.toString.isEmpty then
+        runInherit "stty" #[saved.trimAscii.toString]
+      else pure 1
+    if restored != 0 then
+      let _ ← runInherit "stty" #["sane"]
+
+theorem findHistMatch_contains (query : String) (skip : Nat) (hs : List String) (m : String)
+    (hm : findHistMatch query skip hs = some m) :
+    containsSub m query = true := by
+  induction hs generalizing skip with
+  | nil => simp [findHistMatch] at hm
+  | cons h rest ih =>
+    unfold findHistMatch at hm
+    split at hm
+    · rename_i hsub
+      cases skip with
+      | zero =>
+        simp at hm
+        subst hm
+        exact hsub
+      | succ k => exact ih k hm
+    · exact ih skip hm
+
+theorem reverseSearch_contains (history : List String) (query : String) (skip : Nat) (m : String)
+    (hq : query ≠ "")
+    (hm : reverseSearch history query skip = some m) :
+    containsSub m query = true := by
+  have he : query.isEmpty = false := by
+    cases h : query.isEmpty with
+    | false => rfl
+    | true => exact absurd (String.isEmpty_iff.mp h) hq
+  simp only [reverseSearch, he, Bool.false_eq_true, ↓reduceIte] at hm
+  exact findHistMatch_contains query skip history.reverse m hm
+
+end Leash.Tty
