@@ -2534,7 +2534,7 @@ def evalShoptCmd (s : ReplState) (args : List String) : ReplState × EvalResult 
       goShow "" 0 "" (n :: rest)
   | [] => evalShoptArgs s args
 
-def evalCatFast (s : ReplState) (args : List String) (stdinOpt : Option String) : IO (Option EvalResult) := do
+def evalCatFast (s : ReplState) (args : List String) : IO (Option EvalResult) := do
   let mut files : List String := []
   let mut stopOpts := false
   for a in args do
@@ -2548,13 +2548,13 @@ def evalCatFast (s : ReplState) (args : List String) (stdinOpt : Option String) 
       files := a :: files
   let fileList := files.reverse
   if fileList.isEmpty then
-    return some (okRes (stdinOpt.getD ""))
+    return none
   let mut out := ""
   let mut err := ""
   let mut code : Int := 0
   for f in fileList do
     if f == "-" then
-      out := out ++ stdinOpt.getD ""
+      return none
     else
       match ← resolveSandboxPath s f with
       | .error e =>
@@ -2613,13 +2613,13 @@ def splitKeepNewlines (content : String) : List String :=
         go rest (c :: cur) acc res
     go content.toList [] [] []
 
-def evalHeadFast (s : ReplState) (args : List String) (stdinOpt : Option String) : IO (Option EvalResult) := do
+def evalHeadFast (s : ReplState) (args : List String) : IO (Option EvalResult) := do
   match parseLineCountFlags args with
   | none => return none
   | some (n, fileOpt) =>
     let dataRes ←
       match fileOpt with
-      | none | some "-" => pure (Except.ok (stdinOpt.getD ""))
+      | none | some "-" => return none
       | some f =>
         match ← resolveSandboxPath s f with
         | .error e => pure (Except.error s!"head: {f}: {e}\n")
@@ -2632,13 +2632,13 @@ def evalHeadFast (s : ReplState) (args : List String) (stdinOpt : Option String)
       let lines := splitKeepNewlines content
       return some (okRes (String.join (lines.take n)))
 
-def evalTailFast (s : ReplState) (args : List String) (stdinOpt : Option String) : IO (Option EvalResult) := do
+def evalTailFast (s : ReplState) (args : List String) : IO (Option EvalResult) := do
   match parseLineCountFlags args with
   | none => return none
   | some (n, fileOpt) =>
     let dataRes ←
       match fileOpt with
-      | none | some "-" => pure (Except.ok (stdinOpt.getD ""))
+      | none | some "-" => return none
       | some f =>
         match ← resolveSandboxPath s f with
         | .error e => pure (Except.error s!"tail: {f}: {e}\n")
@@ -2661,7 +2661,7 @@ def countWords (content : String) : Nat :=
       else go true (if inWord then acc else acc + 1) rest
   go false 0 content.toList
 
-def evalWcFast (s : ReplState) (args : List String) (stdinOpt : Option String) : IO (Option EvalResult) := do
+def evalWcFast (s : ReplState) (args : List String) : IO (Option EvalResult) := do
   let mut wantL := false
   let mut wantW := false
   let mut wantC := false
@@ -2697,7 +2697,7 @@ def evalWcFast (s : ReplState) (args : List String) (stdinOpt : Option String) :
             return some (errRes s!"wc: {f}: No such file or directory\n" 1)
   let (dataRes, labelOpt) ←
     match fileOpt with
-    | none | some "-" => pure (Except.ok (stdinOpt.getD ""), none)
+    | none | some "-" => return none
     | some f =>
       match ← resolveSandboxPath s f with
       | .error e => pure (Except.error s!"wc: {f}: {e}\n", some f)
@@ -2720,7 +2720,7 @@ def evalWcFast (s : ReplState) (args : List String) (stdinOpt : Option String) :
       | none => String.intercalate " " parts ++ "\n"
     return some (okRes line)
 
-def evalGrepFast (s : ReplState) (args : List String) (stdinOpt : Option String) : IO (Option EvalResult) := do
+def evalGrepFast (s : ReplState) (args : List String) : IO (Option EvalResult) := do
   let mut fixed := false
   let mut lineNum := false
   let mut countOnly := false
@@ -2743,27 +2743,10 @@ def evalGrepFast (s : ReplState) (args : List String) (stdinOpt : Option String)
     else
       pos := a :: pos
   match pos.reverse with
-  | [pat] =>
-    if !fixed && !isPlainLiteralRegex pat then return none
-    let (lines, count) := grepContent ci lineNum countOnly pat "" (stdinOpt.getD "")
-    if quiet then
-      return some { ok := count > 0, exitCode := if count > 0 then 0 else 1, stdout := "", stderr := "" }
-    else if countOnly then
-      return some { ok := count > 0, exitCode := if count > 0 then 0 else 1, stdout := toString count ++ "\n", stderr := "" }
-    else
-      let out := unlines lines
-      return some { ok := count > 0, exitCode := if count > 0 then 0 else 1, stdout := out, stderr := "" }
+  | [_] => return none
   | [pat, f] =>
     if !fixed && !isPlainLiteralRegex pat then return none
-    if f == "-" then
-      let (lines, count) := grepContent ci lineNum countOnly pat "" (stdinOpt.getD "")
-      if quiet then
-        return some { ok := count > 0, exitCode := if count > 0 then 0 else 1, stdout := "", stderr := "" }
-      else if countOnly then
-        return some { ok := count > 0, exitCode := if count > 0 then 0 else 1, stdout := toString count ++ "\n", stderr := "" }
-      else
-        let out := unlines lines
-        return some { ok := count > 0, exitCode := if count > 0 then 0 else 1, stdout := out, stderr := "" }
+    if f == "-" then return none
     match ← resolveSandboxPath s f with
     | .error e => return some (errRes s!"grep: {f}: {e}\n" 2)
     | .ok full =>
@@ -4224,28 +4207,28 @@ def evalArgvFuel (fuel : Nat) (s : ReplState) (cmdEnv : List (String × String))
         | "patch", _ => pure (s, errRes "patch: usage: patch <path> <old> <new>")
         | "cat", cargs =>
           if !s.interactiveTty then
-            match ← (do if (← fastFilesOk s cargs) then evalCatFast s cargs none else pure none) with
+            match ← (do if (← fastFilesOk s cargs) then evalCatFast s cargs else pure none) with
             | some res => pure (s, res)
             | none => evalExternalState s cmdEnv cmd cargs stdinOpt
           else
             evalExternalState s cmdEnv cmd cargs stdinOpt
         | "head", hargs =>
           if !s.interactiveTty then
-            match ← (do if (← fastFilesOk s hargs) then evalHeadFast s hargs none else pure none) with
+            match ← (do if (← fastFilesOk s hargs) then evalHeadFast s hargs else pure none) with
             | some res => pure (s, res)
             | none => evalExternalState s cmdEnv cmd hargs stdinOpt
           else
             evalExternalState s cmdEnv cmd hargs stdinOpt
         | "tail", targs =>
           if !s.interactiveTty then
-            match ← (do if (← fastFilesOk s targs) then evalTailFast s targs none else pure none) with
+            match ← (do if (← fastFilesOk s targs) then evalTailFast s targs else pure none) with
             | some res => pure (s, res)
             | none => evalExternalState s cmdEnv cmd targs stdinOpt
           else
             evalExternalState s cmdEnv cmd targs stdinOpt
         | "wc", wargs =>
           if !s.interactiveTty then
-            match ← (do if (← fastFilesOk s wargs) then evalWcFast s wargs none else pure none) with
+            match ← (do if (← fastFilesOk s wargs) then evalWcFast s wargs else pure none) with
             | some res => pure (s, res)
             | none => evalExternalState s cmdEnv cmd wargs stdinOpt
           else
@@ -4296,7 +4279,7 @@ def evalArgvFuel (fuel : Nat) (s : ReplState) (cmdEnv : List (String × String))
             | [pat, path] => evalGrep s ci ln co pat (some path) none
             | _ => pure (s, errRes "grep: sandbox mode usage: grep [-i|-n|-c] <pat> [path]")
           else if !s.interactiveTty then
-            match ← (do if (← fastFilesOk s gargs) then evalGrepFast s gargs none else pure none) with
+            match ← (do if (← fastFilesOk s gargs) then evalGrepFast s gargs else pure none) with
             | some res => pure (s, res)
             | none =>
               let (s', res) ← evalExternalState s cmdEnv cmd gargs stdinOpt

@@ -24,6 +24,7 @@ def cases : List (String × String) :=
     ("heredoc", "x=$(cat nonul.bin); cat <<E\n$x\nE\n"),
     ("here-string", "x=$(cat nonul.bin); cat <<< \"$x\"; read -r y <<< \"$x\"; echo \"$y\""),
     ("mapfile", "mapfile -t a < nonul.bin; printf '%s\\n' \"${a[@]}\"; echo ${#a[@]}"),
+    ("pipe input despite file operand", "echo x > 1; printf 'y\\n' | head -n 1; printf 'y\\n' | tail -n 1; printf 'lines\\n' | grep lines; printf 'z\\n' | grep three"),
     ("mapfile nul", "printf 'a\\000b\\nc\\n' | { mapfile -t m; printf '%s|' \"${m[@]}\"; }"),
     ("mapfile count", "printf 'a\\nb\\nc\\n' | { mapfile -t -n 1 a; echo \"${a[0]}\"; cat; }"),
     ("read -n", "printf '\\377\\376abc' | { read -r -n 2 x; echo \"$x\" ${#x}; cat; }"),
@@ -86,7 +87,7 @@ def fixtures (dir : System.FilePath) : IO Unit := do
   IO.FS.writeFile (dir / "three") "1\n2\n3\n"
 
 def runner : String :=
-  "cd \"$1\" && { timeout -k 1 60 env --default-signal=PIPE \"$2\" -c \"$3\" 2>err </dev/null; echo $? >rc; } | head -c 4000000 >stdout"
+  "cd \"$1\" && { timeout -k 1 15 env --default-signal=PIPE \"$2\" -c \"$3\" 2>err </dev/null; echo $? >rc; } | head -c 4000000 >stdout"
 
 def observe (base : System.FilePath) (shell script : String) : IO (ByteArray × String × ByteArray) := do
   let dir := base / "w"
