@@ -376,6 +376,7 @@ def externTable : Array ExternDesc := #[
   { name := "Posix.pipe2", minArity := 2, kind := .posix (.sys 293 0 true) },
   { name := "Posix.waitpid", minArity := 3, kind := .posix (.sys 61 1 true) },
   { name := "Posix.syscall", minArity := 2, kind := .posix (.dynamic) },
+  { name := "Posix.syscall6", minArity := 7, kind := .posix (.dynamic) },
   { name := "Posix.signal", minArity := 2, kind := .posix (.signal) },
   { name := "Posix.mmap", minArity := 6, kind := .posix (.sys 9 0 false) },
   { name := "Posix.munmap", minArity := 2, kind := .posix (.sys 11 0 true) },
@@ -708,7 +709,7 @@ def emitPosix (op : PosixOp) (args : Array VReg) : BldM VReg := do
     label lblDone
     if narrow then un .zeroExt32 out else pure out
   | .dynamic =>
-    let (st, len) ← pushArgs #[arrGetD args 1 VReg.none]
+    let (st, len) ← pushArgs (args.extract 1 args.size)
     withDst (.syscall · (arrGetD args 0 VReg.none) st len)
   | .signal =>
     let off ← allocStack 32
