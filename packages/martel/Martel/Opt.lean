@@ -372,8 +372,7 @@ def jumpThread (f : IrFunc) : IrFunc × Bool :=
     if c1 + c2 > 0 then (compactRemove f dead, true) else (f, false)
 
 def isPureRemovable : Inst → Bool
-  | .mov .. | .constI64 .. | .ibinImm .. | .icmp .. | .icmpImm .. | .selectICmp .. | .selectICmpImm ..
-  | .lea .. | .iaddInPlaceImm .. => true
+  | .mov .. | .constI64 .. | .ibinImm .. | .icmp .. | .icmpImm .. | .lea .. => true
   | .ibin _ op _ _ => match op with
     | .div | .mod | .udiv | .umod => false
     | _ => true
@@ -381,7 +380,6 @@ def isPureRemovable : Inst → Bool
 
 def isNoop : Inst → Bool
   | .mov d s _ => d == s
-  | .iaddInPlaceImm _ imm => imm.bits == 0
   | _ => false
 
 def succNeed (blocks : Array Block) (needIn : Array (Array Nat)) (b : Block) (ls : SparseSet) : SparseSet :=

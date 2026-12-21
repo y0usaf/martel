@@ -44,20 +44,17 @@ structure Allocation where
 def isCallClobber (rc : Option RtStubs) (i : Inst) : Bool :=
   if rc.isSome && (rcThunkKind rc i).isSome then false else
   match i with
-  | .call .. | .indirectCall .. | .syscall .. | .spawnThread .. | .clockNs _ | .mmapAnon .. | .munmap ..
-  | .printI64 _ | .printF64 _ | .printStr .. | .printHexBytes .. | .sha256Blocks .. | .memsetU8 .. | .exit _ => true
+  | .call .. | .indirectCall .. | .syscall .. | .spawnThread .. | .mmapAnon .. | .munmap .. => true
   | _ => false
 
 def isScratchClob : Inst → Bool
-  | .idivModConst .. => true
   | .ibin _ op _ _ => match op with
     | .shl | .shr | .ushr => true
     | _ => false
   | _ => false
 
 def isVecClobber : Inst → Bool
-  | .call .. | .indirectCall .. | .spawnThread .. | .printI64 _ | .printF64 _ | .printStr .. | .printHexBytes ..
-  | .sha256Blocks .. | .exit _ => true
+  | .call .. | .indirectCall .. | .spawnThread .. => true
   | _ => false
 
 structure VInfo where
@@ -226,11 +223,7 @@ def sysArgHints (func : IrFunc) (info : Array VInfo) (st : UInt32) (len : UInt8)
 def hintInfo (rc : Option RtStubs) (func : IrFunc) (info : Array VInfo) (inst : Inst) : Array VInfo :=
   match inst with
   | .mov d s _ | .un d _ s => setCopyHint info d s
-  | .ibin d _ a _ | .ibinImm d _ a _ | .vand16F d a _ | .vxor16F d a _ => setCopyHint info d a
-  | .vmask d mg .. => setCopyHint info d mg
-  | .vdpbusd acc .. | .vfmadd231 acc .. | .vfnmadd231 acc .. | .vmulK16F acc .. | .vsubRK16F acc .. =>
-    setCopyHint info acc acc
-  | .selectICmp d _ _ _ _ f | .selectICmpImm d _ _ _ f _ => setCopyHint info d f
+  | .ibin d _ a _ | .ibinImm d _ a _ => setCopyHint info d a
   | .call _ _ _ st len =>
     if rc.isSome && (rcThunkKind rc inst).isSome then info
     else callArgHints func info st len
@@ -241,12 +234,10 @@ def hintInfo (rc : Option RtStubs) (func : IrFunc) (info : Array VInfo) (inst : 
 
 def scanCtl (maxLbl : Nat) (inst : Inst) : Nat × Bool :=
   match inst with
-  | .mov .. | .un .. | .ibin .. | .ibinImm .. | .vand16F .. | .vxor16F .. | .vmask .. | .vdpbusd ..
-  | .vfmadd231 .. | .vfnmadd231 .. | .vmulK16F .. | .vsubRK16F .. | .selectICmp .. | .selectICmpImm ..
-  | .call .. | .indirectCall .. | .syscall .. => (maxLbl, false)
+  | .mov .. | .un .. | .ibin .. | .ibinImm .. | .call .. | .indirectCall .. | .syscall .. => (maxLbl, false)
   | .tailCall .. => (maxLbl, true)
   | .label id => (Nat.max maxLbl (id.toNat + 1), false)
-  | .ret _ | .exit _ => (maxLbl, true)
+  | .ret _ => (maxLbl, true)
   | _ =>
     match inst.branchTarget? with
     | some t => (Nat.max maxLbl (t.toNat + 1), true)

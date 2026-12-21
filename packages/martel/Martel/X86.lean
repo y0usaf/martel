@@ -85,13 +85,6 @@ def Scale.bits : Scale → UInt8
   | .s4 => 2
   | .s8 => 3
 
-def Scale.ofNat? : Nat → Option Scale
-  | 1 => some .s1
-  | 2 => some .s2
-  | 4 => some .s4
-  | 8 => some .s8
-  | _ => none
-
 structure Mem where
   base : UInt8
   index : Option UInt8 := none
@@ -158,8 +151,6 @@ def emitList (bs : List UInt8) : AsmM Unit := modify fun a => { a with code := a
 
 def emit2 (x y : UInt8) : AsmM Unit := modify fun a => { a with code := ⟨a.code.data.push x |>.push y⟩ }
 
-def emitBytes (bs : ByteArray) : AsmM Unit := modify fun a => { a with code := a.code.pushBytes bs }
-
 def emitU16 (v : UInt16) : AsmM Unit := modify fun a => { a with code := a.code.pushU16 v }
 
 def emitU32 (v : UInt32) : AsmM Unit := modify fun a => { a with code := a.code.pushU32 v }
@@ -172,11 +163,6 @@ def emitI32 (v : Int) : AsmM Unit := emitU32 (toU32 v)
 
 def patch8 (p : Nat) (b : UInt8) : AsmM Unit :=
   modify fun a => { a with code := ⟨aset a.code.data (p - a.base) b⟩ }
-
-def patchOr8 (p : Nat) (b : UInt8) : AsmM Unit :=
-  modify fun a =>
-    let i := p - a.base
-    { a with code := ⟨amod a.code.data i (· ||| b)⟩ }
 
 def patch32 (p : Nat) (v : UInt32) : AsmM Unit := do
   patch8 p v.toUInt8
@@ -232,11 +218,6 @@ def evexRR (mm pp w ll reg vvvv rm op : UInt8) : AsmM Unit := do
     , op ]
   modrmReg reg rm
 
-def evexRRK (mm pp w ll reg vvvv rm aaa op : UInt8) : AsmM Unit := do
-  let s ← here
-  evexRR mm pp w ll reg vvvv rm op
-  patchOr8 (s + 3) (aaa &&& 7)
-
 def evexMem (mm pp w ll : UInt8) (bcst : Bool) (reg vvvv : UInt8) (m : Mem) (dispScale : Int)
     (op : UInt8) : AsmM Unit := do
   let idx := m.idxReg
@@ -248,11 +229,6 @@ def evexMem (mm pp w ll : UInt8) (bcst : Bool) (reg vvvv : UInt8) (m : Mem) (dis
     , ((ll &&& 3) <<< 5) ||| flag bcst 0x10 ||| flag (vvvv &&& 16 == 0) 8
     , op ]
   modrmMem reg m dispScale
-
-def evexMemK (mm pp w ll reg vvvv : UInt8) (m : Mem) (dispScale : Int) (k op : UInt8) : AsmM Unit := do
-  let s ← here
-  evexMem mm pp w ll false reg vvvv m dispScale op
-  patchOr8 (s + 3) (k &&& 7)
 
 def push (r : UInt8) : AsmM Unit := do
   if r ≥ 8 then emit 0x41
@@ -404,11 +380,6 @@ def movzxRR (op2 d s : UInt8) : AsmM Unit := do
   emit2 0x0f op2
   modrmReg d s
 
-def movsxRR (op2 d s : UInt8) : AsmM Unit := do
-  rex true d 0 s
-  emit2 0x0f op2
-  modrmReg d s
-
 def movsxdRR (d s : UInt8) : AsmM Unit := do
   rex true d 0 s
   emit 0x63
@@ -520,8 +491,6 @@ def byteRegOp (op : UInt8) (m : Mem) (s : UInt8) : AsmM Unit := do
 def movMR8 (m : Mem) (s : UInt8) : AsmM Unit := byteRegOp 0x88 m s
 def orMR8 (m : Mem) (s : UInt8) : AsmM Unit := byteRegOp 0x08 m s
 
-def storeU8 (m : Mem) (s : UInt8) : AsmM Unit := movMR8 m s
-
 def storeU16 (m : Mem) (s : UInt8) : AsmM Unit := do
   emit 0x66
   memOp false [0x89] s m
@@ -583,14 +552,6 @@ def callR (r : UInt8) : AsmM Unit := do
   if r ≥ 8 then emit 0x41
   emit 0xff
   modrmReg 2 r
-
-def jmpBack (target : Nat) : AsmM Unit := do
-  let p ← here
-  let rel8 : Int := (target : Int) - (p + 2)
-  if fitsI8 rel8 then emit2 0xeb (toU8 rel8)
-  else
-    emit 0xe9
-    emitI32 ((target : Int) - (p + 5))
 
 def lockXaddMem (s : UInt8) (m : Mem) : AsmM Unit := do
   emit 0xf0
@@ -877,10 +838,7 @@ def vmovupsZmmLoad (dst : UInt8) (m : Mem) : AsmM Unit := evexMem 1 0 0 2 false 
 def vmovupsZmmStore (m : Mem) (src : UInt8) : AsmM Unit := evexMem 1 0 0 2 false src 0 m 64 0x11
 def vmovdqu64Load (dst : UInt8) (m : Mem) : AsmM Unit := evexMem 1 2 1 2 false dst 0 m 64 0x6f
 def vmovdqu64Store (m : Mem) (src : UInt8) : AsmM Unit := evexMem 1 2 1 2 false src 0 m 64 0x7f
-def vbroadcastssLoad (dst : UInt8) (m : Mem) : AsmM Unit := evexMem 2 1 0 2 false dst 0 m 4 0x18
-def vpbroadcastdLoad (dst : UInt8) (m : Mem) : AsmM Unit := evexMem 2 1 0 2 false dst 0 m 4 0x58
 def vpbroadcastbZG (dst gpr : UInt8) : AsmM Unit := evexRR 2 1 0 2 dst 0 gpr 0x7a
-def vpbroadcastdZG (dst gpr : UInt8) : AsmM Unit := evexRR 2 1 0 2 dst 0 gpr 0x7c
 def vpcmpeqbK (k a b : UInt8) : AsmM Unit := evexRR 1 1 0 2 k a b 0x74
 
 def kmovqGprK (gpr k : UInt8) : AsmM Unit := do
@@ -904,33 +862,7 @@ def blsrRR (d s : UInt8) : AsmM Unit := do
   emitList [0xc4, (0xc2 : UInt8) ||| flag (s < 8) 0x20, (0x80 : UInt8) ||| (((u8Not d) &&& 0xf) <<< 3), 0xf3]
   modrmReg 1 s
 
-def vhsum16f (dst src tmp : UInt8) : AsmM Unit := do
-  vmovupsZmmRR dst src
-  evexRR 3 1 0 2 dst 0 tmp 0x1b
-  emit 1
-  evexRR 1 0 0 1 dst dst tmp 0x58
-  evexRR 3 1 0 1 dst 0 tmp 0x19
-  emit 1
-  evexRR 1 0 0 0 dst dst tmp 0x58
-  evexRR 1 2 0 0 tmp 0 dst 0x16
-  evexRR 1 0 0 0 dst dst tmp 0x58
-  evexRR 1 0 0 0 tmp tmp dst 0x12
-  evexRR 1 2 0 0 dst dst tmp 0x58
-
 def sx (r : UInt8) : UInt8 := if r ≥ 30 then r - 16 else r
-
-def sseRR (pfx : Option UInt8) (ops : List UInt8) (dst src : UInt8) (imm : Option UInt8) : AsmM Unit := do
-  if let some p := pfx then emit p
-  if dst ≥ 8 || src ≥ 8 then rex false dst 0 src
-  emitList ops
-  modrmReg dst src
-  if let some i := imm then emit i
-
-def sseMem (pfx : UInt8) (ops : List UInt8) (reg base : UInt8) (disp : Int) : AsmM Unit := do
-  emit pfx
-  if reg ≥ 8 || base ≥ 8 then rex false reg 0 base
-  emitList ops
-  modrmMem reg (Mem.at base disp)
 
 def sseRRExt (pfx : Option UInt8) (w : Bool) (ops : List UInt8) (reg rm : UInt8) (imm : Option UInt8) :
     AsmM Unit := do
@@ -949,40 +881,18 @@ def sseMemOpt (pfx : Option UInt8) (w : Bool) (ops : List UInt8) (reg : UInt8) (
 
 def fpPfx (f64 : Bool) : UInt8 := if f64 then 0xf2 else 0xf3
 
-def movsdRR (d s : UInt8) : AsmM Unit := sseRRExt (some 0xf2) false [0x0f, 0x10] d s none
 def movsdLoad (d : UInt8) (m : Mem) : AsmM Unit := sseMemOpt (some 0xf2) false [0x0f, 0x10] d m
 def movsdStore (m : Mem) (s : UInt8) : AsmM Unit := sseMemOpt (some 0xf2) false [0x0f, 0x11] s m
-def movssLoad (d : UInt8) (m : Mem) : AsmM Unit := sseMemOpt (some 0xf3) false [0x0f, 0x10] d m
-def movssStore (m : Mem) (s : UInt8) : AsmM Unit := sseMemOpt (some 0xf3) false [0x0f, 0x11] s m
 def fpBinRR (f64 : Bool) (opc d s : UInt8) : AsmM Unit := sseRRExt (some (fpPfx f64)) false [0x0f, opc] d s none
-def fpBinRM (f64 : Bool) (opc d : UInt8) (m : Mem) : AsmM Unit := sseMemOpt (some (fpPfx f64)) false [0x0f, opc] d m
 def addsd (d s : UInt8) : AsmM Unit := fpBinRR true 0x58 d s
 def mulsd (d s : UInt8) : AsmM Unit := fpBinRR true 0x59 d s
 def subsd (d s : UInt8) : AsmM Unit := fpBinRR true 0x5c d s
-def minsd (d s : UInt8) : AsmM Unit := fpBinRR true 0x5d d s
 def divsd (d s : UInt8) : AsmM Unit := fpBinRR true 0x5e d s
-def maxsd (d s : UInt8) : AsmM Unit := fpBinRR true 0x5f d s
-def sqrtsd (d s : UInt8) : AsmM Unit := fpBinRR true 0x51 d s
 def ucomisd (a b : UInt8) : AsmM Unit := sseRRExt (some 0x66) false [0x0f, 0x2e] a b none
-def ucomiss (a b : UInt8) : AsmM Unit := sseRRExt none false [0x0f, 0x2e] a b none
 def cvtsi2sd (d s : UInt8) : AsmM Unit := sseRRExt (some 0xf2) true [0x0f, 0x2a] d s none
-def cvtsi2ss (d s : UInt8) : AsmM Unit := sseRRExt (some 0xf3) true [0x0f, 0x2a] d s none
 def cvttsd2si (d s : UInt8) : AsmM Unit := sseRRExt (some 0xf2) true [0x0f, 0x2c] d s none
-def cvttss2si (d s : UInt8) : AsmM Unit := sseRRExt (some 0xf3) true [0x0f, 0x2c] d s none
-def cvtss2sd (d s : UInt8) : AsmM Unit := sseRRExt (some 0xf3) false [0x0f, 0x5a] d s none
-def cvtsd2ss (d s : UInt8) : AsmM Unit := sseRRExt (some 0xf2) false [0x0f, 0x5a] d s none
 def movqXG (x g : UInt8) : AsmM Unit := sseRRExt (some 0x66) true [0x0f, 0x6e] x g none
-def movdXG (x g : UInt8) : AsmM Unit := sseRRExt (some 0x66) false [0x0f, 0x6e] x g none
 def xorpd (d s : UInt8) : AsmM Unit := sseRRExt (some 0x66) false [0x0f, 0x57] d s none
-
-def movupsRR (d s : UInt8) : AsmM Unit := do
-  if d != s then sseRRExt none false [0x0f, 0x10] d s none
-
-def movupsLoad (d base : UInt8) (disp : Int) : AsmM Unit :=
-  sseMemOpt none false [0x0f, 0x10] d (Mem.at base disp)
-
-def movupsStore (base : UInt8) (disp : Int) (s : UInt8) : AsmM Unit :=
-  sseMemOpt none false [0x0f, 0x11] s (Mem.at base disp)
 
 def resolveFixups (rodataLen bssLen : Nat) : AsmM Unit := do
   let a ← get

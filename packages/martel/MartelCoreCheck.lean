@@ -40,7 +40,7 @@ def rcStubs : RtStubs := { inc := 1, dec := 2, allocCtor := 3, mtBss := 0 }
 
 def buildRcFunc : IrFunc :=
   let b : Builder := {}
-  let (p, b) := b.param (.ptr .i64)
+  let (p, b) := b.param .i64
   let (x, b) := b.load .i64 p 0
   let (y, b) := b.load .i64 p 8
   let b := b.callVoid rcStubs.inc #[p]
@@ -70,20 +70,21 @@ def buildOptFunc : IrFunc :=
 
 def buildVecFunc : IrFunc :=
   let b : Builder := {}
-  let (p, b) := b.param (.ptr .f32)
-  let (v0, b) := b.alloc .v16f32
-  let b := b.emit (.vzero v0)
-  let (v1, b) := b.alloc .v16f32
-  let b := b.emit (.load v1 .v16F { base := p })
+  let (p, b) := b.param .i64
+  let (v0, b) := b.alloc .v64u8
+  let b := b.emit (.un v0 .vsplat64U8 p)
+  let (v1, b) := b.alloc .v64u8
+  let b := b.emit (.load v1 .v64U8 { base := p })
   let (k, b) := b.alloc .k64
-  let b := b.emit (.vcmp16F k .lt v0 v1)
+  let b := b.emit (.vcmpEq64U8 k v0 v1)
   let b := b.callVoid 9 #[p]
-  let (v2, b) := b.alloc .v16f32
-  let b := b.emit (.vbin16F v2 .add v0 v1)
-  let (v3, b) := b.alloc .v16f32
-  let b := b.emit (.vblendM16F v3 v2 v1 k)
-  let b := b.emit (.store .v16F { base := p } v3)
-  let (x, b) := b.load .i64 p 0
+  let (k2, b) := b.alloc .k64
+  let b := b.emit (.vcmpEq64U8 k2 v1 v0)
+  let (m1, b) := b.alloc .i64
+  let b := b.emit (.un m1 .kToI64 k)
+  let (m2, b) := b.alloc .i64
+  let b := b.emit (.un m2 .kpopcnt k2)
+  let (x, b) := b.ibin .add m1 m2
   (b.ret x).finish .i64
 
 def locStr : Loc → String
@@ -103,7 +104,7 @@ def sumAll (b : Builder) (vs : Array VReg) (init : VReg) : VReg × Builder :=
 
 def buildPressureFunc : IrFunc :=
   let b : Builder := {}
-  let (p, b) := b.param (.ptr .i64)
+  let (p, b) := b.param .i64
   let (va, b) := loadsAt b p 0 32
   let b := b.callVoid 9 #[p]
   let (h, b) := b.newLabel
@@ -199,7 +200,7 @@ def genFunc (seed : Nat) : IrFunc :=
   let g : Rng := ⟨seed.toUInt64⟩
   let (n, g) := g.next 180
   let b : Builder := {}
-  let (p, b) := b.param (.ptr .i64)
+  let (p, b) := b.param .i64
   let (q, b) := b.param .i64
   let (b, pool) := genOps (n + 20) g b #[p, q] #[]
   let tail := pool.extract (pool.size - Nat.min pool.size 4) pool.size

@@ -12,34 +12,18 @@ def abiGprArr : Array UInt8 := #[7, 6, 2, 1, 8, 9]
 def sysGprArr : Array UInt8 := #[7, 6, 2, 10, 8, 9]
 
 def rtStart : Nat := 0
-def rtClock : Nat := 1
-def rtMmap : Nat := 2
-def rtMunmap : Nat := 3
-def rtPrintStr : Nat := 4
-def rtPrintI64 : Nat := 5
-def rtPiNonneg : Nat := 6
-def rtPiLoop : Nat := 7
-def rtPiEmit : Nat := 8
-def rtPrintI64Tail : Nat := 22
-def rtPiTailLoop : Nat := 23
-def rtPiTailSkip : Nat := 24
-def rtSpawn : Nat := 25
-def rtSpawnChild : Nat := 26
-def rtRc : Nat := 27
-def rtRcSlow : Nat := 59
-def rtActor : Nat := 61
-def rtLabelCount : Nat := 62
+def rtMmap : Nat := 1
+def rtMunmap : Nat := 2
+def rtSpawn : Nat := 3
+def rtSpawnChild : Nat := 4
+def rtRc : Nat := 5
+def rtRcSlow : Nat := 37
+def rtActor : Nat := 39
+def rtLabelCount : Nat := 40
 
 def icmpCc : CmpOp → UInt8
   | .eq => 0x4 | .ne => 0x5 | .lt => 0xc | .le => 0xe | .gt => 0xf | .ge => 0xd
   | .ult => 0x2 | .ule => 0x6 | .ugt => 0x7 | .uge => 0x3
-
-def fcmpPred : CmpOp → UInt8
-  | .eq => 8 | .ne => 12 | .lt | .ult => 9 | .le | .ule => 10
-  | .gt | .ugt => 14 | .ge | .uge => 13
-
-def vbinOpcode : FBinOp → UInt8
-  | .add => 0x58 | .sub => 0x5c | .mul => 0x59 | .div => 0x5e | .min => 0x5d | .max => 0x5f
 
 def scaleOfU8 : UInt8 → Scale
   | 1 => .s1 | 2 => .s2 | 4 => .s4 | 8 => .s8 | _ => .s1
@@ -133,29 +117,19 @@ def resolveAddr (locs : Array Loc) (addr : MemAddr) (prev : Int) : AsmM Mem := d
     let b ← loadGprC (arrGetD locs addr.base.idx (.spill 0)) gprScratchA prev
     pure { base := b, index := none, scale := scaleOfU8 addr.scale, disp := addr.disp.toInt }
 
-def loadVecW (loc : Loc) (scratch : UInt8) (wide : Bool) : AsmM UInt8 :=
+def loadVec (loc : Loc) (scratch : UInt8) : AsmM UInt8 :=
   match loc with
   | .reg r => pure r
-  | .spill off =>
-    if wide then do vmovupsZmmLoad scratch (Mem.at 4 off); pure scratch
-    else do let sr := sx scratch; movupsLoad sr 4 off; pure sr
+  | .spill off => do vmovupsZmmLoad scratch (Mem.at 4 off); pure scratch
 
-def loadVec (loc : Loc) (scratch : UInt8) : AsmM UInt8 := loadVecW loc scratch true
-
-def dstVecW (loc : Loc) (wide : Bool) : UInt8 :=
-  match loc with
-  | .reg r => r
-  | .spill _ => if wide then vecScratchA else sx vecScratchA
-
-def finishVecW (loc : Loc) (dr : UInt8) (wide : Bool) : AsmM Unit :=
+def finishVec (loc : Loc) (dr : UInt8) : AsmM Unit :=
   match loc with
   | .reg _ => pure ()
-  | .spill off => if wide then vmovupsZmmStore (Mem.at 4 off) dr else movupsStore 4 off dr
+  | .spill off => vmovupsZmmStore (Mem.at 4 off) dr
 
-def storeVecW (loc : Loc) (reg : UInt8) (wide : Bool) : AsmM Unit :=
-  match loc with
-  | .reg r => if wide then vmovupsZmmRR r reg else movupsRR r (sx reg)
-  | .spill off => if wide then vmovupsZmmStore (Mem.at 4 off) reg else movupsStore 4 off (sx reg)
+def dstVec : Loc → UInt8
+  | .reg r => r
+  | .spill _ => vecScratchA
 
 def loadMask (loc : Loc) : AsmM UInt8 :=
   match loc with
@@ -164,30 +138,6 @@ def loadMask (loc : Loc) : AsmM UInt8 :=
     movRM64 gprScratchA (Mem.at 4 off)
     kmovqKGpr maskScratch gprScratchA
     pure maskScratch
-
-def isWideInst : Inst → Bool
-  | .vzero .. | .vbin16F .. | .vconstBits .. | .vand16F .. | .vxor16F .. | .vcmp16F ..
-  | .vmask .. | .vblendM16F .. | .vfnmadd231 .. | .vmulK16F .. | .vsubRK16F ..
-  | .vfmadd231 .. | .vfmadd231Bcst .. | .vdpbusd .. | .vcmpEq64U8 .. | .vbit .. => true
-  | .un _ op _ =>
-    match op with
-    | .vsqrt16F | .vrsqrt16F | .vhsum16F | .vsplat16F | .vsplat64U8 | .vabs16F | .vneg16F | .vcvt16I32F32 => true
-    | _ => false
-  | .load _ kind _ =>
-    match kind with
-    | .v16F | .vbcst16F | .vbcst32U8 | .v64U8 => true
-    | _ => false
-  | .store kind _ _ =>
-    match kind with
-    | .v16F | .v64U8 => true
-    | _ => false
-  | _ => false
-
-def funcWideVec (func : IrFunc) : Bool :=
-  let hasParam := func.params.foldl (fun acc (_, ty) =>
-    acc || match ty with | .v16f32 | .v16i32 | .v64u8 => true | _ => false) false
-  if hasParam then true
-  else func.insts.foldl (fun acc inst => acc || isWideInst inst) false
 
 def findFreeMove (buf : Array (UInt8 × UInt8)) (n i : Nat) : Nat → Option Nat
   | 0 => none
@@ -200,7 +150,7 @@ def findFreeMove (buf : Array (UInt8 × UInt8)) (n i : Nat) : Nat → Option Nat
       return u
     if !used then some i else findFreeMove buf n (i + 1) f
 
-def emitParMovesGo (sc : UInt8) (isVec wide : Bool) : Nat → Array (UInt8 × UInt8) → Nat → AsmM Unit
+def emitParMovesGo (sc : UInt8) : Nat → Array (UInt8 × UInt8) → Nat → AsmM Unit
   | 0, _, _ => pure ()
   | f + 1, buf, n => do
     if n == 0 then pure ()
@@ -210,24 +160,23 @@ def emitParMovesGo (sc : UInt8) (isVec wide : Bool) : Nat → Array (UInt8 × UI
         let (d, s) := arrGetD buf pos (0, 0)
         let last := arrGetD buf (n - 1) (0, 0)
         let buf' := aset buf pos last
-        if isVec then (if wide then vmovupsZmmRR d s else movupsRR d s) else movRR d s
-        emitParMovesGo sc isVec wide f buf' (n - 1)
+        movRR d s
+        emitParMovesGo sc f buf' (n - 1)
       | none =>
         let s0 := (arrGetD buf 0 (0, 0)).2
         let mut buf' := buf
         for j in [0:n] do
           let (dj, sj) := arrGetD buf' j (0, 0)
           if sj == s0 then buf' := aset buf' j (dj, sc)
-        if isVec then (if wide then vmovupsZmmRR sc s0 else movupsRR sc s0) else movRR sc s0
-        emitParMovesGo sc isVec wide f buf' n
+        movRR sc s0
+        emitParMovesGo sc f buf' n
 
-def emitParallelMoves (moves : Array (UInt8 × UInt8)) (scratch : UInt8) (isVec wide : Bool) : AsmM Unit := do
-  let sc := if isVec && !wide then sx scratch else scratch
+def emitParallelMoves (moves : Array (UInt8 × UInt8)) (sc : UInt8) : AsmM Unit := do
   let mut buf : Array (UInt8 × UInt8) := Array.mkEmpty moves.size
   for i in [0:moves.size] do
     let (d, s) := arrGetD moves i (0, 0)
     if d != s then buf := buf.push (d, s)
-  emitParMovesGo sc isVec wide (buf.size * 2 + 2) buf buf.size
+  emitParMovesGo sc (buf.size * 2 + 2) buf buf.size
 
 def emitPrologue (alloc : Allocation) (needsFp : Bool) : AsmM Unit := do
   if !needsFp then
@@ -295,8 +244,7 @@ def emitRet (alloc : Allocation) (needsFp : Bool) (epi : Option (Nat × Nat)) : 
     recordRet p (p2 - p)
     pure r
 
-def emitLoadArgs (locs : Array Loc) (pairs : Array (UInt8 × VReg)) (extraOff : Int)
-    (isVec wide : Bool) : AsmM Unit := do
+def emitLoadArgs (locs : Array Loc) (pairs : Array (UInt8 × VReg)) (extraOff : Int) : AsmM Unit := do
   let mut rm : Array (UInt8 × UInt8) := Array.mkEmpty pairs.size
   let mut sp : Array (UInt8 × Int) := Array.mkEmpty pairs.size
   for i in [0:pairs.size] do
@@ -304,27 +252,19 @@ def emitLoadArgs (locs : Array Loc) (pairs : Array (UInt8 × VReg)) (extraOff : 
     match arrGetD locs vr.idx (.spill 0) with
     | .reg sr => rm := rm.push (dst, sr)
     | .spill off => sp := sp.push (dst, (off : Int) + extraOff)
-  emitParallelMoves rm (if isVec then vecScratchA else gprScratchA) isVec wide
+  emitParallelMoves rm gprScratchA
   for i in [0:sp.size] do
     let (r, off) := arrGetD sp i (0, 0)
-    if isVec then
-      if wide then vmovupsZmmLoad r (Mem.at 4 off) else movupsLoad r 4 off
-    else
-      movRM64 r (Mem.at 4 off)
+    movRM64 r (Mem.at 4 off)
 
 def emitCallArgSetup (locs : Array Loc) (callArgs : CallArgs) (argStart : UInt32) (argLen : UInt8)
-    (allowStack wide : Bool) : AsmM Int := do
+    (allowStack : Bool) : AsmM Int := do
   let mut ga : Array VReg := Array.mkEmpty argLen.toNat
-  let mut vp : Array (UInt8 × VReg) := #[]
   for k in [0:argLen.toNat] do
     let (vr, cls) := arrGetD callArgs (argStart.toNat + k) (VReg.none, .gpr)
-    match cls with
-    | .gpr => ga := ga.push vr
-    | .vec =>
-      if vp.size ≥ 8 then throw "more than 8 vector/float call arguments unsupported"
-      vp := vp.push (vp.size.toUInt8, vr)
-    | .mask => throw "cannot pass mask to call"
-  if !allowStack && ga.size > 6 then throw "tail-call supports at most 6 GPR + 8 vec args"
+    if cls != .gpr then throw "cannot pass vector or mask to call"
+    ga := ga.push vr
+  if !allowStack && ga.size > 6 then throw "tail-call supports at most 6 args"
   let sg := if ga.size > 6 then ga.size - 6 else 0
   let sa : Int := ((sg + (sg &&& 1)) * 8 : Nat)
   if sa > 0 then
@@ -339,8 +279,7 @@ def emitCallArgSetup (locs : Array Loc) (callArgs : CallArgs) (argStart : UInt32
   let mut gp : Array (UInt8 × VReg) := Array.mkEmpty nGp
   for i in [0:nGp] do
     gp := gp.push (arrGetD abiGprArr i 0, arrGetD ga i VReg.none)
-  emitLoadArgs locs gp sa false wide
-  emitLoadArgs locs vp sa true wide
+  emitLoadArgs locs gp sa
   pure sa
 
 def emitVecInst (locs : Array Loc) (inst : Inst) (prevSpillA : Int) (cachedSpillA : Int) :
@@ -352,9 +291,9 @@ def emitVecInst (locs : Array Loc) (inst : Inst) (prevSpillA : Int) (cachedSpill
     match op with
     | .vsplat64U8 =>
       let sr ← loadGprC sloc gprScratchA prevSpillA
-      let dr := dstVecW dloc true
+      let dr := dstVec dloc
       vpbroadcastbZG dr sr
-      finishVecW dloc dr true
+      finishVec dloc dr
       pure cachedSpillA
     | .kpopcnt | .kToI64 =>
       let dr := dstGpr dloc
@@ -371,27 +310,9 @@ def emitVecInst (locs : Array Loc) (inst : Inst) (prevSpillA : Int) (cachedSpill
     let loc := arrGetD locs dst.idx (.spill 0)
     match kind with
     | .v64U8 =>
-      let dr := dstVecW loc true
+      let dr := dstVec loc
       vmovdqu64Load dr m
-      finishVecW loc dr true
-      pure cachedSpillA
-    | .v16F =>
-      let dr := dstVecW loc true
-      vmovupsZmmLoad dr m
-      finishVecW loc dr true
-      pure cachedSpillA
-    | _ => pure cachedSpillA
-  | .store kind addr val =>
-    let m ← resolveAddr locs addr prevSpillA
-    let vloc := arrGetD locs val.idx (.spill 0)
-    match kind with
-    | .v64U8 =>
-      let vr ← loadVec vloc vecScratchA
-      vmovdqu64Store m vr
-      pure cachedSpillA
-    | .v16F =>
-      let vr ← loadVec vloc vecScratchA
-      vmovupsZmmStore m vr
+      finishVec loc dr
       pure cachedSpillA
     | _ => pure cachedSpillA
   | .vcmpEq64U8 dst a b =>
@@ -410,7 +331,7 @@ def emitStoreVal (kind : StoreKind) (m : Mem) (vr : UInt8) : AsmM Unit :=
   match kind with
   | .u8 => movMR8 m vr
   | .u16 => storeU16 m vr
-  | .u32 | .u32Be => storeU32 m vr
+  | .u32 => storeU32 m vr
   | _ => movMR64 m vr
 
 def fallthroughHitsLabel (insts : Array Inst) (ii : Nat) (target : UInt32) : Nat → Bool
@@ -422,34 +343,8 @@ def fallthroughHitsLabel (insts : Array Inst) (ii : Nat) (target : UInt32) : Nat
 
 abbrev EmitFlags := UInt64
 
-def emitSelectBody (cc : UInt8) (dloc tloc floc : Loc) (cachedSpillA : Int) : AsmM Int := do
-  match dloc with
-  | .reg dr =>
-    if tloc == .reg dr then
-      let fr ← loadGpr floc gprScratchA
-      cmovRR (cc ^^^ 1) dr fr
-      pure cachedSpillA
-    else if floc == .reg dr then
-      let tr ← loadGpr tloc gprScratchA
-      cmovRR cc dr tr
-      pure cachedSpillA
-    else
-      match floc with
-      | .reg fr => movRR dr fr
-      | .spill off => movRM64 dr (Mem.at 4 off)
-      let tr ← loadGpr tloc gprScratchA
-      cmovRR cc dr tr
-      pure cachedSpillA
-  | .spill _ =>
-    match floc with
-    | .reg fr => movRR gprScratchA fr
-    | .spill off => movRM64 gprScratchA (Mem.at 4 off)
-    let tr ← loadGpr tloc gprScratchB
-    cmovRR cc gprScratchA tr
-    finishGpr dloc gprScratchA cachedSpillA
-
-@[inline] def emitOneInst (func : IrFunc) (alloc : Allocation) (rc : Option RtStubs) (wide needsFp : Bool)
-    (rodata : ByteArray) (ii0 : Nat) (prevSpillA : Int)
+@[inline] def emitOneInst (func : IrFunc) (alloc : Allocation) (rc : Option RtStubs) (needsFp : Bool)
+    (ii0 : Nat) (prevSpillA : Int)
     (epi : Option (Nat × Nat)) (fl : EmitFlags) : AsmM (Nat × Int × Option (Nat × Nat) × EmitFlags) := do
   let locs := alloc.locs
   let nInsts := func.insts.size
@@ -464,9 +359,7 @@ def emitSelectBody (cc : UInt8) (dloc tloc floc : Loc) (cachedSpillA : Int) : As
   | .label id =>
     localLabel id.toNat
   | .mov dst src isVec =>
-    if isVec then
-      let s ← loadVecW (arrGetD locs src.idx (.spill 0)) vecScratchA wide
-      storeVecW (arrGetD locs dst.idx (.spill 0)) s wide
+    if isVec then throw "vector mov unsupported"
     else if arrGetD locs src.idx (.spill 0) == arrGetD locs dst.idx (.spill 0) then
       cached := prev
     else
@@ -488,10 +381,6 @@ def emitSelectBody (cc : UInt8) (dloc tloc floc : Loc) (cachedSpillA : Int) : As
       let dr := dstGpr loc
       movImmI64 dr val
       cached ← finishGpr loc dr cached
-  | .iaddInPlaceImm reg imm =>
-    match arrGetD locs reg.idx (.spill 0) with
-    | .reg r => addRI r imm.toInt
-    | .spill off => addMI (Mem.at 4 off) imm.toInt
   | .ibinImm dst op a imm =>
     let ar ← loadGprC (arrGetD locs a.idx (.spill 0)) gprScratchA prev
     let loc := arrGetD locs dst.idx (.spill 0)
@@ -515,9 +404,6 @@ def emitSelectBody (cc : UInt8) (dloc tloc floc : Loc) (cachedSpillA : Int) : As
     | .shl =>
       if im == 1 && dr != ar then leaM dr (Mem.idx ar ar .s1 0)
       else do movRR dr ar; shiftRI 4 dr imm.toUInt32.toUInt8
-    | .ror32 =>
-      if dr != ar then movRR32 dr ar
-      ror32RI dr imm.toUInt32.toUInt8
     | .or => do movRR dr ar; aluRI 1 dr im
     | .xor => do movRR dr ar; aluRI 6 dr im
     | .shr => do movRR dr ar; shiftRI 7 dr imm.toUInt32.toUInt8
@@ -571,7 +457,6 @@ def emitSelectBody (cc : UInt8) (dloc tloc floc : Loc) (cachedSpillA : Int) : As
       movRR dr ar
       aluRR 0x29 dr br
       cached ← storeGprC dloc dr cached
-    | .ror32 => throw "unsupported IBin Ror32"
     | .fadd64 | .fsub64 | .fmul64 | .fdiv64 | .flt64 =>
       movqXG 14 ar
       movqXG 15 br
@@ -614,18 +499,14 @@ def emitSelectBody (cc : UInt8) (dloc tloc floc : Loc) (cachedSpillA : Int) : As
         cached ← finishGpr dloc dr cached
   | .un dst op src =>
     match op with
-    | .ineg | .zeroExt32 | .not32 | .tzcnt | .blsr | .popcnt64 | .clrBit63 =>
+    | .zeroExt32 | .tzcnt | .popcnt64 =>
       let sr ← loadGprC (arrGetD locs src.idx (.spill 0)) gprScratchA prev
       let dloc := arrGetD locs dst.idx (.spill 0)
       let dr := dstGpr dloc
       match op with
-      | .ineg => do movRR dr sr; negR dr
       | .zeroExt32 => movRR32 dr sr
-      | .not32 => do if dr != sr then movRR32 dr sr; not32 dr
       | .tzcnt => tzcnt dr sr
-      | .popcnt64 => popcnt dr sr
-      | .clrBit63 => do if dr != sr then movRR dr sr; btrRI dr 63
-      | _ => blsrRR dr sr
+      | _ => popcnt dr sr
       cached ← finishGpr dloc dr cached
     | .cvtI64F64 =>
       let sr ← loadGprC (arrGetD locs src.idx (.spill 0)) gprScratchA prev
@@ -650,19 +531,9 @@ def emitSelectBody (cc : UInt8) (dloc tloc floc : Loc) (cachedSpillA : Int) : As
     let dr := dstGpr loc
     setcc (icmpCc op) dr
     cached ← finishGpr loc dr cached
-  | .selectICmp dst op a b t f =>
-    let (ar, br) ← loadGprPair locs a b prev
-    cmpRR ar br
-    cached ← emitSelectBody (icmpCc op) (arrGetD locs dst.idx (.spill 0))
-      (arrGetD locs t.idx (.spill 0)) (arrGetD locs f.idx (.spill 0)) cached
-  | .selectICmpImm dst op a t f imm =>
-    let ar ← loadGprC (arrGetD locs a.idx (.spill 0)) gprScratchA prev
-    cmpRI ar imm.toInt
-    cached ← emitSelectBody (icmpCc op) (arrGetD locs dst.idx (.spill 0))
-      (arrGetD locs t.idx (.spill 0)) (arrGetD locs f.idx (.spill 0)) cached
   | .load dst kind addr =>
     match kind with
-    | .i64 | .u16 | .u32 | .u32Be | .u8 =>
+    | .i64 | .u16 | .u32 | .u8 =>
       let m ← resolveAddr locs addr prev
       let loc := arrGetD locs dst.idx (.spill 0)
       let dr := dstGpr loc
@@ -670,45 +541,25 @@ def emitSelectBody (cc : UInt8) (dloc tloc floc : Loc) (cachedSpillA : Int) : As
       | .i64 => movRM64 dr m
       | .u16 => loadU16 dr m
       | .u32 => loadU32 dr m
-      | .u32Be => loadU32Be dr m
       | _ => loadU8 dr m
       cached ← finishGpr loc dr cached
       if dr != gprScratchA then cached := baseSpill locs addr
     | _ => cached ← emitVecInst locs inst prev cached
   | .store kind addr val =>
-    match kind with
-    | .i64 | .u32 | .u32Be | .u16 | .u8 =>
-      let m ← resolveAddr locs addr prev
-      let vloc := arrGetD locs val.idx (.spill 0)
-      match kind, vloc with
-      | .u32Be, .reg vr =>
-        if m.base != gprScratchA && m.index != some gprScratchA then
-          movRR32 gprScratchA vr
-          bswap32 gprScratchA
-          emitStoreVal kind m gprScratchA
-        else
-          leaM gprScratchA m
-          movRR32 gprScratchB vr
-          bswap32 gprScratchB
-          emitStoreVal kind (Mem.at gprScratchA 0) gprScratchB
-      | .u32Be, .spill off =>
+    let m ← resolveAddr locs addr prev
+    match arrGetD locs val.idx (.spill 0) with
+    | .reg vr =>
+      emitStoreVal kind m vr
+      cached := baseSpill locs addr
+    | .spill off =>
+      if m.base != gprScratchB && m.index != some gprScratchB then
+        movRM64 gprScratchB (Mem.at 4 off)
+        emitStoreVal kind m gprScratchB
+        cached := baseSpill locs addr
+      else
         leaM gprScratchA m
         movRM64 gprScratchB (Mem.at 4 off)
-        bswap32 gprScratchB
         emitStoreVal kind (Mem.at gprScratchA 0) gprScratchB
-      | _, .reg vr =>
-        emitStoreVal kind m vr
-        cached := baseSpill locs addr
-      | _, .spill off =>
-        if m.base != gprScratchB && m.index != some gprScratchB then
-          movRM64 gprScratchB (Mem.at 4 off)
-          emitStoreVal kind m gprScratchB
-          cached := baseSpill locs addr
-        else
-          leaM gprScratchA m
-          movRM64 gprScratchB (Mem.at 4 off)
-          emitStoreVal kind (Mem.at gprScratchA 0) gprScratchB
-    | _ => cached ← emitVecInst locs inst prev cached
   | .atomicLoad dst addr =>
     let m ← resolveAddr locs addr prev
     let loc := arrGetD locs dst.idx (.spill 0)
@@ -745,10 +596,6 @@ def emitSelectBody (cc : UInt8) (dloc tloc floc : Loc) (cachedSpillA : Int) : As
   | .jmp target =>
     if !fallthroughHitsLabel func.insts ii target (nInsts - ii) then
       jmpLocal target.toNat
-  | .branchZ cond target =>
-    let r ← loadGprC (arrGetD locs cond.idx (.spill 0)) gprScratchA prev
-    testRR r r
-    jccLocal 0x4 target.toNat
   | .branchICmpImm op a imm target =>
     let r ← loadGprC (arrGetD locs a.idx (.spill 0)) gprScratchA prev
     cmpRI r imm.toInt
@@ -757,10 +604,6 @@ def emitSelectBody (cc : UInt8) (dloc tloc floc : Loc) (cachedSpillA : Int) : As
     let (ar, br) ← loadGprPair locs a b prev
     cmpRR ar br
     jccLocal (icmpCc op) target.toNat
-  | .branchTest a b zero target =>
-    let (ar, br) ← loadGprPair locs a b prev
-    testRR ar br
-    jccLocal (if zero then 0x4 else 0x5) target.toNat
   | .branchTestImm a imm zero target =>
     let r ← loadGprC (arrGetD locs a.idx (.spill 0)) gprScratchA prev
     testRI r imm.toInt
@@ -789,7 +632,7 @@ def emitSelectBody (cc : UInt8) (dloc tloc floc : Loc) (cachedSpillA : Int) : As
       callLabel (rtRc + k.toNat * 16 + r.toNat).toUInt32
       cached := match obj with | .spill off => (off : Int) | .reg _ => prev
     | none =>
-      let sa ← emitCallArgSetup locs func.callArgs argStart argLen true wide
+      let sa ← emitCallArgSetup locs func.callArgs argStart argLen true
       let isActor := argLen == 1 && match rc with | some st => st.allocCtor == target | none => false
       if isActor then
         fl := fl ||| ((1 : UInt64) <<< 56)
@@ -798,7 +641,7 @@ def emitSelectBody (cc : UInt8) (dloc tloc floc : Loc) (cachedSpillA : Int) : As
         callFunc target
       if sa > 0 then addRI 4 sa
       if dst.isSome then
-        let fused := dstClass == .gpr && ii < nInsts &&
+        let fused := ii < nInsts &&
           match arrGetD func.insts ii .fence with
           | .ret (some (rv, .gpr)) => rv == dst
           | _ => false
@@ -806,19 +649,16 @@ def emitSelectBody (cc : UInt8) (dloc tloc floc : Loc) (cachedSpillA : Int) : As
           epi ← emitRet alloc needsFp epi
           nextIi := ii + 1
         else
-          match dstClass with
-          | .gpr => cached ← storeGprC (arrGetD locs dst.idx (.spill 0)) 0 cached
-          | .vec => storeVecW (arrGetD locs dst.idx (.spill 0)) 0 wide
-          | .mask => pure ()
-  | .indirectCall dst dstClass fvr argStart argLen =>
+          cached ← storeGprC (arrGetD locs dst.idx (.spill 0)) 0 cached
+  | .indirectCall dst _ fvr argStart argLen =>
     match arrGetD locs fvr.idx (.spill 0) with
     | .reg fr => movRR gprScratchC fr
     | .spill off => movRM64 gprScratchC (Mem.at 4 off)
-    let sa ← emitCallArgSetup locs func.callArgs argStart argLen true wide
+    let sa ← emitCallArgSetup locs func.callArgs argStart argLen true
     callR gprScratchC
     if sa > 0 then addRI 4 sa
     if dst.isSome then
-      let fused := dstClass == .gpr && ii < nInsts &&
+      let fused := ii < nInsts &&
         match arrGetD func.insts ii .fence with
         | .ret (some (rv, .gpr)) => rv == dst
         | _ => false
@@ -826,12 +666,9 @@ def emitSelectBody (cc : UInt8) (dloc tloc floc : Loc) (cachedSpillA : Int) : As
         epi ← emitRet alloc needsFp epi
         nextIi := ii + 1
       else
-        match dstClass with
-        | .gpr => cached ← storeGprC (arrGetD locs dst.idx (.spill 0)) 0 cached
-        | .vec => storeVecW (arrGetD locs dst.idx (.spill 0)) 0 wide
-        | .mask => pure ()
+        cached ← storeGprC (arrGetD locs dst.idx (.spill 0)) 0 cached
   | .tailCall target argStart argLen =>
-    let _ ← emitCallArgSetup locs func.callArgs argStart argLen false wide
+    let _ ← emitCallArgSetup locs func.callArgs argStart argLen false
     emitEpilogue alloc needsFp
     jmpFunc target
   | .syscall dst num argStart argLen =>
@@ -851,15 +688,11 @@ def emitSelectBody (cc : UInt8) (dloc tloc floc : Loc) (cachedSpillA : Int) : As
     match numLoc with
     | .reg nr => if pushNum then push nr
     | .spill _ => pure ()
-    emitLoadArgs locs sp (if pushNum then 8 else 0) false wide
+    emitLoadArgs locs sp (if pushNum then 8 else 0)
     match numLoc with
     | .reg nr => if pushNum then pop 0 else movRR 0 nr
     | .spill off => movRM64 0 (Mem.at 4 off)
     syscall
-    cached ← storeGprC (arrGetD locs dst.idx (.spill 0)) 0 cached
-  | .clockNs dst =>
-    fl := fl ||| 1
-    callLabel rtClock.toUInt32
     cached ← storeGprC (arrGetD locs dst.idx (.spill 0)) 0 cached
   | .mmapAnon dst bytes =>
     fl := fl ||| 2
@@ -870,28 +703,8 @@ def emitSelectBody (cc : UInt8) (dloc tloc floc : Loc) (cachedSpillA : Int) : As
   | .munmap ptr bytes =>
     fl := fl ||| 4
     let (pr, br) ← loadGprPair locs ptr bytes prev
-    emitParallelMoves #[(7, pr), (6, br)] gprScratchA false wide
+    emitParallelMoves #[(7, pr), (6, br)] gprScratchA
     callLabel rtMunmap.toUInt32
-  | .printI64 val =>
-    let r ← loadGprC (arrGetD locs val.idx (.spill 0)) gprScratchA prev
-    let fusedCh : Option UInt8 :=
-      match func.insts[ii]? with
-      | some (.printStr roOff 1) =>
-        if arrGetD func.loopDepths ii 0 == arrGetD func.loopDepths ii0 0 then
-          if h : roOff.toNat < rodata.size then some rodata[roOff.toNat] else none
-        else none
-      | _ => none
-    match fusedCh with
-    | some ch =>
-      fl := fl ||| 256
-      movRR 7 r
-      movImm64 2 ch.toNat
-      callLabel rtPrintI64Tail.toUInt32
-      nextIi := ii + 1
-    | none =>
-      fl := fl ||| 16
-      movRR 7 r
-      callLabel rtPrintI64.toUInt32
   | .stackAddr dst off =>
     let loc := arrGetD locs dst.idx (.spill 0)
     let dr := dstGpr loc
@@ -905,7 +718,7 @@ def emitSelectBody (cc : UInt8) (dloc tloc floc : Loc) (cachedSpillA : Int) : As
     cached ← finishGpr loc dr cached
   | .spawnThread dst fn arg stackTop =>
     fl := fl ||| 512
-    emitLoadArgs locs #[(7, fn), (6, arg), (2, stackTop)] 0 false wide
+    emitLoadArgs locs #[(7, fn), (6, arg), (2, stackTop)] 0
     callLabel rtSpawn.toUInt32
     cached ← storeGprC (arrGetD locs dst.idx (.spill 0)) 0 cached
   | .leaRodata dst roOff =>
@@ -918,49 +731,27 @@ def emitSelectBody (cc : UInt8) (dloc tloc floc : Loc) (cachedSpillA : Int) : As
     let dr := dstGpr loc
     leaBss dr bssOff
     cached ← finishGpr loc dr cached
-  | .printStr roOff len =>
-    fl := fl ||| 8
-    leaRodata 7 roOff
-    movImm64 2 len.toNat
-    callLabel rtPrintStr.toUInt32
-  | .exit code =>
-    let cr ← loadGprC (arrGetD locs code.idx (.spill 0)) gprScratchA prev
-    movRR 7 cr
-    movImm64 0 60
-    syscall
   | .ret val =>
     match val with
-    | some (v, cls) =>
-      match cls with
-      | .gpr =>
-        let r ← loadGprC (arrGetD locs v.idx (.spill 0)) 0 prev
-        movRR 0 r
-      | .vec =>
-        if wide then
-          let r ← loadVec (arrGetD locs v.idx (.spill 0)) 0
-          vmovupsZmmRR 0 r
-        else
-          let r ← loadVecW (arrGetD locs v.idx (.spill 0)) vecScratchA false
-          movupsRR 0 r
-      | .mask => pure ()
+    | some (v, _) =>
+      let r ← loadGprC (arrGetD locs v.idx (.spill 0)) 0 prev
+      movRR 0 r
     | none => pure ()
     epi ← emitRet alloc needsFp epi
   | _ => cached ← emitVecInst locs inst prev cached
   pure (nextIi, cached, epi, fl)
 
-def emitInstsLoop (func : IrFunc) (alloc : Allocation) (rc : Option RtStubs) (wide needsFp : Bool)
-    (rodata : ByteArray) :
+def emitInstsLoop (func : IrFunc) (alloc : Allocation) (rc : Option RtStubs) (needsFp : Bool) :
     Nat → Nat → Int → Option (Nat × Nat) → EmitFlags → AsmM EmitFlags
   | 0, _, _, _, fl => pure fl
   | fuel + 1, ii, cached, epi, fl => do
     if ii ≥ func.insts.size then pure fl
     else
-      let (nextIi, cached', epi', fl') ← emitOneInst func alloc rc wide needsFp rodata ii cached epi fl
-      emitInstsLoop func alloc rc wide needsFp rodata fuel nextIi cached' epi' fl'
+      let (nextIi, cached', epi', fl') ← emitOneInst func alloc rc needsFp ii cached epi fl
+      emitInstsLoop func alloc rc needsFp fuel nextIi cached' epi' fl'
 
-def emitFuncPass (func : IrFunc) (alloc : Allocation) (rc : Option RtStubs) (wide needsFp : Bool)
-    (rodata : ByteArray) (gprMoves : Array (Loc × UInt8))
-    (vecMoves : Array (Loc × UInt8)) (stackLoads : Array (Loc × Int)) (fl0 : EmitFlags) : AsmM EmitFlags := do
+def emitFuncPass (func : IrFunc) (alloc : Allocation) (rc : Option RtStubs) (needsFp : Bool)
+    (gprMoves : Array (Loc × UInt8)) (stackLoads : Array (Loc × Int)) (fl0 : EmitFlags) : AsmM EmitFlags := do
 emitPrologue alloc needsFp
 if gprMoves.size > 0 then
   let mut rm : Array (UInt8 × UInt8) := #[]
@@ -969,15 +760,7 @@ if gprMoves.size > 0 then
     match dst with
     | .spill off => movMR64 (Mem.at 4 off) src
     | .reg r => rm := rm.push (r, src)
-  emitParallelMoves rm gprScratchA false wide
-if vecMoves.size > 0 then
-  let mut rm : Array (UInt8 × UInt8) := #[]
-  for i in [0:vecMoves.size] do
-    let (dst, src) := arrGetD vecMoves i (.reg 0, 0)
-    match dst with
-    | .spill off => storeVecW (.spill off) src wide
-    | .reg r => rm := rm.push (r, src)
-  emitParallelMoves rm vecScratchA true wide
+  emitParallelMoves rm gprScratchA
 for i in [0:stackLoads.size] do
   let (dst, rbpOff) := arrGetD stackLoads i (.reg 0, 0)
   match dst with
@@ -985,32 +768,24 @@ for i in [0:stackLoads.size] do
   | .spill off =>
     movRM64 gprScratchA (Mem.at 5 rbpOff)
     movMR64 (Mem.at 4 off) gprScratchA
-emitInstsLoop func alloc rc wide needsFp rodata (func.insts.size + 1) 0 noSpill none fl0
+emitInstsLoop func alloc rc needsFp (func.insts.size + 1) 0 noSpill none fl0
 
-def emitIrFunc (fidx : Nat) (func : IrFunc) (rc : Option RtStubs) (rodata : ByteArray)
+def emitIrFunc (fidx : Nat) (func : IrFunc) (rc : Option RtStubs)
     (fl0 : EmitFlags) : AsmM EmitFlags := do
-  let wide := funcWideVec func
   let alloc := allocate rc func
   let locs := alloc.locs
   let mut gprMoves : Array (Loc × UInt8) := #[]
-  let mut vecMoves : Array (Loc × UInt8) := #[]
   let mut stackLoads : Array (Loc × Int) := #[]
   let mut stackIdx : Int := 0
   for i in [0:func.params.size] do
     let (vr, ty) := arrGetD func.params i (VReg.none, .i64)
     let dst := arrGetD locs vr.idx (.spill 0)
-    match ty.regClass with
-    | .gpr =>
-      if gprMoves.size < 6 then
-        gprMoves := gprMoves.push (dst, arrGetD abiGprArr gprMoves.size 0)
-      else
-        stackLoads := stackLoads.push (dst, 16 + stackIdx * 8)
-        stackIdx := stackIdx + 1
-    | .vec =>
-      if vecMoves.size < 8 then
-        vecMoves := vecMoves.push (dst, vecMoves.size.toUInt8)
-      else throw "more than 8 vector/float parameters unsupported"
-    | .mask => throw "mask parameters unsupported"
+    if ty.regClass != .gpr then throw "vector and mask parameters unsupported"
+    if gprMoves.size < 6 then
+      gprMoves := gprMoves.push (dst, arrGetD abiGprArr gprMoves.size 0)
+    else
+      stackLoads := stackLoads.push (dst, 16 + stackIdx * 8)
+      stackIdx := stackIdx + 1
   let needsFp := alloc.hasVecSpill || stackLoads.size > 0
   let a ← get
   if fidx ≥ a.funcLabels.size then throw s!"fn #{fidx} out of range"
@@ -1018,7 +793,7 @@ def emitIrFunc (fidx : Nat) (func : IrFunc) (rc : Option RtStubs) (rodata : Byte
   let fstart := a.fixups.size
   set { a with funcLabels := aset a.funcLabels fidx (some start), longBranches := #[],
                  localLabels := #[], localBranches := #[], retSites := #[] }
-  let mut finalFl ← emitFuncPass func alloc rc wide needsFp rodata gprMoves vecMoves stackLoads fl0
+  let mut finalFl ← emitFuncPass func alloc rc needsFp gprMoves stackLoads fl0
   let mut passes := 1
   let mut virt : Option (Except String Nat) := none
   let ovf1 ← patchLocal fidx
@@ -1033,7 +808,7 @@ def emitIrFunc (fidx : Nat) (func : IrFunc) (rc : Option RtStubs) (rodata : Byte
       | 0 => throw s!"branch relaxation of fn #{fidx} did not converge"
       | fuel + 1 => do
         resetPassTo start fstart
-        let flNext ← emitFuncPass func alloc rc wide needsFp rodata gprMoves vecMoves stackLoads fl0
+        let flNext ← emitFuncPass func alloc rc needsFp gprMoves stackLoads fl0
         if ← patchLocal fidx then relax (p + 1) fuel
         else pure (flNext, p)
     let (fl2, p2) ← relax 2 ((← get).localBranches.size + 1)
@@ -1064,19 +839,6 @@ def emitRuntime (mainId : UInt32) (mainPlen : UInt8) (needs : UInt32) : AsmM Uni
     xchgEaxEdi
     movImm64 0 exitNr
     syscall
-  if (needs &&& 1) != 0 then
-    label rtClock
-    subRI 4 16
-    movImm64 7 1
-    movRR 6 4
-    movImm64 0 228
-    syscall
-    movRM64 0 (Mem.at 4 0)
-    imulRRI 0 0 1000000000
-    movRM64 2 (Mem.at 4 8)
-    addRR 0 2
-    addRI 4 16
-    ret
   if (needs &&& 2) != 0 then
     label rtMmap
     movRR 6 7
@@ -1091,68 +853,6 @@ def emitRuntime (mainId : UInt32) (mainPlen : UInt8) (needs : UInt32) : AsmM Uni
   if (needs &&& 4) != 0 then
     label rtMunmap
     movImm64 0 11
-    syscall
-    ret
-  if (needs &&& 8) != 0 then
-    label rtPrintStr
-    movRR 6 7
-    emitList [0x6a, 1, 0x5f, 0x6a, 1, 0x58]
-    syscall
-    ret
-  if (needs &&& 16) != 0 then
-    label rtPrintI64
-    movRR 6 4
-    movRR 0 7
-    movRR 9 0
-    sarRI 9 63
-    xorRR 0 9
-    subRR 0 9
-    emitList [0x6a, 10, 0x59]
-    label rtPiLoop
-    zeroEdx
-    divR 1
-    emitList [0x80, 0xc2, 0x30]
-    unaryR 0xff 1 6
-    movMR8 (Mem.at 6 0) 2
-    testRR 0 0
-    jcc 0x5 rtPiLoop.toUInt32
-    testRR 9 9
-    jcc 0x4 rtPiEmit.toUInt32
-    unaryR 0xff 1 6
-    emitList [0xc6, 0x06, 0x2d]
-    label rtPiNonneg
-    label rtPiEmit
-    movRR 2 4
-    subRR 2 6
-    emitList [0x31, 0xff, 0xff, 0xc7, 0xff, 0xc0]
-    syscall
-    ret
-  if (needs &&& 256) != 0 then
-    label rtPrintI64Tail
-    movRR 0 7
-    emitList [0x6a, 1, 0x5f, 0x6a, 10, 0x59]
-    leaM 6 (Mem.at 4 (-1))
-    movMR8 (Mem.at 6 0) 2
-    movRR 9 0
-    sarRI 9 63
-    xorRR 0 9
-    subRR 0 9
-    label rtPiTailLoop
-    zeroEdx
-    divR 1
-    emitList [0x80, 0xc2, 0x30]
-    unaryR 0xff 1 6
-    movMR8 (Mem.at 6 0) 2
-    testRR 0 0
-    jcc 0x5 rtPiTailLoop.toUInt32
-    testRR 9 9
-    jcc 0x4 rtPiTailSkip.toUInt32
-    unaryR 0xff 1 6
-    emitList [0xc6, 0x06, 0x2d]
-    label rtPiTailSkip
-    movRR 2 4
-    subRR 2 6
-    emitList [0xff, 0xc0]
     syscall
     ret
   if (needs &&& 512) != 0 then
@@ -1260,7 +960,7 @@ def emitProgram (funcs : Array IrFunc) (order : Array Nat) (nRt : Nat) (mainId :
     for k in [0:order.size] do
       let idx := arrGetD order k 0
       if k < nRt then alignTo 16
-      fl ← emitIrFunc idx (arrGetD funcs idx {}) rc rodata fl
+      fl ← emitIrFunc idx (arrGetD funcs idx {}) rc fl
     emitRuntime mainId mainPlen (fl &&& 0xFFFFFF).toUInt32
     match rc with
     | some st => if (fl >>> 24) != 0 then emitRtStubs st (fl >>> 24)

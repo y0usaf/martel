@@ -849,7 +849,7 @@ def buildEntryMain (entryId : UInt32) (entryArity : Nat) (initFns : Array (UInt3
     ro := ro2
   let (ps, b) := (do
     let argc ← allocI64
-    let argv ← alloc (.ptr .i64)
+    let argv ← alloc .i64
     let envp ← allocI64
     if shellJobctl then
       let lblNormal ← freshLbl
@@ -972,7 +972,7 @@ def buildEntryMain (entryId : UInt32) (entryArity : Nat) (initFns : Array (UInt3
     label lblErr
     let c1e ← cI64 1
     ret c1e
-    pure (#[(argc, .i64), (argv, .ptr .i64), (envp, .i64)] : Array (VReg × Ty))).run {}
+    pure (#[(argc, .i64), (argv, .i64), (envp, .i64)] : Array (VReg × Ty))).run {}
   let irf : IrFunc := {
     params := ps, retTy := .i64, vregClasses := b.vregClasses, vregTys := b.vregTys,
     insts := b.insts, loopDepths := b.loopDepths, callArgs := b.callArgs, stackBytes := b.stackBytes
