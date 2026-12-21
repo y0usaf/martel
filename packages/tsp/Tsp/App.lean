@@ -36,7 +36,9 @@ def fuel : Nat := 1 <<< 40
 
 def surface : String := "app"
 
-def limitOf (hello : Json) : Nat := min (max 1024 (hello.getNat "apc" 65536)) 65536
+def limitOf (hello : Json) : Nat := match hello.getNat "apc" 65536 with
+  | 0 => 65536
+  | n => min n 65536
 
 def helloBytes (name : String) : ByteArray :=
   message .query 65536 0 (.obj [("q", .str "hello"), ("v", enc [1]), ("app", .str name),
@@ -81,7 +83,7 @@ def restore (saved : ByteArray) (signals : UInt32) : IO Unit := do
   drain 64
   Sys.setTermios 0 saved
   Sys.closeFd signals
-  Sys.maskSignals false
+  let _ ← Sys.maskSignals false
 
 def connect (name : String) : IO (Option Link) := do
   if !(← supported) then return none
@@ -158,9 +160,9 @@ def loop {σ : Type} (app : App σ) (signals : UInt32) : Nat → Live σ → IO 
     let l ← draw app l
     let now ← IO.monoMsNow
     let wait := l.due.map (· - now)
-    let wait := if l.held.isEmpty then wait else some (min 40 (wait.getD 40))
+    let wait := if !Input.undecided l.held then wait else some (min 40 (wait.getD 40))
     let ready ← Sys.poll (0 :: signals :: app.fds l.state) wait
-    let next ← if ready.isEmpty && !l.held.isEmpty then do
+    let next ← if ready.isEmpty && Input.undecided l.held then do
         let (items, held) := Input.feed l.held ByteArray.empty true
         handleAll app { l with held } items
       else ready.foldlM (init := some l) fun l r => match l with

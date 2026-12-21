@@ -305,13 +305,37 @@ def Body.ofText (s : String) : Body where
     rw [String.toList_ofList, List.mem_filter] at hc
     exact of_decide_eq_true hc.2)
 
-def send (verb : Verb) (limit id : Nat) (b : Body) (mime : Option Mime := none) : ByteArray :=
-  if b.bytes.size ≤ limit then apc { verb, chunk := none, more := false, mime } b
+def parts (verb : Verb) (limit id : Nat) (b : Body) (mime : Option Mime := none) : List (Part × Body) :=
+  if b.bytes.size ≤ limit then [({ verb, chunk := none, more := false, mime }, b)]
   else
-    let parts := b.chunks limit
-    parts.zipIdx.foldl (fun out (part, i) =>
-      out ++ apc { verb, chunk := some id, more := i + 1 < parts.length
-                   mime := if i == 0 then mime else none } part) ByteArray.empty
+    let cut := b.chunks limit
+    cut.zipIdx.map fun (piece, i) =>
+      ({ verb, chunk := some id, more := i + 1 < cut.length, mime := if i == 0 then mime else none }, piece)
+
+theorem parts_bounded (verb : Verb) (limit id : Nat) (b : Body) (mime : Option Mime) :
+    ∀ p ∈ parts verb limit id b mime, p.2.bytes.size ≤ limit := by
+  intro p hp
+  unfold parts at hp
+  split at hp
+  · rename_i h
+    rw [List.mem_singleton] at hp
+    exact hp ▸ h
+  · simp only [List.mem_map] at hp
+    obtain ⟨⟨c, i⟩, hc, rfl⟩ := hp
+    exact chunks_bounded b limit c (List.fst_mem_of_mem_zipIdx hc)
+
+theorem parts_join (verb : Verb) (limit id : Nat) (b : Body) (mime : Option Mime) (h : 0 < limit) :
+    joinBodies ((parts verb limit id b mime).map Prod.snd) = b.bytes := by
+  unfold parts
+  split
+  · simp [joinBodies]
+  · rw [List.map_map]
+    change joinBodies ((b.chunks limit).zipIdx.map Prod.fst) = b.bytes
+    rw [List.zipIdx_map_fst]
+    exact chunks_join b limit h
+
+def send (verb : Verb) (limit id : Nat) (b : Body) (mime : Option Mime := none) : ByteArray :=
+  (parts verb limit id b mime).foldl (fun out (p, piece) => out ++ apc p piece) ByteArray.empty
 
 def message (verb : Verb) (limit id : Nat) (j : Json) : ByteArray := send verb limit id j.body
 

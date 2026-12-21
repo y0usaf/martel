@@ -207,9 +207,14 @@ def run (final : Bool) : Nat → Array Item → List UInt8 → Array Item × Lis
     | none => (out, l)
     | some (i, rest) => run final fuel (out.push i) rest
 
+def undecided : List UInt8 → Bool
+  | [] | 27 :: 95 :: _ | 27 :: 93 :: _ | 27 :: 80 :: _ | 27 :: 91 :: 50 :: 48 :: 48 :: 126 :: _ => false
+  | _ => true
+
 def feed (held : List UInt8) (more : ByteArray) (final : Bool := false) : Array Item × List UInt8 :=
   let l := held ++ more.toList
-  run final l.length #[] l
+  let (items, rest) := run final l.length #[] l
+  (items, if final && undecided rest then [] else rest)
 
 def child (id item : String) : String :=
   let under := id ++ "."

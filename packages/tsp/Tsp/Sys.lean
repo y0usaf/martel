@@ -142,12 +142,17 @@ def enterRaw (fd : UInt32) : IO (Option ByteArray) := withPage fun page => do
 
 def endSignals : ByteArray := le 8 0x4001
 
-def maskSignals (block : Bool) : IO Unit := withPage fun page => do
+def maskSignals (block : Bool) : IO ByteArray := withPage fun page => do
   poke page endSignals
-  let _ ← call 14 (if block then 0 else 1) page 0 8
+  let _ ← call 14 (if block then 0 else 1) page (page + 8) 8
+  peek (page + 8) 8
+
+def setMask (mask : ByteArray) : IO Unit := withPage fun page => do
+  poke page mask
+  let _ ← call 14 2 page 0 8
 
 def signalFd : IO UInt32 := do
-  maskSignals true
+  let _ ← maskSignals true
   let fd ← withPage fun page => do
     poke page endSignals
     call 289 0xFFFFFFFFFFFFFFFF page 8 0x80800
@@ -178,7 +183,7 @@ def start (cmd : String) (args : Array String) : IO Proc := do
     pure (UInt32.ofNat (readLe b 0 4), UInt32.ofNat (readLe b 4 4))
   let keep ← call 72 1 1030 10
   let _ ← call 33 (USize.ofNat wr.toNat) 1
-  maskSignals false
+  let mask ← maskSignals false
   try
     let child ← IO.Process.spawn
       { cmd, args, stdin := .piped, stdout := .inherit, stderr := .null }
@@ -187,7 +192,7 @@ def start (cmd : String) (args : Array String) : IO Proc := do
     closeFd rd
     throw e
   finally
-    maskSignals true
+    setMask mask
     let _ ← call 33 keep 1
     closeFd keep.toUInt32
     closeFd wr
