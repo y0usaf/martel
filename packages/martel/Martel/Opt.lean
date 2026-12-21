@@ -11,66 +11,82 @@ structure Block where
   succs : Array Nat
   deriving Inhabited
 
-def blockRanges (insts : Array Inst) : Array (Nat × Nat) := Id.run do
-  let mut out : Array (Nat × Nat) := #[]
-  let mut start := 0
-  for i in [1:insts.size] do
-    let prevTerm := (arrGetD insts (i - 1) .fence).isTerminator
-    if prevTerm || (arrGetD insts i .fence).isLabel then
-      out := out.push (start, i)
-      start := i
-  if insts.size > 0 then
-    out := out.push (start, insts.size)
-  return out
+def bbStartsGo (insts : Array Inst) (i : Nat) (out : Array Nat) : Array Nat :=
+  if h : i < insts.size then
+    if (arrGetD insts (i - 1) .fence).isTerminator || insts[i].isLabel then bbStartsGo insts (i + 1) (out.push i)
+    else bbStartsGo insts (i + 1) out
+  else out
+  termination_by insts.size - i
+
+@[inline] def labelAt (insts : Array Inst) (s : Nat) : Nat :=
+  match arrGetD insts s .fence with
+  | .label id => id.toNat + 1
+  | _ => 0
+
+def bbMaxGo (insts : Array Inst) (starts : Array Nat) (bi mx : Nat) : Nat :=
+  if h : bi < starts.size then bbMaxGo insts starts (bi + 1) (Nat.max mx (labelAt insts starts[bi]))
+  else mx
+  termination_by starts.size - bi
+
+def bbDenseGo (insts : Array Inst) (starts : Array Nat) (bi : Nat) (d : Array Nat) : Array Nat :=
+  if h : bi < starts.size then
+    let l := labelAt insts starts[bi]
+    bbDenseGo insts starts (bi + 1) (if l > 0 then aset d (l - 1) (bi + 1) else d)
+  else d
+  termination_by starts.size - bi
+
+def bbHashGo (insts : Array Inst) (starts : Array Nat) (bi : Nat) (m : HMap UInt32 Nat) : HMap UInt32 Nat :=
+  if h : bi < starts.size then
+    let l := labelAt insts starts[bi]
+    bbHashGo insts starts (bi + 1) (if l > 0 then m.insert (l - 1).toUInt32 bi else m)
+  else m
+  termination_by starts.size - bi
+
+@[inline] def bbLook (dense : Bool) (labelsD : Array Nat) (labelsH : HMap UInt32 Nat) (t : UInt32) : Nat :=
+  if dense then arrGetD labelsD t.toNat 0
+  else match labelsH.get? t with
+    | some b => b + 1
+    | none => 0
+
+def bbBuildGo (insts : Array Inst) (starts : Array Nat) (dense : Bool) (labelsD : Array Nat)
+    (labelsH : HMap UInt32 Nat) (bi : Nat) (out : Array Block) : Array Block :=
+  if h : bi < starts.size then
+    let s := starts[bi]
+    let hasNext := bi + 1 < starts.size
+    let e := if hasNext then arrGetD starts (bi + 1) insts.size else insts.size
+    let last := arrGetD insts (e - 1) .fence
+    let succs : Array Nat :=
+      if last.isBranch then
+        let b := bbLook dense labelsD labelsH last.branchTargetD
+        let a : Array Nat := if b == 0 then Array.mkEmpty 2 else (Array.mkEmpty 2).push (b - 1)
+        if last.isJmp then a else if hasNext then a.push (bi + 1) else a
+      else if last.isExitLike then #[] else if hasNext then #[bi + 1] else #[]
+    bbBuildGo insts starts dense labelsD labelsH (bi + 1) (out.push { start := s, stop := e, succs })
+  else out
+  termination_by starts.size - bi
 
 def buildBlocks (insts : Array Inst) : Array Block :=
-  let ranges := blockRanges insts
-  let maxId := ranges.foldl (fun mx (s, _) =>
-    match insts[s]? with
-    | some (.label id) => Nat.max mx (id.toNat + 1)
-    | _ => mx) 0
-  let dense := maxId ≤ insts.size * 4 + 64
-  let labelsD : Array Nat := if !dense then #[] else Id.run do
-    let mut d : Array Nat := arrReplicate maxId 0
-    for bi in [0:ranges.size] do
-      match insts[(arrGetD ranges bi (0, 0)).1]? with
-      | some (.label id) => d := aset d id.toNat (bi + 1)
-      | _ => pure ()
-    return d
-  let labelsH : HMap UInt32 Nat := if dense then {} else (arrZipIdx ranges).foldl (fun m ((s, _), bi) =>
-    match insts[s]? with
-    | some (.label id) => m.insert id bi
-    | _ => m) {}
-  let look : UInt32 → Array Nat := fun t =>
-    if dense then
-      let b := arrGetD labelsD t.toNat 0
-      if b == 0 then #[] else #[b - 1]
-    else match labelsH.get? t with
-      | some b => #[b]
-      | none => #[]
-  arrMap (arrZipIdx ranges) fun ((s, e), bi) =>
-    let last := arrGetD insts (e - 1) .fence
-    let hasNext := bi + 1 < ranges.size
-    let succs : Array Nat :=
-      match last with
-      | .jmp t => look t
-      | _ =>
-        match last.branchTarget? with
-        | some t =>
-          let a := look t
-          if hasNext then a.push (bi + 1) else a
-        | none => if last.isExitLike then #[] else if hasNext then #[bi + 1] else #[]
-    { start := s, stop := e, succs }
+  if insts.size == 0 then #[]
+  else
+    let starts := bbStartsGo insts 1 #[0]
+    let maxId := bbMaxGo insts starts 0 0
+    let dense := maxId ≤ insts.size * 4 + 64
+    let labelsD : Array Nat := if dense then bbDenseGo insts starts 0 (arrReplicate maxId 0) else #[]
+    let labelsH : HMap UInt32 Nat := if dense then {} else bbHashGo insts starts 0 {}
+    bbBuildGo insts starts dense labelsD labelsH 0 (Array.mkEmpty starts.size)
 
-def compactRemove (f : IrFunc) (dead : Array Bool) : IrFunc := Id.run do
+def compactGo (src : Array Inst) (ds : Array UInt8) (dead : Array Bool) (i : Nat) (insts : Array Inst)
+    (depths : Array UInt8) : Array Inst × Array UInt8 :=
+  if h : i < src.size then
+    if arrGetD dead i false then compactGo src ds dead (i + 1) insts depths
+    else compactGo src ds dead (i + 1) (insts.push src[i]) (depths.push (arrGetD ds i 0))
+  else (insts, depths)
+  termination_by src.size - i
+
+def compactRemove (f : IrFunc) (dead : Array Bool) : IrFunc :=
   let n := f.insts.size
-  let mut insts : Array Inst := Array.mkEmpty n
-  let mut depths : Array UInt8 := Array.mkEmpty n
-  for i in [0:n] do
-    if !arrGetD dead i false then
-      insts := insts.push (arrGetD f.insts i .fence)
-      depths := depths.push (arrGetD f.loopDepths i 0)
-  return { f with insts, loopDepths := depths }
+  let (insts, depths) := compactGo f.insts f.loopDepths dead 0 (Array.mkEmpty n) (Array.mkEmpty n)
+  { f with insts, loopDepths := depths }
 
 def fitsI32 (v : I64) : Bool := v.fitsI32
 
@@ -292,7 +308,42 @@ def cfgGcB (f : IrFunc) (blocks : Array Block) : IrFunc × Bool := Id.run do
       depths := depths ++ f.loopDepths.extract b.start b.stop
   return ({ f with insts, loopDepths := depths }, true)
 
-def jumpThread (f : IrFunc) : IrFunc × Bool := Id.run do
+def jtMaxGo (insts : Array Inst) (i mx : Nat) : Nat :=
+  if h : i < insts.size then
+    let inst := insts[i]
+    let mx := Nat.max mx (labelAt insts i)
+    jtMaxGo insts (i + 1) (if inst.isBranch then Nat.max mx (inst.branchTargetD.toNat + 1) else mx)
+  else mx
+  termination_by insts.size - i
+
+def jtFallGo (insts : Array Inst) (i : Nat) (dead : Array Bool) (cnt : Nat) : Array Bool × Nat :=
+  if h : i < insts.size then
+    match insts[i] with
+    | .jmp t =>
+      if labelAt insts (i + 1) == t.toNat + 1 then jtFallGo insts (i + 1) (aset dead i true) (cnt + 1)
+      else jtFallGo insts (i + 1) dead cnt
+    | _ => jtFallGo insts (i + 1) dead cnt
+  else (dead, cnt)
+  termination_by insts.size - i
+
+def jtRefsGo (insts : Array Inst) (dead : Array Bool) (i : Nat) (refs : Array Bool) : Array Bool :=
+  if h : i < insts.size then
+    let inst := insts[i]
+    if !arrGetD dead i false && inst.isBranch then
+      jtRefsGo insts dead (i + 1) (aset refs inst.branchTargetD.toNat true)
+    else jtRefsGo insts dead (i + 1) refs
+  else refs
+  termination_by insts.size - i
+
+def jtLabelGo (insts : Array Inst) (refs : Array Bool) (i : Nat) (dead : Array Bool) (cnt : Nat) : Array Bool × Nat :=
+  if h : i < insts.size then
+    let l := labelAt insts i
+    if l > 0 && !arrGetD refs (l - 1) false then jtLabelGo insts refs (i + 1) (aset dead i true) (cnt + 1)
+    else jtLabelGo insts refs (i + 1) dead cnt
+  else (dead, cnt)
+  termination_by insts.size - i
+
+def jumpThreadSlow (f : IrFunc) : IrFunc × Bool := Id.run do
   let n := f.insts.size
   let mut dead := arrReplicate n false
   for i in [0:n] do
@@ -309,6 +360,16 @@ def jumpThread (f : IrFunc) : IrFunc × Bool := Id.run do
     | _ => pure ()
   if dead.any id then return (compactRemove f dead, true)
   return (f, false)
+
+def jumpThread (f : IrFunc) : IrFunc × Bool :=
+  let n := f.insts.size
+  let mx := jtMaxGo f.insts 0 0
+  if mx > n * 4 + 64 then jumpThreadSlow f
+  else
+    let (dead, c1) := jtFallGo f.insts 0 (arrReplicate n false) 0
+    let refs := jtRefsGo f.insts dead 0 (arrReplicate mx false)
+    let (dead, c2) := jtLabelGo f.insts refs 0 dead 0
+    if c1 + c2 > 0 then (compactRemove f dead, true) else (f, false)
 
 def isPureRemovable : Inst → Bool
   | .mov .. | .constI64 .. | .ibinImm .. | .icmp .. | .icmpImm .. | .selectICmp .. | .selectICmpImm ..
