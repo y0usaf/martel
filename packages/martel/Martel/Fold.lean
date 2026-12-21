@@ -187,7 +187,7 @@ def chaseAlias (direct : HMap String String) : Nat → String → HSet String �
 def findAliases (decls : Array Decl) (pinned : HSet String) : HMap String String :=
   let arity : HMap String Nat := decls.foldl (fun m d => match d with
     | .fdecl name ps _ _ => m.insert name ps.size
-    | .extern .. => m) {}
+    | .extern .. => m) (.withCap decls.size)
   let direct : HMap String String := decls.foldl (fun m d => match d with
     | .fdecl name ps _ body =>
       if pinned.contains name then m else
@@ -372,7 +372,7 @@ def refineClasses (callees : Array (Array UInt32)) (active : Array Nat) :
 def icf (decls : Array Decl) (pinned : HSet String) : HMap String String × Nat :=
   let fds := fdeclViews decls
   let indexOf : HMap String UInt32 :=
-    (arrZipIdx fds).foldl (fun m (f, i) => m.insert f.name i.toUInt32) {}
+    (arrZipIdx fds).foldl (fun m (f, i) => m.insert f.name i.toUInt32) (.withCap fds.size)
   let (shapes, cls, callees) := fds.foldl (fun (shapes, cls, cs) f =>
     let e : Enc := if pinned.contains f.name then ({} : Enc).u8 1 |>.str f.name else ({} : Enc).u8 0
     let e := f.params.foldl (fun a p => a.var p.var) (e.u32 f.params.size.toUInt32)
@@ -411,7 +411,7 @@ def markLive (decls : Array Decl) (byName : HMap String Nat) : Nat → Array Boo
 def dce (decls : Array Decl) (pinned : HSet String) : Array Decl × Nat :=
   let byName : HMap String Nat := (arrZipIdx decls).foldl (fun m (d, i) => match d with
     | .fdecl name .. => m.insert name i
-    | .extern .. => m) {}
+    | .extern .. => m) (.withCap decls.size)
   let (live, stack) := pinned.fold (fun (lv, st) p =>
     match byName.get? p with
     | some i => if arrGetD lv i true then (lv, st) else (aset lv i true, st.push i)

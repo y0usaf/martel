@@ -311,6 +311,8 @@ def RtIds.reserve (funcs : Array IrFunc) : RtIds × Array IrFunc := Id.run do
   }
   return (rt, fs)
 
+def setFn (fs : Array IrFunc) (id : UInt32) (f : IrFunc) : Array IrFunc := arrSet fs id.toNat f
+
 structure IrBld where
   vregClasses : Array RegClass := #[]
   vregTys : Array Ty := #[]

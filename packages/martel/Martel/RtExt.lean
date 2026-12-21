@@ -610,26 +610,26 @@ def buildRegionRead (rt : RtIds) : IrFunc := buildFn 2 .i64 fun ps => do
 
 def emitExtRuntime (funcs : Array IrFunc) (rt : RtIds) : Array IrFunc := Id.run do
   let mut fs := funcs
-  fs := arrSet fs rt.arrExcl.toNat (buildArrExcl rt)
-  fs := arrSet fs rt.arrUset.toNat (buildArrUset rt)
-  fs := arrSet fs rt.arrSetBang.toNat (buildArrSetBang rt)
-  fs := arrSet fs rt.mkArray.toNat (buildMkArray rt)
-  fs := arrSet fs rt.baPush.toNat (buildBaPush rt)
-  fs := arrSet fs rt.taskPure.toNat (buildTaskPure rt)
-  fs := arrSet fs rt.taskMap.toNat (buildTaskMap rt)
-  fs := arrSet fs rt.taskBind.toNat (buildTaskBind rt)
-  fs := arrSet fs rt.mapTask.toNat (buildMapTask rt)
-  fs := arrSet fs rt.promiseNew.toNat (buildPromiseNew rt)
-  fs := arrSet fs rt.promiseResolve.toNat (buildPromiseResolve rt)
-  fs := arrSet fs rt.setStdin.toNat (buildSetStd 0 rt.ioGetStdin)
-  fs := arrSet fs rt.setStdout.toNat (buildSetStd 1 rt.ioGetStdout)
-  fs := arrSet fs rt.setStderr.toNat (buildSetStd 2 rt.ioGetStderr)
-  fs := arrSet fs rt.randomBytes.toNat (buildRandomBytes rt)
-  fs := arrSet fs rt.strHash.toNat buildStrHash
-  fs := arrSet fs rt.strIsValidPos.toNat buildStrIsValidPos
-  fs := arrSet fs rt.nameEq.toNat (buildNameEq rt)
-  fs := arrSet fs rt.natGcd.toNat (buildNatGcd rt)
-  fs := arrSet fs rt.regionRead.toNat (buildRegionRead rt)
+  fs := setFn fs rt.arrExcl (buildArrExcl rt)
+  fs := setFn fs rt.arrUset (buildArrUset rt)
+  fs := setFn fs rt.arrSetBang (buildArrSetBang rt)
+  fs := setFn fs rt.mkArray (buildMkArray rt)
+  fs := setFn fs rt.baPush (buildBaPush rt)
+  fs := setFn fs rt.taskPure (buildTaskPure rt)
+  fs := setFn fs rt.taskMap (buildTaskMap rt)
+  fs := setFn fs rt.taskBind (buildTaskBind rt)
+  fs := setFn fs rt.mapTask (buildMapTask rt)
+  fs := setFn fs rt.promiseNew (buildPromiseNew rt)
+  fs := setFn fs rt.promiseResolve (buildPromiseResolve rt)
+  fs := setFn fs rt.setStdin (buildSetStd 0 rt.ioGetStdin)
+  fs := setFn fs rt.setStdout (buildSetStd 1 rt.ioGetStdout)
+  fs := setFn fs rt.setStderr (buildSetStd 2 rt.ioGetStderr)
+  fs := setFn fs rt.randomBytes (buildRandomBytes rt)
+  fs := setFn fs rt.strHash buildStrHash
+  fs := setFn fs rt.strIsValidPos buildStrIsValidPos
+  fs := setFn fs rt.nameEq (buildNameEq rt)
+  fs := setFn fs rt.natGcd (buildNatGcd rt)
+  fs := setFn fs rt.regionRead (buildRegionRead rt)
   return fs
 
 end Martel.LeanIr

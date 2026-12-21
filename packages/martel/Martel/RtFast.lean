@@ -148,7 +148,7 @@ def buildArrUsetFast (rt : RtIds) : IrFunc := fastOr 3 rt.arrUsetSlow fun ps lSl
 
 def emitFastRuntime (funcs : Array IrFunc) (rt : RtIds) : Array IrFunc :=
   let mv (fs : Array IrFunc) (fast slow : UInt32) (f : IrFunc) : Array IrFunc :=
-    arrSet (arrSet fs slow.toNat (arrGetD fs fast.toNat {})) fast.toNat f
+    arrSet (setFn fs slow (arrGetD fs fast.toNat {})) fast.toNat f
   let fs := mv funcs rt.alloc rt.allocSlow (buildAllocFast rt)
   let fs := mv fs rt.free rt.freeSlow (buildFreeFast rt)
   let fs := mv fs rt.allocCtor rt.allocCtorSlow (buildAllocCtorFast rt)

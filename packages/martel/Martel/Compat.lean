@@ -402,11 +402,8 @@ def strStartsWith (s pre : String) : Bool :=
   if m > n then false
   else strMatchAt s pre 0 0 m
 
-def u32ArrHash (a : Array UInt32) : UInt64 := Id.run do
-  let mut h : UInt64 := 14695981039346656037
-  for i in [0:a.size] do
-    h := (h ^^^ (arrGetD a i 0).toUInt64) * 1099511628211
-  return h
+def u32ArrHash (a : Array UInt32) : UInt64 :=
+  a.foldl (fun h x => (h ^^^ x.toUInt64) * 1099511628211) 14695981039346656037
 
 instance : FastHash (Array UInt32) := ⟨u32ArrHash⟩
 

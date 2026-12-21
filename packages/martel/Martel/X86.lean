@@ -163,11 +163,11 @@ def emitI32 (v : Int) : AsmM Unit := emitU32 (toU32 v)
 def patch8 (p : Nat) (b : UInt8) : AsmM Unit :=
   modify fun a => { a with code := ⟨aset a.code.data (p - a.base) b⟩ }
 
-def patch32 (p : Nat) (v : UInt32) : AsmM Unit := do
-  patch8 p v.toUInt8
-  patch8 (p + 1) (v >>> 8).toUInt8
-  patch8 (p + 2) (v >>> 16).toUInt8
-  patch8 (p + 3) (v >>> 24).toUInt8
+def patch32 (p : Nat) (v : UInt32) : AsmM Unit :=
+  modify fun a =>
+    let i := p - a.base
+    let d := aset (aset a.code.data i v.toUInt8) (i + 1) (v >>> 8).toUInt8
+    { a with code := ⟨aset (aset d (i + 2) (v >>> 16).toUInt8) (i + 3) (v >>> 24).toUInt8⟩ }
 
 def alignTo (n : Nat) : AsmM Unit := do
   let r := (← here) % n

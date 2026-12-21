@@ -1040,7 +1040,7 @@ def lowerModule (mod0 : Module) (opts : CompileOpts := {}) : Except String Lower
       let roots := (opts.overrides.foldl (fun a ov => a.push ov.name) #[entryName]) ++ opts.pins
       (foldModule mod0 roots).1
     else mod0
-  let mut fnArities : HMap String Nat := {}
+  let mut fnArities : HMap String Nat := .withCap mod1.decls.size
   let mut papTargets : HSet String := {}
   let mut externDecls : Array (String × Array Param × IrType) := #[]
   let mut fdeclIndices : Array Nat := #[]
@@ -1060,7 +1060,7 @@ def lowerModule (mod0 : Module) (opts : CompileOpts := {}) : Except String Lower
   let (rt, funcs0) := RtIds.reserve #[]
   let mut funcs := funcs0
   let mut ro : RodataPool := {}
-  let mut fnIds : HMap String UInt32 := {}
+  let mut fnIds : HMap String UInt32 := .withCap mod1.decls.size
   let mut memoSlots : HMap String UInt32 := {}
   let mut nextMemo : UInt32 := bssMemoBase
   for i in [0:fdeclIndices.size] do
@@ -1147,7 +1147,7 @@ def lowerModule (mod0 : Module) (opts : CompileOpts := {}) : Except String Lower
   let nRt := first.size
   first := first.push mainId.toNat
   first := first.push entryId.toNat
-  let fnIdsNat : HMap String Nat := fnIds.fold (fun m k v => m.insert k v.toNat) {}
+  let fnIdsNat : HMap String Nat := fnIds.fold (fun m k v => m.insert k v.toNat) (.withCap mod1.decls.size)
   let lay := hotOrder mod1 fnIdsNat funcs.size entryName first
   pure {
     funcs, rodata := ro.bytes.toByteArray, bssLen, mainId,

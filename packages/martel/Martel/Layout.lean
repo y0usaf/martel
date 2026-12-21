@@ -53,7 +53,7 @@ def NameFlags.eq (nf : NameFlags) (n : String) : Bool :=
   | none => eqTest n
 
 def nameFlags (m : Module) : NameFlags :=
-  m.decls.foldl (fun h d => h.insert d.name (coldName d.name, eqTest d.name)) {}
+  m.decls.foldl (fun h d => h.insert d.name (coldName d.name, eqTest d.name)) (.withCap m.decls.size)
 
 def coldBody (nf : NameFlags) : FnBody → Bool
   | .unreachable => true
