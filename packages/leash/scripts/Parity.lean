@@ -119,6 +119,74 @@ def jsonCheck (shell : String) (base : System.FilePath) : IO Bool := do
   | some text => pure ((text.splitOn "\"stdout\":\"a\uFFFDb\"").length == 2 && (text.splitOn "\"stderr\":\"e\\n\"").length == 2)
   | none => pure false
 
+def loopCases : List (String × String) :=
+  [ ("while past the old round limit", "i=0; while [ $i -lt 150000 ]; do i=$((i+1)); done; echo \"rc=$? i=$i\""),
+    ("until past the old round limit", "i=0; until [ $i -ge 150000 ]; do i=$((i+1)); done; echo \"rc=$? i=$i\""),
+    ("for past the old round limit", "for ((i=0;i<150000;i++)); do :; done; echo \"rc=$? i=$i\""),
+    ("nested loops past the old round limit", "n=0; for ((i=0;i<3;i++)); do for ((j=0;j<110000;j++)); do n=$((n+1)); done; done; echo $n $i $j"),
+    ("while read past the old round limit", "n=0; seq 1 120000 | { while read -r l; do n=$((n+1)); done; echo $n $l; }"),
+    ("continue past the old round limit", "i=0; while :; do i=$((i+1)); [ $i -lt 120000 ] && continue; break; done; echo $i"),
+    ("timeout stops an endless while", "timeout 1 /proc/$$/exe -c 'while :; do :; done'; echo $?"),
+    ("timeout stops an endless for", "timeout 1 /proc/$$/exe -c 'for ((;;)); do :; done'; echo $?"),
+    ("sequence past the old brace limit", "echo {1..5000} | wc -w; echo {1..3}{1..500} | wc -w"),
+    ("recursion past the old depth", "f() { if [ $1 -gt 0 ]; then f $(($1-1)); else echo bottom; fi; }; f 2000; echo $?") ]
+
+def arithCases : List (String × String) :=
+  [ ("remainder of negatives", "echo $((-7%3)) $((-9%4)) $((7%-3)) $((-7%-3)) $((-6%3))"),
+    ("division truncates", "echo $((-7/3)) $((-7/2)) $((7/-2)) $((-7/-2))"),
+    ("literals wrap", "echo $((18446744073709551615)) $((9223372036854775808)) $((99999999999999999999999)) $((0xffffffffffffffffff))"),
+    ("sums and products wrap", "echo $((9223372036854775807+1)) $((-9223372036854775807-2)) $((3037000500*3037000500)) $((-9223372036854775807-1))"),
+    ("shift counts wrap", "echo $((1<<64)) $((1<<63)) $((1<<65)) $((-1>>70)) $((1<<-1))"),
+    ("unary binds before power", "echo $((-5**2)) $((-2**3)) $((!2**2)) $((2**3**2)) $((3**50)) $((2**64))"),
+    ("minimum divided by minus one", "x=-9223372036854775808; echo $((x/-1)) $((x%-1)) $((-x))"),
+    ("division by zero fails", "((1/0)); echo $?; ((1%0)); echo $?; let 'x=1/0'; echo $?; echo $((0&&1/0)) $((1||1/0))"),
+    ("assignment operators wrap", "x=9223372036854775807; ((x++)); echo $x; ((x/=-1)); echo $x; x=-7; ((x%=4)); echo $x; ((x<<=65)); echo $x; ((x>>=1)); echo $x"),
+    ("let", "let 'x=-7/2' 'y=x*2'; echo $x $y $?; let 0; echo $?; let x+=9223372036854775807; echo $x"),
+    ("for header arithmetic", "for ((i=-7;i/3<0;i++)); do echo $i $((i%3)); done; for ((i=1;i!=0;i<<=16)); do echo $i; done"),
+    ("array subscripts", "a=(1 2 3 4); echo ${a[-7/2]} ${a[-7%3]} ${a[1<<64]}; a[-9%4]=z; echo ${a[*]}; ((a[-7/3]+=5)); echo ${a[*]}"),
+    ("substring arithmetic", "x=abcdefgh; echo ${x: -7/2} ${x: -7%3} ${x:1<<64:-7/2} ${x:7/2:-7%3}"),
+    ("integer variables", "declare -i n; n=-7/2; echo $n; n=-7%3; echo $n; n=9223372036854775807+1; echo $n"),
+    ("test rejects integers out of range", "[ 9223372036854775807 -gt 1 ]; echo $?; [ 9223372036854775808 -gt 1 ]; echo $?; [ x -eq 1 ]; echo $?; test -5 -lt 3; echo $?"),
+    ("wait without arguments", "(exit 14) & wait; echo $?"),
+    ("wait -n", "(exit 14) & wait -n; echo $?; wait -n; echo $?") ]
+
+def loopText : String :=
+  "i=0; while [ $i -lt 1000000 ]; do i=$((i+1)); done; echo \"while rc=$? i=$i\"\n\
+i=0; while [ $i -lt 150000 ]; do i=$((i+1)); done; echo \"while rc=$? i=$i\"\n\
+for ((j=0;j<150000;j++)); do :; done; echo \"for rc=$? j=$j\"\n"
+
+def deepText : String := "k=5; f() { f; }; f\necho \"k=$k rc=$?\"\n"
+
+def loopWant : List String := ["while rc=0 i=1000000", "while rc=0 i=150000", "for rc=0 j=150000"]
+
+def deepWant : List String := ["maximum nesting depth exceeded", "k=5 rc=1"]
+
+def onTerminal (env input : String) : String :=
+  "{ sleep 1; cat " ++ input ++ "; echo exit; sleep 1; } | " ++ env ++ " script -qec '\"$LEASH\" -i' /dev/null"
+
+def sessionModes : List (String × String × List String) :=
+  [ ("loops with -c", "\"$2\" -c '. ./loops' </dev/null", loopWant),
+    ("loops with --repl", "\"$2\" --repl <loops", loopWant),
+    ("loops on a terminal", onTerminal "env -u NO_COLOR" "loops", loopWant),
+    ("loops on a terminal without color", onTerminal "NO_COLOR=1" "loops", loopWant),
+    ("endless recursion with -c", "\"$2\" -c 'f() { f; }; f || echo k=5; echo no'; [ $? = 1 ] && echo 'k=5 rc=1'", deepWant),
+    ("endless recursion in a substitution", "\"$2\" -c 'f() { f; }; echo no >bad$(f)'; [ $? = 1 ] && [ ! -e bad ] && echo 'k=5 rc=1'", deepWant),
+    ("endless recursion on a terminal", onTerminal "env -u NO_COLOR" "deep", deepWant),
+    ("endless recursion on a terminal without color", onTerminal "NO_COLOR=1" "deep", deepWant) ]
+
+def sessionCheck (shell : String) (base : System.FilePath) (run : String) (want : List String) : IO Bool := do
+  let dir := base / "s"
+  if ← dir.pathExists then IO.FS.removeDirAll dir
+  IO.FS.createDirAll dir
+  IO.FS.writeFile (dir / "loops") loopText
+  IO.FS.writeFile (dir / "deep") deepText
+  let script := "cd \"$1\" && export HOME=\"$1\" SHELL=/bin/sh LEASH=\"$2\" && { " ++ run ++ "; } >log 2>&1"
+  let child ← IO.Process.spawn {
+    cmd := "timeout", args := #["-k", "1", "120", "sh", "-c", script, "_", dir.toString, shell] }
+  let _ ← child.wait
+  let log := (String.fromUTF8? (← IO.FS.readBinFile (dir / "log"))).getD ""
+  pure (want.all (fun w => (log.splitOn w).length == 2))
+
 def orphans : String :=
   "for i in 1 2 3 4 5 6 7 8 9 10; do setsid sh -c 'sleep 0.2 & exit 0'; done\n\
 sh -c 'i=0; while [ $i -lt 200 ]; do (true &); i=$((i+1)); done; sleep 1; ps --ppid $1 -o stat= | grep -c Z >>count' _ $$\n\
@@ -144,6 +212,8 @@ def reapCheck (shell : String) (base : System.FilePath) (run : String) (rounds :
   let lines := (count.splitOn "\n").filter (!·.isEmpty)
   pure (lines.length == 2 * rounds && lines.all (· == "0"))
 
+def allCases : List (String × String) := cases ++ loopCases ++ arithCases
+
 def main (args : List String) : IO UInt32 := do
   let some leash := args.head? | do
     IO.eprintln "usage: Parity.lean <leash> [bash]"
@@ -154,7 +224,7 @@ def main (args : List String) : IO UInt32 := do
   IO.FS.createDirAll base
   let mut failed := 0
   try
-    for (name, script) in cases do
+    for (name, script) in allCases do
       let want ← observe base bash script
       let got ← observe base leash script
       if want.1.data != got.1.data || want.2.1 != got.2.1 || want.2.2.data != got.2.2.data then
@@ -173,8 +243,12 @@ def main (args : List String) : IO UInt32 := do
       if !(← reapCheck leash base run rounds) then
         failed := failed + 1
         IO.println s!"FAIL orphans reaped: {name}"
+    for (name, run, want) in sessionModes do
+      if !(← sessionCheck leash base run want) then
+        failed := failed + 1
+        IO.println s!"FAIL {name}"
   finally
     IO.FS.removeDirAll base
-  let total := cases.length + 2 + reapModes.length
+  let total := allCases.length + 2 + reapModes.length + sessionModes.length
   IO.println s!"parity: {total - failed}/{total} passed"
   pure (if failed == 0 then 0 else 1)
