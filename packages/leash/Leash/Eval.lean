@@ -957,13 +957,11 @@ def expandGlobSegs (cwd : String) (isAbs : Bool) (segs0 : List (List Char))
   let segs := if trailing then segs0.dropLast else segs0
   let mut cur := initPaths
   let mut i := 0
-  let mut globbed := false
   for seg in segs do
     i := i + 1
     if seg.isEmpty then
       continue
     if globstar && seg == ['*', '*'] then
-      globbed := true
       let isLast := i == segs.length
       let mut nx : List String := []
       for base in cur do
@@ -976,15 +974,7 @@ def expandGlobSegs (cwd : String) (isAbs : Bool) (segs0 : List (List Char))
     if !(Leash.ShellGlob.hasUnescapedMeta seg || (ext && Leash.ShellGlob.hasExtOp seg)) then
       let lit := String.ofList (Leash.ShellGlob.unescapePat seg)
       cur := cur.map (fun p => if p == "/" then "/" ++ lit else if p.isEmpty then lit else p ++ "/" ++ lit)
-      if globbed then
-        cur ← cur.filterM (fun p => do
-          try
-            let _ ← (System.FilePath.mk (fsOf p)).symlinkMetadata
-            pure true
-          catch _ => pure false)
-        if cur.isEmpty then return []
     else
-      globbed := true
       let patShowDot := seg.head? == some '.'
       let mut nextPaths : List String := []
       for base in cur do
@@ -2381,7 +2371,7 @@ def applyRedirsLoop
     | .heredoc _ body expand =>
       if expand then
         let (cur', expanded) ← expandHd cur body
-        supply cur' expanded
+        if cur'.x.abort.isSome then pure (cur', .error "") else supply cur' expanded
       else
         supply cur body
     | .herestr =>
@@ -3260,6 +3250,7 @@ def leafPost (run : ReplState → SCmd → IO (ReplState × EvalResult)) (supp :
 
 def runTrapCmd (run : ReplState → SCmd → IO (ReplState × EvalResult)) (sig : String)
     (s : ReplState) (res : EvalResult) : IO (ReplState × EvalResult) := do
+  if s.x.abort.isSome then return (s, res)
   match getTrap s sig with
   | none => pure (s, res)
   | some tc =>
@@ -3548,7 +3539,7 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
     | .dq ps => expandPartsFlatFuel f s ps psRefOpt
     | .cmdSub src =>
       let (out, s') ← runCmdSubFuel f s src
-      pure (s', .ok out)
+      pure (s', if s'.x.abort.isSome then .error "" else .ok out)
     | .procSubIn src =>
       let idx ← match psRefOpt with
         | some ref => pure (← ref.get).length
@@ -3562,6 +3553,7 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
           let sub : ReplState := { s with locals := [], localArrays := [], interactiveTty := false }
           let ((subAfter, _), captured) ← captureOut (evalSCmdFuel f sub cmd none)
           pure (keepAbort s subAfter, captured)
+      if s.x.abort.isSome then return (s, .error "")
       try
         IO.FS.writeBinFile path out
         match psRefOpt with
@@ -3819,6 +3811,7 @@ def expandWordFieldsFuel (fuel : Nat) (s : ReplState) (w : SWord)
         | .cmdSub src =>
           let (out, cur') ← runCmdSubFuel f cur src
           cur := cur'
+          if cur.x.abort.isSome then return (cur, .error "")
           segments := splitAndPush segments out
         | .keyed _ _ => pure ()
         | other =>
@@ -3868,6 +3861,7 @@ def runCmdSubFuel (fuel : Nat) (s : ReplState) (src : String) : IO (String × Re
   match fuel with
   | 0 => do pure ("", ← limitHit s)
   | f + 1 => do
+    if s.x.abort.isSome then return ("", s)
     match parseScript src with
     | .error _ => pure ("", s)
     | .ok cmd =>
