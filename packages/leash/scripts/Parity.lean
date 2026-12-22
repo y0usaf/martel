@@ -881,7 +881,42 @@ def keptCases : List (String × String) :=
     ("environment", "export a; ((a=5, 1/0)); sh -c 'echo $a'")] : List (String × String)).map fun (name, line) =>
     ("kept: " ++ name, "a=1; v=(1 2 3); s=hello\n" ++ line ++ "\necho $? $a \"${v[*]}\" \"${!v[*]}\"")
 
-def allCases : List (String × String) := cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases ++ appendCases ++ exitTrapCases ++ arithErrorCases ++ modeCases ++ timeCases ++ processCases ++ quitCases ++ nameCases ++ printfCases ++ quoteCases ++ allexportCases ++ subscriptCases ++ keptCases ++ smallCases ++ readSignalCases ++ errexitCases ++ failedWriteCases ++ noclobberCases ++ ambiguousCases ++ umaskCases ++ wordCases ++ procSubCases.map (fun (name, script) => (name, eachMode script))
+def shown : String := "s() { printf \"%s:\" $#; printf \"[%s]\" \"$@\"; echo; }; "
+
+def operatorCases : List (String × String) :=
+  [ ("each: operator on each parameter", shown ++ "set -- a.c 'b d.c' ''; s \"${@%.c}\"; s ${@%.c}; s x\"${@%.c}\"y; s \"x${@%.c}y\"; s \"${@#a}\"; s \"${@##*.}\" \"${@%%.*}\"; set --; s \"${@%.c}\"; s x\"${@%.c}\"; s \"${*%.c}\""),
+    ("each: operator on each array element", shown ++ "a=(a.c 'b d.c' ''); s \"${a[@]%.c}\"; s ${a[@]%.c}; s x\"${a[@]#a}\"y; s \"${a[@]##*.}\" \"${a[@]%%.*}\"; s \"${a[0]%.c}\" \"${a%.c}\"; a=(); s \"${a[@]%.c}\"; s \"${a[*]%.c}\""),
+    ("each: operator on the values of a map", shown ++ "declare -A m=([k]='v w.c'); s \"${m[@]%.c}\"; s ${m[@]%.c}; s \"${m[*]%.c}\" \"${m[k]%.c}\" \"${m[@]^}\" \"${m[@]@Q}\""),
+    ("each: joined list with an operator", shown ++ "set -- a.c 'b d.c'; a=(\"$@\"); s \"${*%.c}\" \"${a[*]%.c}\"; IFS=:; s \"${*%.c}\" \"${a[*]%.c}\" ${*%.c}; IFS=; s \"${*%.c}\" \"${a[*]#a}\"; IFS=-x; y=\"${*%.c}\"; s \"$y\" \"${a[*]^}\""),
+    ("each: case of each element", shown ++ "set -- ab 'Cd e'; a=(\"$@\"); s \"${@^}\" \"${@^^}\" \"${@,}\" \"${@,,}\"; s \"${a[@]^^[bd]}\" ${a[@],,}; s \"${*^^}\""),
+    ("each: replace in each element", shown ++ "set -- abab 'b a'; s \"${@/a/X}\" \"${@//a/X}\" \"${@/#a/X}\" \"${@/%b/X}\" \"${@//b}\"; s ${@/#/-} \"${@/%/!}\""),
+    ("each: replace in array elements", shown ++ "a=(a.c 'b d.c' b); s \"${a[@]/b/X}\"; s \"${a[@]//[bc]/X}\" \"${a[*]/#/-}\" ${a[@]/%.c/ z}"),
+    ("each: replace in one array element", shown ++ "b=(zxz qxq); i=1; s ${b[i]/x/y} ${b[0]//z} \"${b[i]/#q/a b}\" ${b[-1]/%q/!}; declare -A m=([k]=axa); s ${m[k]/x/y} \"${m[k]//a/b}\""),
+    ("each: quote each element", shown ++ "set -- a \"b 'c\" ''; a=(\"$@\" $'d\\n'); s \"${@@Q}\"; s ${@@Q}; s \"${*@Q}\" \"${a[@]@Q}\" \"${a[3]@Q}\"; x=\"it's\"; s \"${x@Q}\" \"$unset${unset@Q}\""),
+    ("each: change case and escapes by name", shown ++ "set -- 'aB c' 'x\\ty'; a=(\"$@\"); s \"${@@U}\" \"${@@L}\" \"${@@u}\" \"${@@E}\"; s \"${a[@]@U}\" \"${a[*]@E}\" \"${a[1]@E}\""),
+    ("each: prompt text of each element", shown ++ "v='p q'; set -- '$v' '\\$v\\\\ \\101' 'x$(echo hi)'; s \"${@@P}\"; s ${@@P}; a=(\"$@\"); s \"${a[*]@P}\""),
+    ("each: assignments that rebuild a variable", shown ++ "set -- a 'b c'; a=(\"$@\"); x=\"it's\"; declare -r x; declare -A m=([k]=v); s \"${@@A}\"; s \"${*@A}\" \"${a[*]@A}\" \"${x@A}\" \"${m[*]@A}\" \"${a[1]@A}\"; s \"${a[@]@A}\"; s \"$unset${unset@A}\""),
+    ("each: attributes of each element", shown ++ "a=(1 2); declare -r r=1; declare -x e=2; declare -A m=([k]=v); s \"${a[@]@a}\" \"${r@a}\" \"${e@a}\" \"${m[@]@a}\" \"${a@a}\" \"${unset@a}\"; set -- 1 2; s \"${@@a}\""),
+    ("each: operators in loops, arrays and redirects", shown ++ "a=('a 1' b1); for i in \"${a[@]%1}\"; do s \"$i\"; done; for i in ${a[@]%1}; do s \"$i\"; done; b=(x\"${a[@]%1}\"y ${a[@]#a}); s \"${b[@]}\"; set -- outx; echo hi > ${@%x}; cat < \"${@%x}\""),
+    ("each: an operand is expanded once and in order", shown ++ "n=0; a=(xx xy xx); s \"${a[@]/$((n+=1))/$((n+=1))}\" $n; s \"${a[@]/x/$((n+=1))}\" $n; s \"${a[@]%$((n+=1))}\" $n; s \"${none[@]%$((n+=1))}\" $n; s \"${a[n-=5]%$((n+=1))}\" $n"),
+    ("each: quoted characters in an operand are plain", shown ++ "x='a*b*c'; p='*'; s \"${x%\"*\"c}\" \"${x/\"*\"/Q}\" \"${x//'*'/Q}\" \"${x//\"$p\"/z}\" \"${x/$p/z}\" \"${x#a\\*}\"; a=('a*' 'b*'); s \"${a[@]%\"*\"}\"; x=$'a\\nb'; s \"${x//$'\\n'/ }\""),
+    ("each: the match in a replacement", shown ++ "x=abc; r='<&>'; s \"${x/b/<&>}\" \"${x//?/&&}\" \"${x/b/\\&}\" \"${x/b/\"&\"}\" \"${x/b/$r}\" \"${x/b/\"$r\"}\"; a=(ab b); s \"${a[@]/b/[&]}\""),
+    ("each: a slash as the pattern", shown ++ "x=/a/b; s \"${x////_}\" \"${x//\\//_}\" \"${x/\\//_}\" \"${x///}\" \"${x/#\\//_}\""),
+    ("each: brace inside an expansion", shown ++ "x='a}b{c'; s \"${x#*{}\" \"${x%\\}*}\" \"${x:+{}}\""),
+    ("each: a letter that is no operator", shown ++ "echo a; if false; then echo \"${x@Z}\"; fi; echo b; x=1; echo \"${x@Z}\"; echo c"),
+    ("slices joined with the first separator", shown ++ "a=(p 'q r' s); set -- \"${a[@]}\"; IFS=-; s \"${a[*]:1}\" \"${*:2}\" \"x${*:1:2}y\"; y=${*:2}; s \"$y\"; IFS=; s \"${*:2}\"; unset IFS; s \"${*:2}\""),
+    ("single quotes in a quoted default", shown ++ "s \"${x:-'q r'}\" \"${x-a'b c'd}\" \"${x:-'}'}\" \"${x:-\"'\"}\" \"${x:-'\"q\"'}\" \"${x:-${z:-'k'}}\"; y=1; s \"${y:+'q r'}\" ${x:-'q r'}; s \"${x:='z w'}\" \"$x\""),
+    ("backslashes in a quoted default", shown ++ "s \"${x:-a\\ b}\" \"${x:-\\a}\" \"${x:-\\$}\" \"${x:-\\}}\" \"${x:-\\\\}\" \"${x:-\\\"}\" ${x:-a\\ b}"),
+    ("single quotes in a default in a here-document", shown ++ "cat <<END\n${x:-'q r'} ${x:-\"q r\"} ${x:-\\}}\nEND\n"),
+    ("home directories as arguments", shown ++ "s ~ ~/x ~root ~root/x ~nosuchuser ~nosuchuser/x \"~\" \\~ ~\"root\" a~ ~root:x k=~/x k=a:~root; HOME=; s ~ ~/x; HOME=/h; s ~/x; unset HOME; s ~/x"),
+    ("home directories in assignments", shown ++ "y=~root; s \"$y\"; y=a:~/b:~root/c:~nosuchuser; s \"$y\"; y=\"a\":~/b; s \"$y\"; y=a:\"~/b\"; s \"$y\"; y=a:\\~; s \"$y\"; export y=~/b:~; s \"$y\"; f() { local y=~/c; s \"$y\"; }; f; y=a; y+=:~/b; s \"$y\"; a[1]=q:~/z; s \"${a[@]}\"; y=c:~/d env | grep ^y="),
+    ("home directories in defaults", shown ++ "y=${x:-~/b}; s \"$y\"; y=${x:-a:~root}; s \"$y\"; y=\"${x:-~/b}\"; s \"$y\"; s ${x:-~root/b} \"${x:-~root}\" ${x:-~nosuchuser} ${x:-a:~/b}; v=1; y=${v:+~}; s \"$y\"; s ${x:=~root}"),
+    ("current and last directory", shown ++ "cd /; cd /usr; s ~+ ~+/x ~- ~-/x \"~+\"; y=~+:~-; s \"$y\" ${x:-~+}; unset OLDPWD; s ~-"),
+    ("home directories in redirects", shown ++ "HOME=$PWD; echo hi > ~/out; cat < ~+/out; cat < ${x:-~/out}; cat < ~nosuchuser/out; echo $?"),
+    ("read with named variables", shown ++ "for v in a:b a::b ' a : b ' ''; do IFS=' :' read -r p q <<< \"$v\"; s \"$p\" \"$q\"; IFS=: read p q t <<< \"$v\"; s \"$p\" \"$q\" \"$t\"; done"),
+    ("names that start alike", shown ++ "pfa=1; pfb=2; s ${!pf@} \"${!pf@}\" \"${!pf*}\" \"${!nosuch@}\"; IFS=-; s \"${!pf*}\"") ]
+
+def allCases : List (String × String) := cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases ++ appendCases ++ exitTrapCases ++ arithErrorCases ++ modeCases ++ timeCases ++ processCases ++ quitCases ++ nameCases ++ printfCases ++ quoteCases ++ allexportCases ++ subscriptCases ++ keptCases ++ smallCases ++ readSignalCases ++ errexitCases ++ failedWriteCases ++ noclobberCases ++ ambiguousCases ++ umaskCases ++ wordCases ++ operatorCases ++ procSubCases.map (fun (name, script) => (name, eachMode script))
 
 def interruptCases : List (String × String × String) :=
   [ ("external command", "sleep @", "130"),

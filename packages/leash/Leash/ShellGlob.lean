@@ -179,7 +179,7 @@ def trimPrefixChars (longest : Bool) (pat v : List Char) (ext : Bool := false) :
   | some k => v.drop k
   | none => v
 
-def replaceChars (all : Bool) (pat rep v : List Char) (ext : Bool := false) : List Char :=
+def replaceChars (all : Bool) (pat : List Char) (rep : List Char → List Char) (v : List Char) (ext : Bool := false) : List Char :=
   let lit := if hasUnescapedMeta pat || (ext && hasExtOp pat) then none else some (unescapePat pat)
   let rec go (fuel : Nat) (cs : List Char) (acc : List Char) (done : Bool) : List Char :=
     match fuel with
@@ -194,7 +194,7 @@ def replaceChars (all : Bool) (pat rep v : List Char) (ext : Bool := false) : Li
             | some l => if l.isPrefixOf cs then some l.length else none
             | none => ((List.range cs.length).reverse.map (· + 1)).find? (fun k => globMatchChars pat (cs.take k) ext)
           match hit with
-          | some k => go f (cs.drop k) (rep.reverseAux acc) (!all)
+          | some k => go f (cs.drop k) ((rep (cs.take k)).reverseAux acc) (!all)
           | none => go f rest (c :: acc) false
   if pat.isEmpty then v else go (v.length + 1) v [] false
 
@@ -244,23 +244,24 @@ theorem globMatch_lit_exact (s : String) (h : ∀ c ∈ s.toList, isGlobMeta c =
   unfold globMatch globMatchChars
   exact globFuel_lit_exact s.toList _ (by omega) h
 
-def replaceModeChars (mode : Nat) (all : Bool) (pat rep v : List Char) (ext : Bool := false) : List Char :=
+def replaceModeChars (mode : Nat) (all : Bool) (pat : List Char) (rep : List Char → List Char) (v : List Char) (ext : Bool := false) : List Char :=
   if mode == 1 then
-    if pat.isEmpty then rep ++ v
+    if pat.isEmpty then rep [] ++ v
     else
       let n := v.length
       match ((List.range n).reverse.map (· + 1)).find? (fun k => globMatchChars pat (v.take k) ext) with
-      | some k => rep ++ v.drop k
+      | some k => rep (v.take k) ++ v.drop k
       | none =>
-        if globMatchChars pat [] ext then rep ++ v else v
+        if globMatchChars pat [] ext then rep [] ++ v else v
   else if mode == 2 then
-    if pat.isEmpty then v ++ rep
+    if pat.isEmpty then v ++ rep []
     else
       let n := v.length
       match (List.range n).find? (fun k => globMatchChars pat (v.drop k) ext) with
-      | some k => v.take k ++ rep
+      | some k => v.take k ++ rep (v.drop k)
       | none =>
-        if globMatchChars pat [] ext then v ++ rep else v
+        if globMatchChars pat [] ext then v ++ rep [] else v
+  else if v.isEmpty && !pat.isEmpty && globMatchChars pat [] ext then rep []
   else
     replaceChars all pat rep v ext
 
@@ -291,20 +292,20 @@ theorem caseModStr_upper_first : caseModStr "^" "hello" = "Hello" := by decide
 
 theorem caseModStr_lower_first : caseModStr "," "HELLO" = "hELLO" := by decide
 
-theorem replaceModeChars_prefix_empty (rep v : List Char) :
-    replaceModeChars 1 false [] rep v = rep ++ v := by
+theorem replaceModeChars_prefix_empty (rep : List Char → List Char) (v : List Char) :
+    replaceModeChars 1 false [] rep v = rep [] ++ v := by
   simp [replaceModeChars]
 
-theorem replaceModeChars_suffix_empty (rep v : List Char) :
-    replaceModeChars 2 false [] rep v = v ++ rep := by
+theorem replaceModeChars_suffix_empty (rep : List Char → List Char) (v : List Char) :
+    replaceModeChars 2 false [] rep v = v ++ rep [] := by
   simp [replaceModeChars]
 
 theorem replaceChars_lit_first :
-    String.ofList (replaceChars false "foo".toList "bar".toList "foo_foo".toList) = "bar_foo" := by
+    String.ofList (replaceChars false "foo".toList (fun _ => "bar".toList) "foo_foo".toList) = "bar_foo" := by
   decide
 
 theorem replaceChars_lit_all :
-    String.ofList (replaceChars true "foo".toList "bar".toList "foo_foo".toList) = "bar_bar" := by
+    String.ofList (replaceChars true "foo".toList (fun _ => "bar".toList) "foo_foo".toList) = "bar_bar" := by
   decide
 
 theorem globMatch_empty_empty : globMatch "" "" = true := by
