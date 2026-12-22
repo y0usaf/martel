@@ -291,7 +291,25 @@ def killCases : List (String × String) :=
     ("kill process group", "for a in '-TERM' '-s KILL --' '--'; do setsid sleep 9 & p=$!; sleep 0.2; kill $a -$p; wait $p; echo \"$a $?\"; done"),
     ("kill refuses unknown signals", "sleep 0.3 & p=$!; kill -NOPE $p 2>/dev/null; echo $?; kill -s NOPE $p 2>/dev/null; echo $?; wait $p; echo $?") ]
 
-def allCases : List (String × String) := cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases
+def appendCases : List (String × String) :=
+  [ ("append to a variable", "s=a; s+=b; echo $s; unset v; v+=b; echo \"[$v]\"; s+=; s+=\"c d\"; s+=$s; echo \"$s\"; s=a; s+=b s+=c t=$s; echo $s $t"),
+    ("append keeps the export", "export s=a; s+=b; sh -c 'echo $s'; t=1; t+=2; sh -c 'echo \"[$t]\"'"),
+    ("append for one command", "s=a; s+=b sh -c 'echo $s'; echo $s; export s; s+=b s+=c sh -c 'echo $s'; echo $s; s+=b :; echo $s"),
+    ("prefix for a function", "f() { echo \"$s$t\"; s=c; }; s=a; s=b f; echo $s; s+=b t=z f; echo \"$s[$t]\"; s+=b eval 'echo $s'; echo $s"),
+    ("append in export and readonly", "export s=a; export s+=b n+=c; sh -c 'echo $s $n'; r=a; readonly r+=b; echo $r"),
+    ("append in declare", "declare s=a t; declare s+=b t+=c; typeset s+=d; echo $s $t; v=1; declare -x v+=2; sh -c 'echo $v'"),
+    ("append in local", "s=x; f() { local s+=b; echo $s; local s+=c; echo $s; s+=d; echo $s; }; f; echo $s; g() { s+=y; declare -g s+=z; }; g; echo $s"),
+    ("append to an integer", "declare -i n=5; n+=3*2; echo $n; n+=-3; echo $n; declare n+=n; echo $n; n+=2 sh -c 'echo \"[$n]\"'; m=5; declare -i m+=4; echo $m"),
+    ("append to array elements", "a=(x y); a[1]+=z; a[5]+=q; a+=w; a[-1]+=e; echo ${a[@]} ${!a[@]}; s=x; s+=(y z); echo ${s[@]} ${#s[@]}"),
+    ("append in array literals", "a=(1 2); a+=([0]+=5 [1]+=6 7); echo ${a[@]}; a=([0]+=5); echo ${a[@]}; declare -ia n=(1+1 3); n+=(3+4); n[1]+=3; echo ${n[@]}"),
+    ("append to associative arrays", "declare -A m=([k]=v); m[k]+=w; m[a b]+=q; m+=([j]=1 [k]+=z); m+=0; echo ${m[k]} \"${m[a b]}\" ${m[j]} ${m[0]}"),
+    ("append to a readonly variable", "readonly r=1; r+=2 true; echo $? $r; r+=2 sh -c 'echo \"[$r]\"'; export r+=2; echo $?; declare r+=2; echo $? $r; r+=2; echo no"),
+    ("append to a readonly array", "readonly -a r=(1); echo ${r[0]}; r+=(2); echo no"),
+    ("append through a nameref", "declare -n p=v; v=a; p+=b; echo $p $v; p+=c sh -c 'echo $v'; declare p+=d; echo $v; export p+=e; sh -c 'echo $v'; declare -n q=a; a=(1 2); q+=(3); q[1]+=4; echo ${a[@]}"),
+    ("append look-alikes", "s=a; \"s+=b\"; echo $? $s; echo s+=b; 1s+=b; echo $?; s++=b; echo $?; echo $s"),
+    ("append status and tilde", "s=a; s+=$(echo b; exit 3); echo $? $s; s=; s+=~; [ \"$s\" = ~ ] && echo home; (s=q; s+=w; echo $s); for i in 1 2; do t+=\" $i\"; done; echo \"$t\"") ]
+
+def allCases : List (String × String) := cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases ++ appendCases
 
 def interruptCases : List (String × String × String) :=
   [ ("external command", "sleep @", "130"),

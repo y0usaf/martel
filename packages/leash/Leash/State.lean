@@ -516,14 +516,19 @@ def arrayKeyList (s : ReplState) (name : String) : List String :=
 def assignAssocElem (s : ReplState) (name k v : String) : ReplState :=
   setAssocArr s name (assocSet 1024 k v ((getAssocArr s name).getD []))
 
+def arrayBase (s : ReplState) (name : String) : SparseArray :=
+  match getArray s name with
+  | some arr => arr
+  | none => ((getShellVar s name).map (fun v => [(0, v)])).getD []
+
 def appendArrayList (s : ReplState) (name : String) (xs : List String) : ReplState :=
-  let cur := (getArray s name).getD []
+  let cur := arrayBase s name
   let start := match sparseMaxIdx cur with | none => 0 | some mx => mx + 1
   let added := (List.range xs.length).zip xs |>.map (fun (i, v) => (start + i, v))
   setArraySparse s name (cur ++ added)
 
 def setArrayElem (s : ReplState) (name : String) (idx : Int) (val : String) : Option ReplState :=
-  let cur := (getArray s name).getD []
+  let cur := arrayBase s name
   match sparseResolveIdx cur idx with
   | none => none
   | some n => some (setArraySparse s name (insertSparseElem n val cur))

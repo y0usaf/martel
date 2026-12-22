@@ -56,7 +56,7 @@ inductive SPart where
   | procSubOut (src : String)
   | arith (ps : List SPart)
   | tilde (user : String)
-  | keyed (idx : List SPart) (val : List SPart)
+  | keyed (idx : List SPart) (val : List SPart) (append : Bool := false)
   deriving Inhabited
 
 abbrev SWord := List SPart

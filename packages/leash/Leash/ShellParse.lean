@@ -1494,12 +1494,15 @@ def splitAssignEq (s : String) : Option (String × String) :=
     | c :: rest => go (c :: acc) rest
   go [] s.toList
 
+def appendName (k : String) : Option String :=
+  if k.back == '+' then some (k.dropEnd 1).toString else none
+
 def splitAssignWord (w : SWord) : Option (String × SWord) :=
   match w with
   | .lit s :: rest =>
     match splitAssignEq s with
     | some (k, v) =>
-      if isValidVarName k then
+      if isValidVarName ((appendName k).getD k) then
         let tail := if v.isEmpty then rest else .lit v :: rest
         some (k, expandAssignTilde tail)
       else none
@@ -1963,14 +1966,16 @@ def parseArrayElems (fuel : Nat) (st : PSt) : Except SynErr (List SWord × PSt) 
         else
           match scanBracketExprF fuel (pAdv s) with
           | .ok (idxPs, sR) =>
-            if pPeek sR != some '=' then none
+            let app := pPeek sR == some '+'
+            let sE := if app then pAdv sR else sR
+            if pPeek sE != some '=' then none
             else
-              let sV := pAdv sR
+              let sV := pAdv sE
               match pPeek sV with
-              | none | some ' ' | some '\t' | some '\n' | some ')' => some ([.keyed idxPs []], sV)
+              | none | some ' ' | some '\t' | some '\n' | some ')' => some ([.keyed idxPs [] app], sV)
               | _ =>
                 match readSWord sV with
-                | .ok (vw, s2) => some ([.keyed idxPs vw], s2)
+                | .ok (vw, s2) => some ([.keyed idxPs vw app], s2)
                 | .error _ => none
           | .error _ => none
       match keyed with
@@ -2031,7 +2036,8 @@ def tryParseArrSimple (fuel : Nat) (sInit : PSt) : Except SynErr (Option (SCmd �
         let (rs, sEnd) ← parseTrailingRedirs sAfterV
         return some (wrapRedirs (.arrElemAssign arrName idxPs vw false) rs, sEnd)
       else if pPeek sAfterR == some '+' && pPeekAt sAfterR 1 == some '=' then
-        let (vw, sAfterV) ← readSWord (pAdv sAfterR 2)
+        let sVal := pAdv sAfterR 2
+        let (vw, sAfterV) ← if (pPeek sVal).all isWordBreak then pure ([], sVal) else readSWord sVal
         let (rs, sEnd) ← parseTrailingRedirs sAfterV
         return some (wrapRedirs (.arrElemAssign arrName idxPs vw true) rs, sEnd)
       else pure ()
@@ -2039,7 +2045,7 @@ def tryParseArrSimple (fuel : Nat) (sInit : PSt) : Except SynErr (Option (SCmd �
   | none => pure ()
   match peekWordLit sInit with
   | some (kw, sAfterKw) =>
-    if kw == "local" || kw == "declare" || kw == "typeset" then
+    if kw == "local" || kw == "declare" || kw == "typeset" || kw == "readonly" || kw == "export" then
       let mut dcur := sAfterKw
       let mut flags : List String := []
       let mut items : List (String × Bool × Option (List SWord)) := []
