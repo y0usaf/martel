@@ -10,6 +10,7 @@ import Leash.ShellBrace
 import Leash.ShellRegex
 import Leash.FastScan
 import Leash.Sys
+import Leash.Proven
 
 namespace Leash.Eval
 
@@ -869,9 +870,10 @@ def spawnExternal (s : ReplState) (cmdEnv : List (String × String))
       | .error e => return errRes s!"{cmd}: {e}" 126
       | .ok _ => pure ()
   | none => pure ()
-  match ← findInPathExt cmdEnv cmd s.sandboxRoot s.cwd with
+  let proven ← match ← findInPathExt cmdEnv cmd s.sandboxRoot s.cwd with
   | none => return errRes s!"leash: {cmd}: not found\n" 127
   | some resolved =>
+    let proven ← if s.sandboxRoot.isSome then pure none else (·.1) <$> Proven.program cmdEnv cmd resolved args
     let isD ← try (System.FilePath.mk resolved).isDir catch _ => pure false
     if isD then
       return errRes s!"leash: {cmd}: is a directory\n" 126
@@ -882,12 +884,13 @@ def spawnExternal (s : ReplState) (cmdEnv : List (String × String))
     if s.x.execTail && s.traps.isEmpty then
       (← IO.getStdout).flush
       restoreQuit s
-      execReplace resolved (cmd :: args) (cmdEnv.map (fun (k, v) => k ++ "=" ++ v)) (workDir s)
+      execReplace (proven.getD resolved) (cmd :: args) (cmdEnv.map (fun (k, v) => k ++ "=" ++ v)) (workDir s)
+    pure proven
   let (runCmd, runArgs) :=
     if hasRaw cmd || args.any hasRaw || cmdEnv.any (fun (_, v) => hasRaw v) then
       ("sh", ["-c", rawExecScript cmd args cmdEnv])
     else
-      (cmd, args)
+      (proven.getD cmd, args)
   try
     (← IO.getStdout).flush
     let hidden := hidesQuit s
