@@ -2618,19 +2618,19 @@ def redirInstall (saved : IO.Ref (List (UInt32 × Option UInt32))) (source : UIn
   closeFd source
 
 def redirOpen (saved : IO.Ref (List (UInt32 × Option UInt32))) (s : ReplState) (target : String)
-    (how : Except IO.FS.Mode FileRules.Ask) (targets : List UInt32) : IO (Except String Unit) := do
-  let resolved ← if how matches .error .read then resolveSandboxPath s target else resolveWritePath s target
+    (how : Option IO.FS.Mode) (permissions : Nat) (targets : List UInt32) : IO (Except String Unit) := do
+  let resolved ← if how matches some .read then resolveSandboxPath s target else resolveWritePath s target
   match resolved with
   | .error e => pure (.error e)
   | .ok full =>
     try
-      let source ← match (match how with | .error mode => some mode | .ok o => FileRules.modeFor o.1) with
+      let source ← match how with
         | some mode => do
           if mode matches .readWrite then
             if !(← System.FilePath.pathExists full) then IO.FS.writeFile full ""
           openHigh full mode
         | none => do
-          let fd ← pathCall full fun p => Posix.syscall6 2 p 0o2000001 (match how with | .ok o => USize.ofNat o.1.mode | .error _ => 0) 0 0 0
+          let fd ← pathCall full fun p => Posix.syscall6 2 p 0o2000001 (USize.ofNat permissions) 0 0 0
           if fd > 0x7fffffff then
             throw (match (0 - fd).toNat with
               | 2 => .noFileOrDirectory full 2 ""
@@ -2667,15 +2667,15 @@ def applyRedirsLoop
       match ← resolveWritePath s p with
       | .error _ => pure .missing
       | .ok full => try pure (if (← System.FilePath.metadata full).type matches .file then .regular else .other) catch _ => pure .missing
-    opens := fun (r, _) o =>
-      redirOpen saved s o.1.path (.ok o) (match o.1.which, r.fd with | .both, _ => [1, 2] | _, 1 => [1] | _, 2 => [2] | _, fd => [UInt32.ofNat fd])
-    again := fun (r, _) w => do
+    opens := fun r o =>
+      redirOpen saved s o.1.path (FileRules.modeFor o.1) o.1.mode (match o.1.which, r.fd with | .both, _ => [1, 2] | _, 1 => [1] | _, 2 => [2] | _, fd => [UInt32.ofNat fd])
+    again := fun r w => do
       let fd := match w with | .both => 1 | _ => UInt32.ofNat r.fd
       try pure (if (← System.FilePath.metadata (fdPath fd)).type matches .file then .regular else .other) catch _ => pure .regular
     join := fun a b => duplicate saved (match a with | .out => 1 | .err => 2) (match b with | .out => 1 | .err => 2)
-    why := fun (r, words) _ => fun
+    why := fun r file => fun
       | some p => s!"{p}: cannot overwrite existing file"
-      | none => ambiguous r words } s.x.noclobber (fun (cur : ReplState) (r : SRedir) => do
+      | none => ambiguous r file.words } s.x.noclobber (fun (cur : ReplState) (r : SRedir) => do
     let fd := UInt32.ofNat r.fd
     let supply := fun (st : ReplState) (text : String) => do
       try
@@ -2702,10 +2702,10 @@ def applyRedirsLoop
         return (cur, .settled (.ok ()))
       | .dupOut n | .dupIn n =>
         match r.fd, n with
-        | 1, 1 => return (cur, .step (.join .out .out) (r, []))
-        | 1, 2 => return (cur, .step (.join .out .err) (r, []))
-        | 2, 1 => return (cur, .step (.join .err .out) (r, []))
-        | 2, 2 => return (cur, .step (.join .err .err) (r, []))
+        | 1, 1 => return (cur, .step (.join .out .out) r)
+        | 1, 2 => return (cur, .step (.join .out .err) r)
+        | 2, 1 => return (cur, .step (.join .err .out) r)
+        | 2, 2 => return (cur, .step (.join .err .err) r)
         | _, _ => return (cur, .settled (← duplicate saved fd (UInt32.ofNat n)))
       | .inp => pure (.error .read)
       | .inout => pure (.error .readWrite)
@@ -2719,9 +2719,9 @@ def applyRedirsLoop
     | .error e => pure (cur', .settled (.error (tagExpansion e)))
     | .ok words =>
       match how, words with
-      | .error mode, [path] => pure (cur', .settled (← redirOpen saved cur' path (.error mode) [fd]))
+      | .error mode, [path] => pure (cur', .settled (← redirOpen saved cur' path (some mode) 0 [fd]))
       | .error _, _ => pure (cur', .settled (.error (ambiguous r words)))
-      | .ok (both, op), _ => pure (cur', .step (.file ⟨if both then .both else if r.fd == 2 then .err else .out, op, words⟩) (r, words))) s redirs
+      | .ok (both, op), _ => pure (cur', .step (.file ⟨if both then .both else if r.fd == 2 then .err else .out, op, words⟩) r)) s redirs
 
 def emitRes (r : ReplState × EvalResult) (argv : List String := []) : IO (ReplState × EvalResult) := do
   if r.2.stdout.isEmpty && r.2.stderr.isEmpty && r.2.mixed.isEmpty then return r
