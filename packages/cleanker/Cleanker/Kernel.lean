@@ -30,6 +30,8 @@ structure Kit where
   watches : IO.Ref (List (Nat × USize))
   hand : IO.Ref (Option USize)
   broken : IO.Ref Bool
+  list : IO.Ref (Option USize)
+  left : IO.Ref Bool
 
 def room : Nat := 65536
 
@@ -283,11 +285,94 @@ def openKit : IO Kit := do
   let reader ← IO.FS.Handle.mk s!"/proc/self/fd/{source}" .read
   let nowhere : Home := ⟨0, 0⟩
   return ⟨page, sink, source, writer, reader, run, ← IO.mkRef 0, ← IO.mkRef ("", nowhere), ← IO.mkRef (nowhere, 0), ← IO.mkRef [], ← IO.mkRef [],
-    ← IO.mkRef none, ← IO.mkRef false⟩
+    ← IO.mkRef none, ← IO.mkRef false, ← IO.mkRef none, ← IO.mkRef false⟩
 
 structure Desk where
   hands : Hands
   limit : Limit
+  kit : Option Kit
+
+def openPath (k : Kit) (path : String) (flags : USize) : IO USize := do
+  let text := path.toUTF8.push 0
+  if text.size > room then throw stuck
+  put k text
+  sys 257 (0 - 100) k.page flags 0o600
+
+def listFolder : IO String := do
+  let home := Sys.joinPath (← Sys.home) ".local/state"
+  let state := (← IO.getEnv "XDG_STATE_HOME").getD ""
+  return Sys.joinPath (if state.isEmpty then home else state) "cleanker"
+
+def isRun (s : String) : Bool :=
+  let cs := s.toList
+  cs.length = 42 && cs.take 10 == ".cleanker-".toList && (cs.drop 10).all fun c => c.isDigit || ('a' ≤ c && c ≤ 'f')
+
+def madeBy (run s : String) : Bool :=
+  let mark := run.toList ++ ['-']
+  let count := s.toList.drop mark.length
+  s.toList.take mark.length == mark && !count.isEmpty && count.all Char.isDigit
+
+def noteFolders (k : Kit) (edits : List Edit) : IO Unit := do
+  let fd ← match ← k.list.get with
+    | some fd => pure fd
+    | none =>
+      let dir ← listFolder
+      IO.FS.createDirAll dir
+      let fd ← openPath k (Sys.joinPath dir k.run.1) 0o2400302
+      if failed fd then throw stuck
+      k.list.set (some fd)
+      if failed (← sys 73 fd 2) then throw stuck
+      pure fd
+  let folders := edits.foldl (fun acc e => if acc.head? == some e.folder then acc else e.folder :: acc) []
+  let text := folders.foldl (fun b f => b ++ f.toUTF8.push 0) .empty
+  if let .ok n ← writeFrom k fd text 0 (text.size / room + 1) then
+    if n = text.size then return
+  throw stuck
+
+def dropList (k : Kit) : IO Unit := do
+  if (← k.list.get).isSome && !(← k.left.get) then let _ ← Sys.removeFile (Sys.joinPath (← listFolder) k.run.1)
+
+def sweepFolder (k : Kit) (run folder : String) : IO (Nat × Bool) := do
+  match ← openFolder k folder with
+  | .error e => return (0, e = 2)
+  | .ok home =>
+    let me := (← sys 107).toNat
+    let mut gone := 0
+    let mut done := true
+    for entry in ← (System.FilePath.mk s!"/proc/self/fd/{← folderOf k home}").readDir do
+      if !madeBy run entry.fileName then continue
+      let some name := nameOf entry.fileName | continue
+      let .ok facts ← peek k ⟨home, name⟩ | done := false; continue
+      if facts.kind ≠ .regular || facts.rights.owner ≠ me then continue
+      match ← perform k (.remove ⟨home, name⟩) with
+      | .ok _ => gone := gone + 1
+      | .error _ => done := false
+    return (gone, done)
+
+def sweepList (k : Kit) (path run : String) (fd : USize) : IO Nat := do
+  if failed (← sys 73 fd 6) then return 0
+  let .ok text ← readRest k fd .empty 65536 | return 0
+  if text.isEmpty then return 0
+  let mut gone := 0
+  let mut done := true
+  for folder in Sys.splitNul (Sys.utf8 text) do
+    let (n, ok) ← try sweepFolder k run folder catch _ => pure (0, false)
+    letGo k
+    gone := gone + n
+    done := done && ok
+  if done then let _ ← Sys.removeFile path
+  return gone
+
+def sweep (k : Kit) : IO Nat := do
+  let dir ← listFolder
+  let mut gone := 0
+  for entry in ← (try (System.FilePath.mk dir).readDir catch _ => pure #[]) do
+    if !isRun entry.fileName then continue
+    let path := Sys.joinPath dir entry.fileName
+    let fd ← openPath k path 0o2400002
+    if failed fd then continue
+    gone := gone + (← try sweepList k path entry.fileName fd finally let _ ← sys 3 fd)
+  return gone
 
 def closed (code : Nat) : Hands where
   enter _ := pure (.error code)
@@ -299,9 +384,9 @@ def openDesk : BaseIO Desk := do
   let opened ← EIO.toBaseIO do
     let kit ← openKit
     if failed (← sys 302 0 7 0 kit.page) then throw stuck
-    return Desk.mk (hands kit) ⟨16384, (number (← get kit 0 8) 0 8).toNat / 4, 134217728⟩
+    return Desk.mk (hands kit) ⟨16384, (number (← get kit 0 8) 0 8).toNat / 4, 134217728⟩ (some kit)
   match opened with
   | .ok desk => return desk
-  | .error _ => return ⟨closed 5, ⟨16384, 1, 134217728⟩⟩
+  | .error _ => return ⟨closed 5, ⟨16384, 1, 134217728⟩, none⟩
 
 end Cleanker.Kernel

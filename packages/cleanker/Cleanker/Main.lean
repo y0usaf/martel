@@ -129,7 +129,13 @@ def apply (repo : String) (o : Opts) (desk : Option Kernel.Desk) (code0 : UInt32
     let edits := todo.toList
     let mut saved : Array Bool := #[]
     if let some k := desk then
+      if let some kit := k.kit then
+        if !edits.isEmpty then
+          try Kernel.noteFolders kit edits
+          catch _ => eprint "cleanker: no list of this run could be kept, so if it is stopped its temporary files stay"
       let saves ← Save.saveAll k.hands k.limit edits
+      if let some kit := k.kit then
+        if saves.1.any (·.2.tempLeft) then kit.left.set true
       let told := (Save.reporter saves.1 code).1
       for line in told.1 do eprint line
       code := told.2
@@ -478,6 +484,10 @@ def runMain (argv : List String) : IO UInt32 := do
       return 0
     let dry := a.cmd == "dry-run"
     let desk ← if dry || a.check then pure none else some <$> Kernel.openDesk
+    let kit := desk.bind (·.kit)
+    if let some k := kit then
+      let gone ← try Kernel.sweep k catch _ => pure 0
+      if gone > 0 then eprint ("cleanker: removed " ++ toString gone ++ " temporary file(s) that a stopped run left behind")
     let mut code : UInt32 := 0
     let mut total : Array (String × Nat) := #[]
     for path in repos do
@@ -497,6 +507,7 @@ def runMain (argv : List String) : IO UInt32 := do
         if k == "skip-not-enrolled" || k == "skip-explicit-off" then
           say ("   skipped: " ++ String.ofList (k.toList.drop 5) ++ " (use --force to override)")
       total := n.foldl (fun acc (k, v) => addCount acc k v) total
+    if let some k := kit then Kernel.dropList k
     if dry then say "(dry run; nothing written)"
     say ("total " ++ dictRepr total)
     if a.check && total.any (fun (k, _) => k == "strip" || k == "rm-md" || startsWith k "rm-test" || k == "test-wiring") then
@@ -505,4 +516,7 @@ def runMain (argv : List String) : IO UInt32 := do
 
 end Cleanker.Main
 
-def main (args : List String) : IO UInt32 := Cleanker.Main.runMain args
+def main (args : List String) : IO UInt32 := do
+  try Cleanker.Main.runMain args catch e =>
+    Cleanker.Sys.eprint ("cleanker: " ++ toString e)
+    return 1
