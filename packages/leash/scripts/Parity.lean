@@ -283,6 +283,60 @@ def lateCheck (shell : String) (base : System.FilePath) : IO Bool := do
 
 def allCases : List (String × String) := cases ++ jobCases ++ loopCases ++ arithCases
 
+def interruptCases : List (String × String × String) :=
+  [ ("external command", "sleep @", "130"),
+    ("substitution", "x=$(sleep @)", "130"),
+    ("background job in a substitution", "x=$(sleep @ &)", "130"),
+    ("nested substitution", "x=$(echo $(sleep @)); touch late", "130"),
+    ("pipeline", "sleep @ | cat; touch late", "130"),
+    ("wait", "sleep 3 & wait; touch late", "130"),
+    ("while loop", "while :; do sleep 0.1; done", "130"),
+    ("for loop", "for i in 1 2 3; do sleep @; done", "130"),
+    ("pipeline in a loop", "for i in 1 2 3; do sleep @ | cat; done", "130"),
+    ("builtin loop", "while :; do :; done", "130"),
+    ("function", "f() { sleep @; touch late; }; f", "130"),
+    ("group", "{ sleep @; touch late; }", "130"),
+    ("subshell", "( sleep @; touch late )", "130"),
+    ("read", "read v; touch late", "130"),
+    ("here string", "cat <<<\"$(sleep @)\"; touch late", "130"),
+    ("program that handles it", "sh -c 'trap \"exit 7\" INT; while :; do sleep 0.1; done'", "7"),
+    ("trap", "trap 'echo T >>out' INT; x=$(sleep @)", "T 130"),
+    ("half-typed line", "true\rtouch late", "130") ]
+
+def interruptCheck (shell : String) (base : System.FilePath) (n : Nat) (cmd key want : String) :
+    IO (IO.Process.Child {} × IO Bool) := do
+  let dir := base / s!"i{n}"
+  IO.FS.createDirAll dir
+  let cmd := cmd.replace "@" (toString n)
+  let enter := if (cmd.splitOn "\r").length > 1 then "" else "\r"
+  IO.FS.writeFile (dir / "typed") (cmd ++ enter)
+  IO.FS.writeFile (dir / "after") s!"echo $? >>out; ps -A -o args= | grep -cx 'sleep {n}' >>out; kill %1\r"
+  let script := "cd \"$1\" && export HOME=\"$1\" XDG_STATE_HOME=\"$1\" SHELL=/bin/sh LEASH=\"$2\" && " ++
+    "{ sleep 2; cat typed; sleep 1.5; printf \"$3\"; sleep 1; cat after; sleep 1.5; printf 'exit\\r'; sleep 0.5; } | " ++
+    "env -u NO_COLOR script -qec '\"$LEASH\" -i' /dev/null >log 2>&1"
+  let child ← IO.Process.spawn {
+    cmd := "timeout", args := #["-k", "1", "30", "sh", "-c", script, "_", dir.toString, shell, key] }
+  pure (child, do
+    let got ← if ← (dir / "out").pathExists then IO.FS.readFile (dir / "out") else pure ""
+    let left := if key == "\\032" then "1" else "0"
+    pure ((got.splitOn "\n").filter (!·.isEmpty) == want.splitOn " " ++ [left] && !(← (dir / "late").pathExists)))
+
+def keyCases : List (String × String × String × String) :=
+  interruptCases.map (fun (name, cmd, want) => (s!"Ctrl-C: {name}", cmd, "\\003", want)) ++
+    [("Ctrl-Z: pipeline", "sleep @ | cat", "\\032", "148"), ("Ctrl-Z: subshell", "(sleep @; touch late)", "\\032", "148")]
+
+def keyFailures (shell : String) (base : System.FilePath) : IO (List String) := do
+  let mut failed := []
+  let mut rest := (List.range keyCases.length).zip keyCases
+  while !rest.isEmpty do
+    let running ← (rest.take 7).mapM fun (i, name, cmd, key, want) => do
+      pure (name, ← interruptCheck shell base (9000 + i) cmd key want)
+    rest := rest.drop 7
+    for (name, child, passed) in running do
+      let _ ← child.wait
+      if !(← passed) then failed := failed ++ [name]
+  pure failed
+
 def main (args : List String) : IO UInt32 := do
   let some leash := args.head? | do
     IO.eprintln "usage: Parity.lean <leash> [bash]"
@@ -323,8 +377,11 @@ def main (args : List String) : IO UInt32 := do
       if !(← sessionCheck leash base run want) then
         failed := failed + 1
         IO.println s!"FAIL {name}"
+    for name in ← keyFailures leash base do
+      failed := failed + 1
+      IO.println s!"FAIL {name}"
   finally
     IO.FS.removeDirAll base
-  let total := allCases.length + 3 + reapModes.length + jobModes.length + sessionModes.length
+  let total := allCases.length + 3 + reapModes.length + jobModes.length + sessionModes.length + keyCases.length
   IO.println s!"parity: {total - failed}/{total} passed"
   pure (if failed == 0 then 0 else 1)
