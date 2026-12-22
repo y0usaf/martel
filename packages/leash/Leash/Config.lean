@@ -376,44 +376,6 @@ def loadRcLines (path : String) : IO (List String) := do
     pure ls
   catch _ => pure []
 
-def splitStmtsLoop : List Char → Option Char → Bool → List Char → List String → List String
-  | [], _, _, cur, acc =>
-    let s := trimWs (String.ofList cur.reverse)
-    let out := if s.isEmpty then acc else s :: acc
-    out.reverse
-  | c :: rest, quote, escNext, cur, acc =>
-    if escNext then
-      splitStmtsLoop rest quote false (c :: cur) acc
-    else
-      match quote with
-      | some q =>
-        if c == q then splitStmtsLoop rest Option.none false (c :: cur) acc
-        else if q == '"' && c == '\\' then splitStmtsLoop rest quote true (c :: cur) acc
-        else splitStmtsLoop rest quote false (c :: cur) acc
-      | Option.none =>
-        if c == '\\' then splitStmtsLoop rest Option.none true (c :: cur) acc
-        else if c == '\'' || c == '"' then splitStmtsLoop rest (some c) false (c :: cur) acc
-        else if c == ';' || c == '\n' then
-          let s := trimWs (String.ofList cur.reverse)
-          let acc' := if s.isEmpty then acc else s :: acc
-          splitStmtsLoop rest Option.none false [] acc'
-        else
-          splitStmtsLoop rest Option.none false (c :: cur) acc
-
-def splitConfigStmts (src : String) : List String :=
-  splitStmtsLoop src.toList Option.none false [] []
-
-def isConfigBuiltinWord (w : String) : Bool :=
-  w == "alias" || w == "unalias" || w == "complete"
-
-def hasConfigBuiltinStmt (src : String) : Bool :=
-  let stmts := splitConfigStmts src
-  stmts.any (fun s => isConfigBuiltinWord (firstWordOf s) &&
-    match tokenizeConfigLine s.trimAscii.toString with
-    | "complete" :: a :: _ :: _ => !a.startsWith "-"
-    | "complete" :: _ => false
-    | _ => true)
-
 theorem resolveRcPath_leash_rc_wins (p : String) (hp : p ≠ "") (rest : List (String × String)) :
     resolveRcPath (("LEASH_RC", p) :: rest) = some p := by
   have he : p.isEmpty = false := by

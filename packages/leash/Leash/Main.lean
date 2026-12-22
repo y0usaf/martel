@@ -392,35 +392,6 @@ def loadRcConfig (baseCfg : LeashConfig) (init : ReplState) : IO (LeashConfig ×
       | none => pure ()
     pure (cfg, { st with themeDark := cfg.themeDark }, outAcc)
 
-def runCmdWithConfig (initState : ReplState) (cmd : String) : IO (ReplState × EvalResult) := do
-  if !hasConfigBuiltinStmt cmd then
-    evalInputStream initState cmd false false
-  else
-    let stmts := splitConfigStmts cmd
-    let mut cfg := configFromEnv initState.env
-    let mut st := initState
-    let mut lastExit : Int := 0
-    let mut lastOk := true
-    let mut shouldExit := false
-    for stmt in stmts do
-      if shouldExit then break
-      match evalConfigBuiltin cfg stmt with
-      | some (cfg', res) =>
-        cfg := cfg'
-        let (_, res) ← emitRes (st, res) [(stmt.trimAscii.toString.splitOn " ").headD ""]
-        lastExit := res.exitCode
-        lastOk := res.ok
-        st := setLastExit st res.exitCode
-      | none =>
-        let expanded := expandAlias cfg.aliases stmt
-        let (st', res) ← evalInputStream { st with aliases := cfg.aliases } expanded false
-        st := st'
-        cfg := { cfg with aliases := st'.aliases }
-        lastExit := res.exitCode
-        lastOk := res.ok
-        shouldExit := res.shouldExit
-    pure (st, { ok := lastOk, exitCode := lastExit, stdout := "", stderr := "", shouldExit := shouldExit })
-
 def runHooks (st : ReplState) (name : String) (args : List String) : IO (ReplState × String) := do
   let mut cur := st
   let mut out := ""
@@ -851,7 +822,7 @@ def main (argv : List String) : IO UInt32 := do
       match opts.cmd with
       | some c =>
         let isTty ← Leash.Tty.isInteractiveTty
-        runCommand { initState with interactiveTty := isTty, x.oneShot := true } isTty fun s => runCmdWithConfig s c
+        runCommand { initState with interactiveTty := isTty, x.oneShot := true } isTty fun s => evalInputStream s c false false
       | none =>
         match opts.scriptFile with
         | some path =>

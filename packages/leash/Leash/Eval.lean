@@ -5678,10 +5678,15 @@ def evalArgvFuel (fuel : Nat) (s : ReplState) (cmdEnv : List (String × String))
             pure ({ s with aliases := curAl }, { okRes with ok := code == 0, exitCode := code, mixed := says.reverse })
         | "unalias", uargs =>
           match uargs with
-          | ["-a"] => pure ({ s with aliases := [] }, okRes "")
+          | [] => pure (s, errRes "unalias: usage: unalias [-a] name [name ...]" 2)
+          | "-a" :: _ => pure ({ s with aliases := [] }, okRes "")
           | _ =>
-            let curAl := uargs.foldl (fun acc k => unsetAssoc k acc) s.aliases
-            pure ({ s with aliases := curAl }, okRes "")
+            let names := if uargs.head? == some "--" then uargs.drop 1 else uargs
+            let (kept, missing) := names.foldl (fun (kept, missing) k =>
+              if (lookupAssoc k kept).isSome then (unsetAssoc k kept, missing) else (kept, k :: missing)) (s.aliases, [])
+            let code : Int := if missing.isEmpty then 0 else 1
+            let says := missing.reverse.map fun k => (FileRules.Stream.err, s!"unalias: {k}: not found\n")
+            pure ({ s with aliases := kept }, { okRes with ok := code == 0, exitCode := code, mixed := says })
         | "clear", [] => pure (s, okRes "")
         | "echo", eargs => pure (s, okRes (evalEchoArgs eargs))
         | "printf", pargs =>

@@ -937,7 +937,28 @@ def operatorCases : List (String × String) :=
     ("echo: flags", "echo -n a; echo -ne \"b\\n\"; echo -n -e \"c\\td\"; echo -en \"\\n\"; echo -eE \"e\\n\"; echo -E -e \"f\\ng\"; echo -nx h; echo - i; echo -- j; echo k -e \"l\\n\"; echo -n; echo \"-e\" \"m\\n\"; v=\"-n q\"; echo $v; echo; echo \"a\\nb\""),
     ("unicode in a quoted string", "printf '%s|' $'\\u00e9' $'\\U0001F600x' $'\\u41g' $'\\u' $'\\Uzz' ") ]
 
-def allCases : List (String × String) := cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases ++ appendCases ++ exitTrapCases ++ arithErrorCases ++ modeCases ++ timeCases ++ processCases ++ quitCases ++ nameCases ++ printfCases ++ quoteCases ++ allexportCases ++ subscriptCases ++ keptCases ++ smallCases ++ readSignalCases ++ errexitCases ++ failedWriteCases ++ orderCases ++ noclobberCases ++ ambiguousCases ++ umaskCases ++ wordCases ++ procSubCases.map (fun (name, script) => (name, eachMode script)) ++ operatorCases
+def wholeTextCases : List (String × String) :=
+  ([ ("false if", "if false; then :; touch WRONG; fi; @; ls; echo $?"),
+    ("function that is only defined", "f() { :; touch WRONG; }; @; ls; f; ls"),
+    ("false loop", "while false; do :; touch WRONG; done; @; ls"),
+    ("group after a failed test", "[ -e no ] && { :; touch WRONG; }; @; ls"),
+    ("inside a false if", "if false; then :; @; touch WRONG; fi; ls"),
+    ("here-document", "cat <<X
+@; b
+@
+X
+echo end"),
+    ("text that does not parse", "@; echo same line; if true; then echo no; done; echo no"),
+    ("after a subshell", "(:; echo in; @); echo out; ls") ] : List (String × String)).flatMap fun (name, text) =>
+    ["alias q=1", "unalias -a"].map fun cmd => (s!"{cmd}: {name}", text.replace "@" cmd)
+
+def aliasCases : List (String × String) :=
+  [ ("alias: list, show and remove", "alias q=\"echo hi\" r=2; alias; alias q; unalias q; alias; alias q; echo $?; unalias nope r; echo $?; alias; unalias -a; echo $?; unalias; echo $?"),
+    ("alias: not used by a command text", "alias q=\"echo hi\"
+q there 2>/dev/null; echo $?"),
+    ("alias: output to a file", "alias q=1 > f; alias > g; cat f g; unalias nope 2> h; wc -l < h") ]
+
+def allCases : List (String × String) := cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases ++ appendCases ++ exitTrapCases ++ arithErrorCases ++ modeCases ++ timeCases ++ processCases ++ quitCases ++ nameCases ++ printfCases ++ quoteCases ++ allexportCases ++ subscriptCases ++ keptCases ++ smallCases ++ readSignalCases ++ errexitCases ++ failedWriteCases ++ orderCases ++ noclobberCases ++ ambiguousCases ++ umaskCases ++ wordCases ++ procSubCases.map (fun (name, script) => (name, eachMode script)) ++ operatorCases ++ wholeTextCases ++ aliasCases
 
 def interruptCases : List (String × String × String) :=
   [ ("external command", "sleep @", "130"),
