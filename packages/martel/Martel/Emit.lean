@@ -19,7 +19,8 @@ def rtSpawnChild : Nat := 4
 def rtRc : Nat := 5
 def rtRcSlow : Nat := 37
 def rtActor : Nat := 39
-def rtLabelCount : Nat := 40
+def rtStartArgs : Nat := 40
+def rtLabelCount : Nat := 41
 
 def icmpCc : CmpOp → UInt8
   | .eq => 0x4 | .ne => 0x5 | .lt => 0xc | .le => 0xe | .gt => 0xf | .ge => 0xd
@@ -809,7 +810,27 @@ def emitIrFunc (fidx : Nat) (func : IrFunc) (rc : Option RtStubs)
                localLabels := #[], localBranches := #[], longBranches := #[], retSites := #[] }
   pure finalFl
 
-def emitRuntime (mainId : UInt32) (mainPlen : UInt8) (needs : UInt32) : AsmM Unit := do
+def stackGuardBytes : Int := 65536
+
+def emitMainStack (bytes : Nat) : AsmM Unit := do
+  movImm64 7 0
+  movImm64 6 bytes
+  movImm64 2 3
+  movImm64 10 0x24022
+  movImm64 8 (-1)
+  movImm64 9 0
+  movImm64 0 9
+  syscall
+  testRR 0 0
+  jcc 0x8 rtStartArgs.toUInt32
+  leaM 4 (Mem.at 0 bytes)
+  movRR 7 0
+  movImm64 6 stackGuardBytes
+  movImm64 2 0
+  movImm64 0 10
+  syscall
+
+def emitRuntime (mainId : UInt32) (mainPlen : UInt8) (needs : UInt32) (mainStack : Nat) : AsmM Unit := do
   label rtStart
   let exitNr : Int := if (needs &&& 512) != 0 then 231 else 60
   if mainPlen == 0 then
@@ -818,8 +839,13 @@ def emitRuntime (mainId : UInt32) (mainPlen : UInt8) (needs : UInt32) : AsmM Uni
     movImm64 0 exitNr
     syscall
   else
-    movRM64 7 (Mem.at 4 0)
-    leaM 6 (Mem.at 4 8)
+    let sp : UInt8 := if mainStack > 0 then 3 else 4
+    if mainStack > 0 then
+      movRR 3 4
+      emitMainStack mainStack
+      label rtStartArgs
+    movRM64 7 (Mem.at sp 0)
+    leaM 6 (Mem.at sp 8)
     if mainPlen ≥ 3 then
       leaM 2 (Mem.idx 6 7 .s8 8)
     callFunc mainId
@@ -938,8 +964,8 @@ def emitRtStubs (rc : RtStubs) (rcUsed : UInt64) : AsmM Unit := do
     ret
 
 def emitProgram (funcs : Array IrFunc) (order : Array Nat) (nRt : Nat) (mainId : UInt32)
-    (mainPlen : UInt8) (rc : Option RtStubs) (rodata : ByteArray) (bssLen : Nat) :
-    Except String (ByteArray × Nat × Array FuncStat) :=
+    (mainPlen : UInt8) (rc : Option RtStubs) (rodata : ByteArray) (bssLen : Nat)
+    (mainStack : Nat := 0) : Except String (ByteArray × Nat × Array FuncStat) :=
   let estCode := funcs.foldl (fun n f => n + f.insts.size * 8) 65536
   let a0 := Asm.new rtLabelCount funcs.size estCode
   let prog : AsmM (ByteArray × Nat × Array FuncStat) := do
@@ -948,7 +974,7 @@ def emitProgram (funcs : Array IrFunc) (order : Array Nat) (nRt : Nat) (mainId :
       let idx := arrGetD order k 0
       if k < nRt then alignTo 16
       fl ← emitIrFunc idx (arrGetD funcs idx {}) rc fl
-    emitRuntime mainId mainPlen (fl &&& 0xFFFFFF).toUInt32
+    emitRuntime mainId mainPlen (fl &&& 0xFFFFFF).toUInt32 mainStack
     match rc with
     | some st => if (fl >>> 24) != 0 then emitRtStubs st (fl >>> 24)
     | none => pure ()

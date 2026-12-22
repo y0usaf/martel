@@ -60,7 +60,7 @@ def compileLirFile (a : CliArgs) : IO UInt32 := do
       IO.eprintln s!"error: {e}"
       return 1
     | .ok lm =>
-      match Martel.Emit.emitProgram lm.funcs lm.order lm.nRt lm.mainId 3 (some lm.rtStubsVal) lm.rodata lm.bssLen with
+      match Martel.Emit.emitProgram lm.funcs lm.order lm.nRt lm.mainId 3 (some lm.rtStubsVal) lm.rodata lm.bssLen lm.mainStack with
       | .error e =>
         IO.eprintln s!"error: {e}"
         return 1
@@ -83,7 +83,7 @@ def analyzeFile (path : String) : IO UInt32 := do
       match Martel.LeanIr.lowerModule m {} with
       | .error _ => {}
       | .ok lm =>
-        match Martel.Emit.emitProgram lm.funcs lm.order lm.nRt lm.mainId 3 (some lm.rtStubsVal) lm.rodata lm.bssLen with
+        match Martel.Emit.emitProgram lm.funcs lm.order lm.nRt lm.mainId 3 (some lm.rtStubsVal) lm.rodata lm.bssLen lm.mainStack with
         | .error _ => {}
         | .ok (_, _, stats) => stats.foldl (fun h st => h.insert (lm.names.getD st.fidx "") st.size) {}
     IO.print (Martel.Analyze.report m sizes)
