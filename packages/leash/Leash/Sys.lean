@@ -181,9 +181,14 @@ def pipe : IO Pipe := do
 def defaultSigpipe : IO Unit := do
   let _ ← Posix.signal 13 0
 
+def exitOfStatus (st : Nat) : Int :=
+  Int.ofNat (if st % 128 == 0 then st / 256 % 256 else 128 + st % 128)
+
+def peekStatus (page : USize) : IO Nat := do
+  pure (le32 (← peek page 4) 0).toNat
+
 def decodeStatus (page : USize) : IO Int := do
-  let st := (le32 (← peek page 4) 0).toNat
-  pure (Int.ofNat (if st % 128 == 0 then st / 256 % 256 else 128 + st % 128))
+  pure (exitOfStatus (← peekStatus page))
 
 def waitPid (pid : UInt32) : IO Int := withPage fun page => do
   let rc ← Posix.waitpid pid page 0
@@ -202,23 +207,79 @@ def asSubreaper {α : Type} (act : IO α) : IO α := do
   try act
   finally setSubreaper false
 
-def reapZombies : IO Unit := do
-  repeat
-    let got ← Posix.syscall6 61 anyChild 0 1 0 0 0
-    if got == 0 || got > 0x7fffffff then break
+def noPid (r : USize) : Bool := r == 0 || r > 0x7fffffff
 
-def waitPidReaping (pid : UInt32) : IO Int := withPage fun page => do
+def reapZombies : IO (List (Nat × Nat)) :=
+  withPage fun page => do
+    let mut seen := []
+    repeat
+      let got ← Posix.syscall6 61 anyChild page 1 0 0 0
+      if noPid got then break
+      seen := (got.toNat, ← peekStatus page) :: seen
+    pure seen
+
+def waitPidReaping (pid : UInt32) : IO (Int × List (Nat × Nat)) := withPage fun page => do
+  let mut seen := []
   repeat
     let got ← Posix.syscall6 61 anyChild page 0 0 0 0
-    if got == pid.toUSize then return ← decodeStatus page
-    if got > 0x7fffffff && got != interrupted then break
-  pure 127
+    if got == pid.toUSize then return (← decodeStatus page, seen)
+    if got ≤ 0x7fffffff then seen := (got.toNat, ← peekStatus page) :: seen
+    else if got != interrupted then break
+  pure (127, seen)
+
+inductive ChildState where
+  | same
+  | gone
+  | changed (status : Nat)
+
+def childState (pid : Nat) (block : Bool) : IO ChildState := withPage fun page => do
+  let opts : USize := if block then 2 else 11
+  repeat
+    let got ← Posix.syscall6 61 (USize.ofNat pid) page opts 0 0 0
+    if got == 0 then return .same
+    if got ≤ 0x7fffffff then return .changed (← peekStatus page)
+    if got != interrupted then break
+  pure .gone
+
+def sendSignal (target : USize) (sig : Nat) : IO Bool := do
+  pure ((← Posix.syscall6 62 target (USize.ofNat sig) 0 0 0 0) == 0)
+
+def le64 (n : Nat) : ByteArray :=
+  (List.range 8).foldl (fun acc i => acc.push (UInt8.ofNat (n >>> (8 * i)))) ByteArray.empty
+
+def loadLoop (fd : UInt32) (addr : USize) : Nat → Nat → IO Unit
+  | 0, _ => pure ()
+  | fuel + 1, left => do
+    let n := (← Posix.read fd addr (USize.ofNat left)).toNat
+    if n == 0 || n ≥ left then pure ()
+    else loadLoop fd (addr + USize.ofNat n) fuel (left - n)
+
+def withWords {α : Type} (words : List Nat) (act : USize → IO α) : IO α := withPage fun page => do
+  let image ← dataFd (words.foldl (fun acc w => acc ++ le64 w) ByteArray.empty)
+  loadLoop image page 4 (8 * words.length)
+  closeFd image
+  act page
+
+def signalBit (sig : Nat) : Nat := 1 <<< (sig - 1)
+
+def setSignalMask (mask : Nat) : IO Unit := withWords [mask] fun page => do
+  let _ ← Posix.syscall6 14 2 page 0 8 0 0
+
+def takeSignal (mask : Nat) : IO (Option Nat) := withWords [mask, 0, 0] fun page => do
+  let got ← Posix.syscall6 128 page 0 (page + 8) 8 0 0
+  pure (if noPid got then none else some got.toNat)
+
+def pendingSignal (mask : Nat) : IO (Option Nat) := withPage fun page => do
+  let _ ← Posix.syscall6 127 page 8 0 0 0 0
+  let set := (le32 (← peek page 4) 0).toNat &&& mask
+  pure ((List.range 32).find? (fun i => set.testBit i) |>.map (· + 1))
 
 def forkChild (act : IO Int) : IO UInt32 := do
   (← IO.getStdout).flush
   let pid ← Posix.fork
   if failed pid then throw (IO.userError "fork failed")
   if pid == 0 then
+    let _ ← withPage fun page => Posix.syscall6 14 2 page 0 8 0 0
     let code ← try act catch e =>
       writeErr (encode s!"leash: {e}\n")
       pure 1
@@ -235,10 +296,70 @@ def withSavedFds {α : Type} (fds : List UInt32) (act : IO α) : IO α := do
 
 def userFds : List UInt32 := [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
 
-def capture {α : Type} (act : IO α) : IO (α × ByteArray × ByteArray) := do
+def captureMark : UInt32 := 60
+
+def sessionMark : UInt32 := 61
+
+def captureFd (mark : UInt32) : IO UInt32 := do
+  let fd ← moveHigh (← memfd)
+  let _ ← Posix.fcntl fd 4 1024
+  let _ ← Posix.fcntl fd 10 mark
+  pure fd
+
+def flock (fd op : UInt32) : IO Bool := do
+  repeat
+    let got ← Posix.syscall6 73 fd.toUSize op.toUSize 0 0 0 0
+    if got != interrupted then return got == 0
+  pure false
+
+def claimCaptures (terminal : Bool) : IO (List (UInt32 × UInt32)) := do
+  let mut claimed := []
+  for fd in userFds.drop 1 do
+    let mark ← Posix.fcntl fd 11 0
+    if terminal && mark == sessionMark then
+      claimed := (fd, ← openHigh "/dev/tty" .readWrite) :: claimed
+    else if mark == captureMark || mark == sessionMark then
+      let own ← openHigh (fdPath fd) .append
+      let _ ← flock own 1
+      claimed := (fd, own) :: claimed
+  pure claimed
+
+def closeInternalFds : IO Unit := do
+  for fd in [10:128] do
+    let fd := UInt32.ofNat fd
+    if (← Posix.fcntl fd 1 0) == 1 then closeFd fd
+
+abbrev Tail := UInt32 × Nat × Bool
+
+def drainTail (t : Tail) : IO (ByteArray × Option Tail) := do
+  let (fd, pos, isErr) := t
+  let idle ← flock fd 6
+  let reader ← openHigh (fdPath fd) .read
+  let _ ← Posix.lseek reader (UInt64.ofNat pos) 0
+  let data ← if pos == 0 then IO.FS.readBinFile (fdPath fd) else readAll reader
+  closeFd reader
+  if idle then
+    closeFd fd
+    pure (data, none)
+  else
+    let next := pos + data.size
+    let _ ← Posix.syscall6 285 fd.toUSize 3 0 (USize.ofNat next) 0 0
+    pure (data, some (fd, next, isErr))
+
+def drainTails (tails : List Tail) : IO (ByteArray × ByteArray × List Tail) := do
+  let mut out := ByteArray.empty
+  let mut err := ByteArray.empty
+  let mut kept := []
+  for t in tails do
+    let (data, rest) ← drainTail t
+    if t.2.2 then err := err ++ data else out := out ++ data
+    kept := kept ++ rest.toList
+  pure (out, err, kept)
+
+def capture {α : Type} (tails : List Tail) (act : IO α) : IO (α × ByteArray × ByteArray × List Tail) := do
   (← IO.getStdout).flush
-  let out ← moveHigh (← memfd)
-  let err ← moveHigh (← memfd)
+  let out ← captureFd sessionMark
+  let err ← captureFd sessionMark
   try
     let res ← withSavedFds [1, 2] do
       let _ ← Posix.dup2 out 1
@@ -246,22 +367,51 @@ def capture {α : Type} (act : IO α) : IO (α × ByteArray × ByteArray) := do
       let r ← act
       (← IO.getStdout).flush
       pure r
-    pure (res, ← IO.FS.readBinFile (fdPath out), ← IO.FS.readBinFile (fdPath err))
-  finally
+    pure (res, ← drainTails (tails ++ [(out, 0, false), (err, 0, true)]))
+  catch e =>
     closeFd out
     closeFd err
+    throw e
 
 def captureOut {α : Type} (act : IO α) : IO (α × ByteArray) := do
   (← IO.getStdout).flush
-  let out ← moveHigh (← memfd)
+  let out ← captureFd captureMark
   try
     let res ← withSavedFds userFds do
       let _ ← Posix.dup2 out 1
       let r ← act
       (← IO.getStdout).flush
       pure r
+    let _ ← flock out 2
     pure (res, ← IO.FS.readBinFile (fdPath out))
   finally
     closeFd out
+
+def execReplace (path : String) (argv env : List String) (cwd : String) (umask : Nat) : IO Unit := do
+  let head := 8 * (argv.length + env.length + 2)
+  let place := fun (acc : ByteArray × Nat) (s : String) =>
+    let b := encode s
+    ((acc.1 ++ b).push 0, acc.2 + b.size + 1)
+  let strings := ([cwd, path] ++ argv ++ env).foldl place (ByteArray.empty, 0)
+  let total := head + strings.2
+  let base ← Posix.mmap 0 (USize.ofNat total) 3 34 0xFFFFFFFF 0
+  let mut at_ := base.toNat + head
+  let mut table := ByteArray.empty
+  let cwdAt := at_
+  at_ := at_ + (encode cwd).size + 1
+  let pathAt := at_
+  at_ := at_ + (encode path).size + 1
+  for group in [argv, env] do
+    for s in group do
+      table := table ++ le64 at_
+      at_ := at_ + (encode s).size + 1
+    table := table ++ le64 0
+  let image ← dataFd (table ++ strings.1)
+  loadLoop image base total total
+  closeFd image
+  let _ ← Posix.syscall6 80 (USize.ofNat cwdAt) 0 0 0 0 0
+  let _ ← Posix.syscall6 95 (USize.ofNat umask) 0 0 0 0 0
+  let _ ← Posix.syscall6 59 (USize.ofNat pathAt) base (base + USize.ofNat (8 * (argv.length + 1))) 0 0 0
+  let _ ← Posix.munmap base (USize.ofNat total)
 
 end Leash.Sys

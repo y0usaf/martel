@@ -13,9 +13,11 @@ structure JobEntry where
   pid : Nat
   cmd : String
   status : JobStatus
-  outFile : String := ""
-  errFile : String := ""
-  rcFile : String := ""
+  members : List (Nat × Option Nat) := []
+  pipefail : Bool := false
+  group : Bool := false
+  foreign : Bool := false
+  aged : Bool := false
 
 structure HistoryBuf where
   cur : List String := []
@@ -37,6 +39,12 @@ structure ShellExt where
   keyBinds : List (String × String × String) := []
   dirStack : List String := []
   hooks : Bool := false
+  execTail : Bool := false
+  tails : List (UInt32 × Nat × Bool) := []
+  jobPid : Nat := 0
+  jobStdin : Nat := 0
+  sigMask : Nat := 0
+  holdTraps : Bool := false
 
 structure ReplState where
   cwd : String
@@ -293,16 +301,17 @@ def lookupJobByPid (s : ReplState) (pid : Nat) : Option JobEntry :=
   s.jobs.find? (fun j => j.pid == pid)
 
 def addJob (s : ReplState) (pid : Nat) (cmd : String) (status : JobStatus := .running)
-    (outFile : String := "") (errFile : String := "") (rcFile : String := "") : ReplState × Nat :=
+    (members : List (Nat × Option Nat) := [(pid, none)]) (pipefail group : Bool := false) :
+    ReplState × Nat :=
   let id := s.nextJobId
   let entry : JobEntry := {
     id := id
     pid := pid
     cmd := cmd
     status := status
-    outFile := outFile
-    errFile := errFile
-    rcFile := rcFile
+    members := members
+    pipefail := pipefail
+    group := group
   }
   ({ s with
       jobs := s.jobs ++ [entry]
@@ -321,18 +330,32 @@ def updateJobStatus (s : ReplState) (id : Nat) (st : JobStatus) : ReplState :=
 def removeJob (s : ReplState) (id : Nat) : ReplState :=
   { s with jobs := s.jobs.filter (fun j => j.id != id) }
 
+def JobStatus.isDone : JobStatus → Bool
+  | .done _ => true
+  | _ => false
+
+def visibleJobs (s : ReplState) : List JobEntry :=
+  s.jobs.filter (·.id != 0)
+
+def currentJob (jobs : List JobEntry) : Option JobEntry :=
+  (jobs.reverse.find? (!·.aged)).or jobs.reverse.head?
+
+def detachJobs (s : ReplState) (hide : Bool) : ReplState :=
+  { s with jobs := s.jobs.map (fun j => { j with foreign := true, id := if hide then 0 else j.id }) }
+
 def parseJobSpec (s : ReplState) (spec : String) : Option JobEntry :=
+  let own := s.jobs.filter (!·.foreign)
   if spec.startsWith "%" then
     let rest := String.ofList (spec.toList.drop 1)
     if rest.isEmpty || rest == "%" || rest == "+" then
-      s.jobs.reverse.head?
+      currentJob (own.filter (·.id != 0))
     else
       match rest.toNat? with
-      | some jid => lookupJob s jid
+      | some jid => own.find? (fun j => j.id != 0 && j.id == jid)
       | none => none
   else
     match spec.toNat? with
-    | some pid => lookupJobByPid s pid
+    | some pid => own.reverse.find? (·.pid == pid)
     | none => none
 
 def setLastExit (s : ReplState) (c : Int) : ReplState :=
@@ -862,9 +885,9 @@ theorem find_updateJobStatusList_self (id : Nat) (st : JobStatus) :
       simp [heq, find_updateJobStatusList_self id st rest hrest]
 
 theorem lookupJob_addJob_self (s : ReplState) (pid : Nat) (cmd : String) (st : JobStatus)
-    (outFile errFile rcFile : String)
+    (members : List (Nat × Option Nat)) (pipefail group : Bool)
     (hfresh : ∀ j ∈ s.jobs, j.id ≠ s.nextJobId) :
-    let (s', jid) := addJob s pid cmd st outFile errFile rcFile
+    let (s', jid) := addJob s pid cmd st members pipefail group
     (lookupJob s' jid).map (·.pid) = some pid := by
   simp only [addJob, lookupJob, List.find?_append]
   have hnone : s.jobs.find? (fun j => j.id == s.nextJobId) = none := by
