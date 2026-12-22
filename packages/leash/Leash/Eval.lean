@@ -957,11 +957,13 @@ def expandGlobSegs (cwd : String) (isAbs : Bool) (segs0 : List (List Char))
   let segs := if trailing then segs0.dropLast else segs0
   let mut cur := initPaths
   let mut i := 0
+  let mut globbed := false
   for seg in segs do
     i := i + 1
     if seg.isEmpty then
       continue
     if globstar && seg == ['*', '*'] then
+      globbed := true
       let isLast := i == segs.length
       let mut nx : List String := []
       for base in cur do
@@ -974,7 +976,15 @@ def expandGlobSegs (cwd : String) (isAbs : Bool) (segs0 : List (List Char))
     if !(Leash.ShellGlob.hasUnescapedMeta seg || (ext && Leash.ShellGlob.hasExtOp seg)) then
       let lit := String.ofList (Leash.ShellGlob.unescapePat seg)
       cur := cur.map (fun p => if p == "/" then "/" ++ lit else if p.isEmpty then lit else p ++ "/" ++ lit)
+      if globbed then
+        cur ← cur.filterM (fun p => do
+          try
+            let _ ← (System.FilePath.mk (fsOf p)).symlinkMetadata
+            pure true
+          catch _ => pure false)
+        if cur.isEmpty then return []
     else
+      globbed := true
       let patShowDot := seg.head? == some '.'
       let mut nextPaths : List String := []
       for base in cur do
@@ -1150,12 +1160,23 @@ def intTestOp (op : String) (x y : Int) : Option Bool :=
   | "-ge" => some (x ≥ y)
   | _ => none
 
+def testInt? (a : String) : Option Int :=
+  match a.trimAscii.toString.toInt? with
+  | some n => if Leash.ShellArith.wrap64 n == n then some n else none
+  | none => none
+
+def badTestInt : List String → Option String
+  | "!" :: rest => badTestInt rest
+  | [a, op, b] =>
+    if (intTestOp op 0 0).isSome then [a, b].find? (fun x => (testInt? x).isNone) else none
+  | _ => none
+
 def evalTestBinary (op a b : String) : Option Bool :=
   match op with
   | "=" | "==" => some (a == b)
   | "!=" => some (a != b)
   | _ =>
-    match a.trimAscii.toString.toInt?, b.trimAscii.toString.toInt? with
+    match testInt? a, testInt? b with
     | some x, some y => intTestOp op x y
     | _, _ => none
 
@@ -1861,7 +1882,7 @@ def evalExternalState (s : ReplState) (cmdEnv : List (String × String))
     let res ← evalExternal s cmdEnv cmd args
     pure (s, res)
 
-def defaultEvalFuel : Nat := 4096
+def defaultEvalFuel : Nat := 16384
 
 def mergeResult (prev cur : EvalResult) : EvalResult :=
   { ok := cur.ok
@@ -4248,13 +4269,17 @@ def evalArgvFuel (fuel : Nat) (s : ReplState) (cmdEnv : List (String × String))
             match ← evalTestArgs s revInner.reverse with
             | some b => pure (s, { ok := b, exitCode := if b then 0 else 1, stdout := "", stderr := "" })
             | none =>
-              evalExternalState s cmdEnv cmd targs stdinOpt
+              match badTestInt revInner.reverse with
+              | some x => pure (s, errRes s!"[: {x}: integer expected" 2)
+              | none => evalExternalState s cmdEnv cmd targs stdinOpt
           | _ => pure (s, errRes "[: missing ']'" 2)
         | "test", targs =>
           match ← evalTestArgs s targs with
           | some b => pure (s, { ok := b, exitCode := if b then 0 else 1, stdout := "", stderr := "" })
           | none =>
-            evalExternalState s cmdEnv cmd targs stdinOpt
+            match badTestInt targs with
+            | some x => pure (s, errRes s!"test: {x}: integer expected" 2)
+            | none => evalExternalState s cmdEnv cmd targs stdinOpt
         | "env", [] =>
           let lines := sortStrings (cmdEnv.map (fun (k, v) => s!"{k}={v}"))
           let out := unlines lines

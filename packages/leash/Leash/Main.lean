@@ -183,7 +183,7 @@ def runReplLoop (initState : ReplState) : IO UInt32 := do
       continue
     let chunk := buf
     buf := ""
-    let (nextState, res) ← evalInput state chunk false
+    let (nextState, res) ← evalInput state chunk false true state.interactiveTty
     state := nextState
     lastCode ← emitExit res
     if res.shouldExit then
