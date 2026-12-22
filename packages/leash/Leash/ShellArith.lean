@@ -57,7 +57,9 @@ theorem fromU64_range (u : UInt64) : InRange (fromU64 u) := by
   rw [e63, e64]
   split <;> simp only [Int.ofNat_eq_natCast] <;> omega
 
-def numOf (u : UInt64) : Num := ⟨fromU64 u, fromU64_range u⟩
+def numOf (u : UInt64) : Num :=
+  if h : u.toNat < 4611686018427387904 then ⟨Int.ofNat u.toNat, by unfold InRange; simp only [Int.ofNat_eq_natCast]; omega⟩
+  else ⟨fromU64 u, fromU64_range u⟩
 
 def wrap64 (n : Int) : Int :=
   if -1073741824 ≤ n ∧ n ≤ 1073741823 then n
@@ -455,9 +457,13 @@ def storeAt (cx : Ctx) (vars : AState) (place : Option String) (v : Num) : Tok �
       store cx vs name full v
   | _ => .error (vars, "invalid assignment target")
 
+def notVariable : String := "attempted assignment to non-variable"
+
 @[inline] def glance (cx : Ctx) (doEval : Bool) (vars : AState) : List Tok → Except Fail AState
   | .bad e :: _ | .ident _ :: .bad e :: _ | .elem _ _ :: .bad e :: _ => .error (vars, e)
   | .ident _ :: .eq :: _ | .elem _ _ :: .eq :: _ => .ok vars
+  | .eq :: _ | .plusEq :: _ | .minusEq :: _ | .starEq :: _ | .slashEq :: _ | .modEq :: _
+  | .shlEq :: _ | .shrEq :: _ | .ampEq :: _ | .caretEq :: _ | .pipeEq :: _ => .error (vars, notVariable)
   | .ident name :: _ => if doEval then (getVarInt cx vars name).map (·.2) else .ok vars
   | .elem name sub :: _ =>
     if doEval then do
@@ -477,10 +483,11 @@ def leaf (cx : Ctx) (doEval : Bool) (vars : AState) : List Tok → Res
   | .ident _ :: .bad e :: _ | .elem _ _ :: .bad e :: _
   | .plusplus :: .ident _ :: .bad e :: _ | .plusplus :: .elem _ _ :: .bad e :: _
   | .minusminus :: .ident _ :: .bad e :: _ | .minusminus :: .elem _ _ :: .bad e :: _ => .error (vars, e)
-  | .plusplus :: .ident name :: tl => pick tl (bumpVar cx vars name 1 true)
-  | .plusplus :: .elem name sub :: tl => pick tl (bumpElem cx vars name sub 1 true)
-  | .minusminus :: .ident name :: tl => pick tl (bumpVar cx vars name (-1) true)
-  | .minusminus :: .elem name sub :: tl => pick tl (bumpElem cx vars name sub (-1) true)
+  | .plusplus :: .ident name :: tl => bumped tl (bumpVar cx vars name 1 true)
+  | .plusplus :: .elem name sub :: tl => bumped tl (bumpElem cx vars name sub 1 true)
+  | .minusminus :: .ident name :: tl => bumped tl (bumpVar cx vars name (-1) true)
+  | .minusminus :: .elem name sub :: tl => bumped tl (bumpElem cx vars name sub (-1) true)
+  | .ident _ :: .eq :: _ | .elem _ _ :: .eq :: _ => .error (vars, notVariable)
   | .ident name :: .plusplus :: tl => pick tl (bumpVar cx vars name 1 false)
   | .elem name sub :: .plusplus :: tl => pick tl (bumpElem cx vars name sub 1 false)
   | .ident name :: .minusminus :: tl => pick tl (bumpVar cx vars name (-1) false)
@@ -497,6 +504,14 @@ where
       let (v, vs) ← r
       ends cx doEval v vs tl
     else ends cx doEval 0 vars tl
+  bumped (tl : List Tok) (r : Except Fail (Num × AState)) : Res :=
+    match tl with
+    | .plusplus :: _ | .minusminus :: _ =>
+      if doEval then do
+        let (_, vs) ← r
+        .error (vs, "assignment requires lvalue")
+      else .error (vars, "assignment requires lvalue")
+    | _ => pick tl r
 
 inductive Level where
   | comma | assign | cond | or | and | bitOr | bitXor | bitAnd | eq | rel | shift | add | mul | pow | unary | primary
@@ -1292,6 +1307,18 @@ theorem pick_rest {cx : Ctx} {d : Bool} {w : Num} {vs vs1 : AState} {ts rest : L
     · exact ends_rest h
   · exact ends_rest h
 
+theorem bumped_rest {cx : Ctx} {d : Bool} {w : Num} {vs vs1 : AState} {ts rest : List Tok} {r : Except Fail (Num × AState)}
+    (h : leaf.bumped cx d vs ts r = .ok (w, vs1, rest)) : rest = ts := by
+  unfold leaf.bumped at h
+  split at h
+  · split at h
+    · rcases r with _ | ⟨_, _⟩ <;> cases h
+    · cases h
+  · split at h
+    · rcases r with _ | ⟨_, _⟩ <;> cases h
+    · cases h
+  · exact pick_rest h
+
 theorem leaf_reads {cx : Ctx} {d : Bool} {vs vs1 : AState} {ts rest : List Tok} {v : Num}
     (h : leaf cx d vs ts = .ok (v, vs1, rest)) : rest.length + 1 ≤ ts.length := by
   unfold leaf at h
@@ -1299,6 +1326,7 @@ theorem leaf_reads {cx : Ctx} {d : Bool} {vs vs1 : AState} {ts rest : List Tok} 
     | cases h; done
     | (have e := ends_rest h; subst e; simp)
     | (have e := pick_rest h; subst e; simp only [List.length_cons]; omega)
+    | (have e := bumped_rest h; subst e; simp only [List.length_cons]; omega)
 
 theorem Follows.reads {cx : Ctx} {cut : Prop} {n : Nat} {p : Place} {d : Bool} {vs : AState} {ts : List Tok} {out : Res}
     (h : Follows cx cut n p d vs ts out) : ∀ {v vs1 rest}, out = .ok (v, vs1, rest) → rest.length + p.reads ≤ ts.length := by

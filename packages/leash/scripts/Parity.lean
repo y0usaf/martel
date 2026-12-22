@@ -815,6 +815,8 @@ def keptCases : List (String × String) :=
     ("negative power", "((a=2, 2**-1)); echo $a; ((2**(a=-1))); echo $a"),
     ("own target", "((a/=0)); echo $a; ((a/=(a=0))); echo $a; ((a=5, a%=0)); echo $a; ((a+=(a=7)+1/0)); echo $a"),
     ("skipped", "((a=5, 0 && (a=6), 1 || (a=7), 1/0)); echo $a"),
+    ("assignment to a value", "((a=5=3)); echo $a; b='c=4'; ((a=-b=3)); echo $a $b $c; ((c=2, a=1+c*=3)); echo $a $c"),
+    ("step after a step", "b=5; ((a=--b--2)); echo $a $b; ((a=++b++)); echo $a $b; ((a=++b=3)); echo $a $b"),
     ("element", "((v[a=0]=7, 1/0)); echo $a ${v[*]}"),
     ("keyed element", "declare -A m=([k]=1); ((a=5, m[k]=4, 1/0)); echo ${m[k]}"),
     ("local", "f() { local a=2; ((a=5, 1/0)); echo $a; }; f"),
