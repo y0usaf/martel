@@ -126,6 +126,20 @@ packages/martel/.lake/build/bin/martel-semantics selftest /tmp/semantics-test
 lake env lean --run packages/leash/scripts/Parity.lean /path/to/leash
 ```
 
+`WordCompare.lean` makes random words from literals, quotes, variables, defaults, `$@`, arrays and `$( )` under several values of `IFS`, and compares the arguments, loop items and array elements they become. Add `blanks` to keep `IFS` at its usual value.
+
+```sh
+lake env lean --run packages/leash/scripts/WordCompare.lean /path/to/leash bash /tmp 40000 1
+```
+
+About 1 word in 300 still differs, or 1 in 1,000 with `blanks`. The kinds seen:
+
+- **A list inside a default:** when an unquoted default or alternative contains `$@` or an array, Bash drops separators at its edges (`${v:+"$@" }c` joins `c` to the last argument), and with an unusual `IFS` it may not split the rest. `leash` splits it like any other default.
+- **An unquoted list that starts with a blank, with `IFS` holding both blanks and other characters:** Bash counts the blank and the separator after it as one, although it gives an empty argument for the same text in a plain variable. `leash` gives the empty argument for both.
+- **An empty quoted list beside a default:** `"${x-"$@"}$@"` without parameters is one empty argument in Bash and none in `leash`.
+- **`${*:-w}` with an empty `IFS` and only empty parameters:** `leash` uses the default, Bash does not.
+- **`~:` in a default:** Bash treats what follows it as plain text.
+
 ### Compare the `tsp` encoder with Tern's Python SDK
 
 ```sh
