@@ -6,6 +6,7 @@ import Martel.Elf
 import Martel.BuildCache
 import Martel.BuildGraph
 import Martel.BuildCheck
+import Martel.Frozen
 
 namespace Martel.Build
 
@@ -13,6 +14,7 @@ open Martel
 open Martel.BuildCache
 open Martel.BuildGraph
 open Martel.BuildCheck
+open Martel.Frozen
 
 structure CmdResult where
   rc : UInt32
@@ -953,6 +955,17 @@ def runCheck (args : List String) : IO UInt32 := do
       failures := failures + 1
       IO.println s!"  FAIL workspace purity (forbidden={badFiles} comments={nComments} banned={nBanned} partial={nPartial}) [{elapsedUs t3a t3b} µs]"
       for e in pErrs do IO.eprintln s!"    {e}"
+  let frozenPkg := ws.pkgs.find? (·.name == "martel")
+  if let some pkg := frozenPkg then
+    let tfa ← IO.monoNanosNow
+    let fErrs ← checkFrozenFiles pkg.dir
+    let tfb ← IO.monoNanosNow
+    if fErrs.isEmpty then
+      IO.println s!"  ok   frozen theorem files ({frozenFiles.size} files match their sha256) [{elapsedUs tfa tfb} µs]"
+    else
+      failures := failures + 1
+      IO.println s!"  FAIL frozen theorem files ({fErrs.size} changed) [{elapsedUs tfa tfb} µs]"
+      for e in fErrs do IO.eprintln s!"    {e}"
   if failures > 0 then
     let tEnd ← IO.monoNanosNow
     IO.eprintln s!"MARTEL CHECK FAILED ({failures} gate(s), {elapsedUs tStart tEnd} µs)"
@@ -974,6 +987,16 @@ def runCheck (args : List String) : IO UInt32 := do
     ("LEAN_PATH", some leanPath),
     ("LEAN_SYSROOT", some leanEnv.sysroot)
   ]
+  if let some pkg := frozenPkg then
+    let tca ← IO.monoNanosNow
+    let res ← runCmdCapture "lean" #["scripts/FrozenClosure.lean"] (some pkg.dir) env
+    let tcb ← IO.monoNanosNow
+    if res.rc == 0 && strContains res.out closureOk then
+      IO.println s!"  ok   {(res.out.splitOn "\n").headD closureOk} [{elapsedUs tca tcb} µs]"
+    else
+      failures := failures + 1
+      IO.println s!"  FAIL frozen closure (rc={res.rc}) [{elapsedUs tca tcb} µs]"
+      IO.eprintln (res.out ++ res.err)
   let t5a ← IO.monoNanosNow
   let axTasks ← ws.axiomScripts.mapM fun (pkgDir, relScript) =>
     IO.asTask (runCmdCapture "lean" #[relScript] (some pkgDir) env) .dedicated

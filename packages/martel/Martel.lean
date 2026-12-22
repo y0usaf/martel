@@ -29,4 +29,5 @@ import Martel.Analyze
 import Martel.BuildCache
 import Martel.BuildGraph
 import Martel.BuildCheck
+import Martel.Frozen
 import Martel.Build
