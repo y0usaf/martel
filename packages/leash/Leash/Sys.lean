@@ -11,7 +11,6 @@ open Leash.Bytes
 @[extern "fork"] opaque _root_.Posix.fork : BaseIO UInt32
 @[extern "pipe2"] opaque _root_.Posix.pipe2 (addr : USize) (flags : UInt32) : BaseIO UInt32
 @[extern "waitpid"] opaque _root_.Posix.waitpid (pid : UInt32) (status : USize) (opts : UInt32) : BaseIO UInt32
-@[extern "syscall"] opaque _root_.Posix.syscall (nr : UInt64) (arg : UInt32) : BaseIO UInt64
 @[extern "syscall"] opaque _root_.Posix.syscall6 (nr a b c d e f : USize) : BaseIO USize
 @[extern "signal"] opaque _root_.Posix.signal (sig : UInt32) (handler : USize) : BaseIO USize
 @[extern "mmap"] opaque _root_.Posix.mmap (addr len : USize) (prot flags fd : UInt32) (off : UInt64) : BaseIO USize
@@ -223,7 +222,7 @@ def forkChild (act : IO Int) : IO UInt32 := do
       writeErr (encode s!"leash: {e}\n")
       pure 1
     try (← IO.getStdout).flush catch _ => pure ()
-    let _ ← Posix.syscall 231 (UInt32.ofNat (code % 256).toNat)
+    let _ ← Posix.syscall6 231 (USize.ofNat (code % 256).toNat) 0 0 0 0 0
   pure pid
 
 def withSavedFds {α : Type} (fds : List UInt32) (act : IO α) : IO α := do
