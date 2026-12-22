@@ -4650,7 +4650,8 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
                   | .ok tc =>
                     let stTrap := setLastExit (clearTrap subAfter "EXIT") res.exitCode
                     let (stAfter, trRes) ← evalSCmdFuel f stTrap tc none true
-                    pure (stAfter, { res with stdout := res.stdout ++ trRes.stdout, stderr := res.stderr ++ trRes.stderr })
+                    let res := if trRes.shouldExit then { res with exitCode := trRes.exitCode, ok := trRes.exitCode == 0 } else res
+                    pure (setLastExit stAfter res.exitCode, { res with stdout := res.stdout ++ trRes.stdout, stderr := res.stderr ++ trRes.stderr })
               | none => pure (subAfter, res)
           let _ ← syncSignals subFinal s
           leafPost (fun st c => evalSCmdFuel f st c none true) suppressErrexit [] (finishSubshell (adoptStatuses s subFinal) subFinal resFinal)
