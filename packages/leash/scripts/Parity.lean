@@ -80,6 +80,33 @@ def cases : List (String × String) :=
     ("many pipelines", "i=0; while [ $i -lt 200 ]; do echo a | read -r x; i=$((i+1)); done; echo $i"),
     ("large round trip", "head -c 100000000 /dev/urandom > big; f() { cat; }; { f; } < big | ( cat ) > out; sha256sum < big > a; sha256sum < out > b; diff a b && echo same; rm big out") ]
 
+def jobCases : List (String × String) :=
+  [ ("job sees variable", "T=ran; echo $T > out & sleep 0.3"),
+    ("job redirect target", "T=$PWD; /bin/echo ran > $T/out & sleep 0.3"),
+    ("job subshell target", "T=$PWD; ( echo ran > $T/out ) & sleep 0.3"),
+    ("job state", "a=(1 'x y'); declare -A m=([k]=v); f() { echo \"$1:${a[1]}:${m[k]}\"; return 4; }; set -- p q; (exit 7); echo $? & wait; f z & wait $!; echo $?; { echo $# $2; shift; echo $1; } & wait; echo $1"),
+    ("job options", "set -fu; set -o pipefail; umask 077; cd /; { echo * $-; umask; pwd; } | tr -d 'cshBim' & wait $!; (false | true) & wait $!; echo $?"),
+    ("job isolates state", "v=1; f() { echo a; }; { v=2; f() { echo b; }; cd /; echo $v; f; } & wait; echo $v; f; (v=3; echo $v) & wait; echo $v"),
+    ("job output order", "echo a; { echo b; echo e >&2; } 2>&1 & wait; echo c; { echo d; echo f; } > out & wait"),
+    ("job error", "nosuchcmd & wait $!; echo $?; echo x > /nonexistent/x & wait $!; echo $?"),
+    ("job error text", "{ nosuchcmd & wait; } 2>&1 | grep -c nosuchcmd; { x=`fi` & wait; } 2>&1 | grep -c syntax"),
+    ("job stdin", "cat & wait; { cat & wait; } < lines; cat < three & wait; echo p | { cat & wait; }"),
+    ("job here document", "v=1; cat <<E & wait\nh$v\nE"),
+    ("job wait status", "(sleep 0.1; exit 5) & a=$!; (exit 6) & wait $a; echo $?; wait %2; echo $?; wait $a; echo $?; wait 99999999; echo $?"),
+    ("job pipeline", "sleep 0.1 | (exit 3) & wait $!; echo $?; (exit 3) | true & wait $!; echo $?; set -o pipefail; (exit 3) | true & wait $!; echo $?"),
+    ("job list", "sleep 5 & sleep 6 & jobs; kill %1; sleep 0.1; jobs; jobs; kill %2; wait %2; echo $?; jobs; sleep 5 & jobs; kill %%"),
+    ("job kill", "sleep 5 & kill $!; wait $!; echo $?; kill -0 $!; echo $?; sleep 5 & kill -9 %%; wait %%; echo $?; sleep 0.05 & sleep 0.2; kill %%; echo $?"),
+    ("job pid is the command", "sh -c 'echo $$ > out; sleep 0.2' & sleep 0.1; [ $(cat out) = $! ]; echo $?; rm out"),
+    ("job exit trap", "(trap 'echo bye' EXIT; echo a; exit 4) & wait $!; echo $?; (trap 'echo bye' EXIT; sleep 2) & sleep 0.1; kill $!; wait $!; echo $?"),
+    ("job signal trap", "(trap 'echo got; exit 3' TERM; while :; do sleep 0.02; done) & sleep 0.1; kill $!; wait $!; echo $?"),
+    ("signal trap", "trap 'echo got' USR1; kill -USR1 $$; echo a; trap '' TERM; kill $$; echo b"),
+    ("subshell exit trap status", "(trap 'true' EXIT; exit 4); echo $?; (trap 'true' EXIT; false); echo $?"),
+    ("subshell local", "f() { local v=1; (local v=2; echo $v); x=$(local v=3; echo $v); echo $v $x; }; f"),
+    ("subshell jobs", "sleep 0.2 & (jobs; wait; echo $?; wait $!; echo $?); x=$(jobs); echo \"$x\"; jobs | cat; wait"),
+    ("substitution waits for job", "x=$( (sleep 0.2; echo late) & echo now); echo \"$x\"; x=$(sleep 5 > /dev/null & echo $!); kill $x; echo $?"),
+    ("process substitution state", "v=1; a=(x y); cat <(echo $v ${a[1]}); echo in | tee >(sed \"s/^/$v${a[1]}/\" > out) > /dev/null; sleep 0.2"),
+    ("job loop", "for i in 1 2 3; do (sleep 0.0$i; echo $i$i) & done; wait; echo done") ]
+
 def fixtures (dir : System.FilePath) : IO Unit := do
   IO.FS.writeBinFile (dir / "in.bin") (ByteArray.mk #[0xFF, 0xFE, 0, 0x80, 97, 98, 99, 10])
   IO.FS.writeBinFile (dir / "nonul.bin") (ByteArray.mk #[0xFF, 0xFE, 0x80, 97, 98, 99, 10])
@@ -136,13 +163,46 @@ def reapCheck (shell : String) (base : System.FilePath) (run : String) (rounds :
   if ← dir.pathExists then IO.FS.removeDirAll dir
   IO.FS.createDirAll dir
   IO.FS.writeFile (dir / "orphans") orphans
-  let script := "cd \"$1\" && export HOME=\"$1\" SHELL=/bin/sh LEASH=\"$2\" && { " ++ run ++ "; } >log 2>&1"
+  let script := "cd \"$1\" && export HOME=\"$1\" XDG_STATE_HOME=\"$1\" SHELL=/bin/sh LEASH=\"$2\" && { " ++ run ++ "; } >log 2>&1"
   let child ← IO.Process.spawn {
     cmd := "timeout", args := #["-k", "1", "60", "sh", "-c", script, "_", dir.toString, shell] }
   let _ ← child.wait
   let count ← if ← (dir / "count").pathExists then IO.FS.readFile (dir / "count") else pure ""
   let lines := (count.splitOn "\n").filter (!·.isEmpty)
   pure (lines.length == 2 * rounds && lines.all (· == "0"))
+
+def jobScript : String :=
+  "T=ran; echo $T >>jobs & sleep 0.3\n\
+T=$PWD; /bin/echo ran >>$T/jobs & sleep 0.3\n\
+T=$PWD; ( echo ran >>$T/jobs ) & sleep 0.3\n\
+f() { echo ${1}n; }; f ra >>jobs & wait $!\n\
+for i in $(seq 200); do (exit $((i % 7))) & done; wait $!; echo $? >>jobs; sleep 0.3\n\
+ps --ppid $$ -o stat= | grep -c Z >>jobs; ls /tmp | grep -c leash_bg_$$_ >>jobs\n"
+
+def jobModes : List (String × String) :=
+  [ ("-c", "\"$2\" -c '. ./script' </dev/null"),
+    ("--repl", "\"$2\" --repl <script"),
+    ("interactive", "{ sleep 1; cat script; echo exit; sleep 8; } | script -qec '\"$LEASH\" -i' /dev/null") ]
+
+def jobCheck (shell : String) (base : System.FilePath) (run : String) : IO Bool := do
+  let dir := base / "j"
+  if ← dir.pathExists then IO.FS.removeDirAll dir
+  IO.FS.createDirAll dir
+  IO.FS.writeFile (dir / "script") jobScript
+  let script := "cd \"$1\" && export HOME=\"$1\" XDG_STATE_HOME=\"$1\" SHELL=/bin/sh LEASH=\"$2\" && { " ++ run ++ "; } >log 2>&1"
+  let child ← IO.Process.spawn {
+    cmd := "timeout", args := #["-k", "1", "60", "sh", "-c", script, "_", dir.toString, shell] }
+  let _ ← child.wait
+  let got ← if ← (dir / "jobs").pathExists then IO.FS.readFile (dir / "jobs") else pure ""
+  pure (got == "ran\nran\nran\nran\n4\n0\n0\n")
+
+def lateCheck (shell : String) (base : System.FilePath) : IO Bool := do
+  let script := "{ echo '{\"code\":\"T=late; (sleep 0.2; echo $T; nosuchcmd) &\"}'; sleep 0.5; echo '{\"code\":\"echo now\"}'; } | \"$2\" --repl --json"
+  let child ← IO.Process.spawn {
+    cmd := "sh", args := #["-c", script, "_", base.toString, shell], stdout := .piped }
+  let out ← child.stdout.readToEnd
+  let _ ← child.wait
+  pure ((out.splitOn "\"stdout\":\"late\\nnow\\n\"").length == 2 && (out.splitOn "nosuchcmd: not found").length == 2)
 
 def main (args : List String) : IO UInt32 := do
   let some leash := args.head? | do
@@ -154,7 +214,7 @@ def main (args : List String) : IO UInt32 := do
   IO.FS.createDirAll base
   let mut failed := 0
   try
-    for (name, script) in cases do
+    for (name, script) in cases ++ jobCases do
       let want ← observe base bash script
       let got ← observe base leash script
       if want.1.data != got.1.data || want.2.1 != got.2.1 || want.2.2.data != got.2.2.data then
@@ -173,8 +233,15 @@ def main (args : List String) : IO UInt32 := do
       if !(← reapCheck leash base run rounds) then
         failed := failed + 1
         IO.println s!"FAIL orphans reaped: {name}"
+    for (name, run) in jobModes do
+      if !(← jobCheck leash base run) then
+        failed := failed + 1
+        IO.println s!"FAIL background jobs: {name}"
+    if !(← lateCheck leash base) then
+      failed := failed + 1
+      IO.println "FAIL repl json late job output"
   finally
     IO.FS.removeDirAll base
-  let total := cases.length + 2 + reapModes.length
+  let total := cases.length + jobCases.length + 3 + reapModes.length + jobModes.length
   IO.println s!"parity: {total - failed}/{total} passed"
   pure (if failed == 0 then 0 else 1)

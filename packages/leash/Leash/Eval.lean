@@ -1557,7 +1557,7 @@ def jobExit (j : JobEntry) : Int :=
 def noteJobStatus (pid status : Nat) (j : JobEntry) : JobEntry :=
   if !j.members.any (fun m => m.1 == pid && m.2.isNone) then j
   else if status == 0xffff then { j with status := .running }
-  else if status % 256 == 127 then (if j.group then { j with status := .stopped } else j)
+  else if status % 256 == 127 then (if j.group then { j with status := .stopped, stopSig := status / 256 } else j)
   else
     let done := { j with members := j.members.map (fun (p, st) => (p, if p == pid then some status else st)) }
     if done.members.all (·.2.isSome) then { done with status := .done (jobExit done) } else done
@@ -1600,7 +1600,7 @@ def waitForJob (s : ReplState) (j : JobEntry) : IO (ReplState × Int × String �
       return ({ st with jobs := st.jobs.map (fun k => if k.pid == j.pid then { k with id := 0 } else k) }, ec, "", "")
     | _, [] => break
     | .stopped, pid :: _ =>
-      if cur.group then return (st, 148, "", "")
+      if cur.group then return (st, Int.ofNat (128 + cur.stopSig), "", "")
       st ← pollMember true st pid
     | .running, pid :: _ =>
       if s.x.sigMask != 0 then IO.sleep 5
@@ -3863,6 +3863,7 @@ def runCmdSubFuel (fuel : Nat) (s : ReplState) (src : String) : IO (String × Re
       reportSyntax "command substitution" e
       pure ("", setLastExit s 2)
     | .ok cmd =>
+      let s ← settleJobs s
       let sub : ReplState := { detachJobs (freshLocals s) false with interactiveTty := false, x.holdTraps := true, traps := if s.x.errtrace then s.traps else s.traps.filter (·.1 != "ERR") }
       let body : SCmd := match cmd with
         | .simple [] [] [r] =>
@@ -4172,7 +4173,9 @@ def evalArgvFuel (fuel : Nat) (s : ReplState) (cmdEnv : List (String × String))
             for tgt in targets do
               match parseJobSpec st tgt with
               | some j =>
-                if j.status.isDone || !(← signalJob j sigNum) then
+                if j.status.isDone && tgt.startsWith "%" then
+                  pure ()
+                else if j.status.isDone || !(← signalJob j sigNum) then
                   allOk := false
                   errAcc := errAcc ++ s!"kill: ({j.pid}): No such process\n"
                 else if j.group && (sigNum == 19 || sigNum == 20) then
@@ -4503,7 +4506,10 @@ def evalJobFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (suppressErrexit : Boo
       redirKeep saved
       let r ← match rrRes with
         | .error e => emitRes (setLastExit sR 1, errRes e)
-        | .ok () => evalJobFuel f { sR with x.jobStdin := if readsStdin rs then 2 else 0 } inner suppressErrexit
+        | .ok () =>
+          let st := { sR with x.jobStdin := if readsStdin rs then 2 else 0 }
+          if (← psRef.get).isEmpty then evalJobFuel f st inner suppressErrexit
+          else evalSCmdFuel f st (.subshell inner) none suppressErrexit
       cleanupProcSubs psRef
       pure r
     | _ => evalSCmdFuel f { s with x.execTail := true } (.subshell cmd) none suppressErrexit
@@ -4530,6 +4536,7 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
             | [] => pure (s, okRes)
             | [single] => evalSCmdFuel f s single stdinOpt (suppressErrexit || neg)
             | stages =>
+              let s ← settleJobs s
               let codes ← runPipeline (fun st c => evalSCmdFuel f st c stdinOpt true) { s with interactiveTty := false } stages
               let lastCode := codes.getLastD 0
               let code := if s.pipefail then codes.foldl (fun acc c => if c != 0 then c else acc) 0 else lastCode
@@ -4600,6 +4607,7 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
                         if cur.xtrace && !argv.isEmpty then "+ " ++ String.intercalate " " argv ++ "\n"
                         else ""
                       let (sR, rrRes) ← applyRedirsFuel f cur redirs saved (some psRef)
+                      let tail := tail && (← psRef.get).isEmpty
                       match rrRes with
                       | .error e => emitRes (setLastExit sR 1, errRes e)
                       | .ok () =>

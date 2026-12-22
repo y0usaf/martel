@@ -18,6 +18,7 @@ structure JobEntry where
   group : Bool := false
   foreign : Bool := false
   aged : Bool := false
+  stopSig : Nat := 20
 
 structure HistoryBuf where
   cur : List String := []
@@ -296,9 +297,6 @@ def parseOctalMask (str : String) : Option Nat :=
 
 def lookupJob (s : ReplState) (id : Nat) : Option JobEntry :=
   s.jobs.find? (fun j => j.id == id)
-
-def lookupJobByPid (s : ReplState) (pid : Nat) : Option JobEntry :=
-  s.jobs.find? (fun j => j.pid == pid)
 
 def addJob (s : ReplState) (pid : Nat) (cmd : String) (status : JobStatus := .running)
     (members : List (Nat × Option Nat) := [(pid, none)]) (pipefail group : Bool := false) :
