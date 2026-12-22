@@ -2518,7 +2518,7 @@ def ownInterrupts (run : ReplState → SCmd → IO (ReplState × EvalResult)) (s
     IO (ReplState × EvalResult) := do
   if cmd matches .simple _ _ _ then return ← run s cmd
   let r ← run (← startSession { s with traps := keptTraps s } .command) cmd
-  if r.1.x.abort == some 130 then dieInterrupted
+  if r.1.x.abort == some 130 || (← pendingSignal (readMask r.1)).isSome then dieInterrupted
   pure r
 
 def runPipeline (run : ReplState → SCmd → IO (ReplState × EvalResult)) (s : ReplState)
