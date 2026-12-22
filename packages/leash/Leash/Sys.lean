@@ -157,6 +157,17 @@ def withWords {α : Type} (words : List Nat) (act : USize → IO α) : IO α := 
 
 def signalBit (sig : Nat) : Nat := 1 <<< (sig - 1)
 
+def cpuMicros : IO (Nat × Nat) := withPage fun page => do
+  let word := fun (data : ByteArray) (at_ : Nat) =>
+    (List.range 8).foldr (fun i acc => acc * 256 + (data.get! (at_ + i)).toNat) 0
+  let sample := fun (who : USize) => do
+    let _ ← Posix.syscall6 98 who page 0 0 0 0
+    let data ← peek page 32
+    pure (word data 0 * 1000000 + word data 8, word data 16 * 1000000 + word data 24)
+  let (u0, s0) ← sample 0
+  let (u1, s1) ← sample (0 - 1)
+  pure (u0 + u1, s0 + s1)
+
 def ignoredSignals : IO Nat := do
   let text ← try IO.FS.readFile "/proc/self/status" catch _ => pure ""
   let digits := ((text.splitOn "SigIgn:\t")[1]?.getD "").toList.takeWhile Char.isAlphanum

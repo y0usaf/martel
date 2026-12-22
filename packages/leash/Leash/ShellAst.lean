@@ -96,6 +96,7 @@ inductive SCmd where
   | bg (c : SCmd) (src : String := "")
   | subshell (body : SCmd)
   | group (body : SCmd)
+  | timed (posix : Bool) (body : SCmd)
   | ifC (branches : List (SCmd × SCmd)) (els : Option SCmd)
   | forC (var : String) (words : Option (List SWord)) (body : SCmd)
   | forArith (init cond step : List SPart) (body : SCmd)

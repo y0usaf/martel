@@ -2230,6 +2230,7 @@ def scmdHandlesOwnErrexit : SCmd → Bool
   | .andOr _ (_ :: _) => true
   | .ifC _ _ => true
   | .whileC _ _ _ => true
+  | .timed _ body => scmdHandlesOwnErrexit body
   | .forC _ _ _ => true
   | .caseC _ _ => true
   | .pipe true _ => true
@@ -2677,6 +2678,86 @@ def adoptStatuses (outer inner : ReplState) : ReplState :=
 
 def freshLocals (s : ReplState) : ReplState :=
   { s with locals := s.locals.map (fun _ => []), localArrays := s.localArrays.map (fun _ => []) }
+
+def formatSeconds (micros places : Nat) (long : Bool) : String :=
+  let secs := micros / 1000000
+  let digits := (toString (1000000 + micros % 1000000)).toList.drop 1
+  let frac := if places == 0 then "" else "." ++ String.ofList (digits.take places)
+  if long then s!"{secs / 60}m{secs % 60}{frac}s" else s!"{secs}{frac}"
+
+def formatTimes (real user sys : Nat) : List Char → List Char → Except String String
+  | [], out => .ok (String.ofList out.reverse)
+  | '%' :: '%' :: rest, out => formatTimes real user sys rest ('%' :: out)
+  | '%' :: 'P' :: rest, out =>
+    let share := if real == 0 then 0 else (user + sys) * 10000 / real
+    let text := s!"{share / 100}." ++ String.ofList ((toString (100 + share % 100)).toList.drop 1)
+    formatTimes real user sys rest (text.toList.reverse ++ out)
+  | '%' :: rest, out =>
+    let digit := match rest with
+      | c :: _ => c.isDigit
+      | [] => false
+    let places := if digit then min 6 ((rest.headD '0').toNat - 48) else 3
+    let tail := if digit then rest.drop 1 else rest
+    let long := tail.headD ' ' == 'l'
+    let tail := if long then tail.drop 1 else tail
+    let value := match tail.headD ' ' with
+      | 'R' => some real
+      | 'U' => some user
+      | 'S' => some sys
+      | _ => none
+    match value with
+    | some v =>
+      formatTimes real user sys (rest.drop ((if digit then 1 else 0) + (if long then 1 else 0) + 1)) ((formatSeconds v places long).toList.reverse ++ out)
+    | none => .error s!"TIMEFORMAT: `{tail.headD ' '}': invalid format character"
+  | c :: rest, out => formatTimes real user sys rest (c :: out)
+termination_by cs => cs.length
+decreasing_by all_goals simp_wf <;> (try simp) <;> omega
+
+def timeReport (s : ReplState) (posix : Bool) (real user sys : Nat) : String :=
+  let format := if posix then "real %2R\nuser %2U\nsys %2S"
+    else (getShellVar s "TIMEFORMAT").getD "\nreal\t%3lR\nuser\t%3lU\nsys\t%3lS"
+  if format.isEmpty then "" else
+    match formatTimes real user sys format.toList [] with
+    | .ok text => text ++ "\n"
+    | .error e => e ++ "\n"
+
+def killListing : String :=
+  let names := (List.range 64).filterMap (fun i => (signalName (i + 1)).map (i + 1, ·))
+  String.join (names.zipIdx.map (fun ((n, name), i) =>
+    (if n < 10 then " " else "") ++ s!"{n}) SIG{name}" ++ (if i % 5 == 4 then "\n" else if i + 1 == names.length then "\t\n" else "\t")))
+
+def killLookup (spec : String) : Except String String :=
+  let bad := s!"kill: {spec}: invalid signal specification\n"
+  let word := spec.trimAscii.toString
+  match (if word.startsWith "+" then (word.drop 1).toString else word).toNat? with
+  | some n0 =>
+    let n := if n0 > 128 then n0 - 128 else n0
+    if n == 0 then .ok "EXIT\n"
+    else if n > 64 then .error bad
+    else .ok (((signalName n).map (· ++ "\n")).getD "")
+  | none =>
+    let up := word.toUpper
+    match (if up.startsWith "SIG" then (up.drop 3).toString else up) with
+    | "EXIT" => .ok "0\n"
+    | "DEBUG" => .ok "65\n"
+    | "ERR" => .ok "66\n"
+    | "RETURN" => .ok "67\n"
+    | name => match signalOf name with
+      | some (_, n) => .ok s!"{n}\n"
+      | none => .error bad
+
+def killList (args : List String) : EvalResult :=
+  match args with
+  | "--" :: rest => describe rest
+  | _ => describe args
+where
+  describe (specs : List String) : EvalResult :=
+    if specs.isEmpty || (specs.headD "").startsWith "-" then okRes killListing
+    else
+      let results := specs.map killLookup
+      let out := String.join (results.filterMap (fun r => r.toOption))
+      let err := String.join (results.filterMap (fun r => match r with | .error e => some e | .ok _ => none))
+      { ok := err.isEmpty, exitCode := if err.isEmpty then 0 else 1, stdout := out, stderr := err }
 
 def execTailPos : SCmd → Bool
   | .simple _ _ _ => true
@@ -4497,6 +4578,7 @@ def evalArgvFuel (fuel : Nat) (s : ReplState) (cmdEnv : List (String × String))
             pure (st, okRes)
         | "trap", targs =>
           match targs with
+          | ["-l"] => pure (s, okRes killListing)
           | [] | ["-p"] =>
             let shown := if s.x.shownTraps.isEmpty then s.traps else s.x.shownTraps
             let sorted := (shown.toArray.qsort (fun a b => trapRank a.1 < trapRank b.1)).toList
@@ -4559,6 +4641,7 @@ def evalArgvFuel (fuel : Nat) (s : ReplState) (cmdEnv : List (String × String))
         | "let", [] => pure (s, errRes "let: expression expected")
         | "let", largs =>
           pure (runLets s 0 largs)
+        | "kill", "-l" :: specs | "kill", "-L" :: specs => pure (s, killList specs)
         | "kill", kargs =>
           match parseKillArgs kargs with
           | .error e => pure (s, errRes e)
@@ -5114,6 +5197,14 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
                 pure (setLastExit cur' code,
                       { ok := code == 0, exitCode := code, stdout := "", stderr := "" })
           leafPost (fun st c => evalSCmdFuel f st c none true) suppressErrexit [] r
+        | .timed posix body =>
+          let t0 ← IO.monoNanosNow
+          let (u0, k0) ← cpuMicros
+          let (s1, res) ← evalSCmdFuel f s body stdinOpt suppressErrexit
+          let t1 ← IO.monoNanosNow
+          let (u1, k1) ← cpuMicros
+          writeErr (encode (timeReport s1 posix ((t1 - t0) / 1000) (u1 - u0) (k1 - k0)))
+          pure (s1, res)
         | .condC e =>
           let r ← do
             let (cur, r) ← evalCondExprFuel f s e none

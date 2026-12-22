@@ -368,7 +368,26 @@ def arithErrorCases : List (String × String) :=
     ("readonly loop variable", "readonly r=1; for r in a b; do echo $r; done; echo $?"),
     ("assignment to an array name", "a=(x y); a=z; echo ${a[@]}; declare -n p=v; declare -i v; p=3+1; echo $v") ]
 
-def allCases : List (String × String) := cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases ++ appendCases ++ exitTrapCases ++ arithErrorCases
+def modeCases : List (String × String) :=
+  [ ("exit trap in a script and on stdin", "cat > s <<'E'\ntrap 'echo bye $?' EXIT\nf() { return 5; }\necho hi\nf\nE\nb=$(readlink /proc/$$/exe); $b ./s; echo $?; $b < s; echo $?"),
+    ("exit trap on TERM in a script and on stdin", "cat > s <<'E'\ntrap 'echo bye $?' EXIT\nkill -TERM $$\necho no\nE\nb=$(readlink /proc/$$/exe); $b ./s; echo $?; $b < s; echo $?"),
+    ("arith error in a script and on stdin", "cat > s <<'E'\necho $((1/0)); echo same\necho next $?\na=(1); echo ${a[1/0]}; echo same\necho next $?\necho $((1/0))\nE\nb=$(readlink /proc/$$/exe); $b ./s; echo $?; $b < s; echo $?"),
+    ("unset variable in a script and on stdin", "cat > s <<'E'\nset -u\necho $nope; echo same\necho next\nE\nb=$(readlink /proc/$$/exe); $b ./s; echo $?; $b < s; echo $?") ]
+
+def timeCases : List (String × String) :=
+  [ ("time a function", "f() { x=in; return 3; }; time f; echo $? $x"),
+    ("time a group and a subshell", "time { echo a; echo b; }; echo $?; time (exit 4); echo $?"),
+    ("time loops and conditions", "time for i in 1 2; do echo $i; done; time while false; do :; done; time if true; then echo t; fi; time case a in a) echo m;; esac; echo $?"),
+    ("time a pipeline", "time echo a | cat; time -p false | false; echo $?; ! time false; echo $?; time ! false; echo $?"),
+    ("time builtins and tests", "time s=a; echo $s; time [[ a == b ]]; echo $?; time ((0)); echo $?; time; echo $?; time cd /; pwd"),
+    ("time report", "{ time :; time -p :; TIMEFORMAT='%2R %0U %lS %%'; time :; TIMEFORMAT=; time :; } 2>&1 | sed 's/[0-9]/N/g'"),
+    ("time under errexit", "f() { return 2; }; if time f; then echo y; else echo n $?; fi; set -e; time false || echo or; time f; echo no"),
+    ("time as a plain word", "echo time; x=time; $x true 2>/dev/null; time() { :; }; echo $?"),
+    ("kill -l", "kill -l; kill -L; kill -l | tail -1; echo $?"),
+    ("kill -l with a number", "kill -l 15; kill -l 143 1 9 34 35 64 0; echo $?; kill -l 65; echo $?"),
+    ("kill -l with a name", "kill -l TERM; kill -l SIGTERM term EXIT RTMIN+1 WINCH; echo $?; kill -l abc 15; echo $?") ]
+
+def allCases : List (String × String) := cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases ++ appendCases ++ exitTrapCases ++ arithErrorCases ++ modeCases ++ timeCases
 
 def interruptCases : List (String × String × String) :=
   [ ("external command", "sleep @", "130"),

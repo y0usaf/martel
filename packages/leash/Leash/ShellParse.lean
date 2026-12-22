@@ -2100,7 +2100,24 @@ def pForArithHead (startPos : Nat) (s0 : PSt) : Except SynErr ((List SPart × Li
   | some ("do", s4) => return ((initPs, condPs, stepPs), s4)
   | _ => throw { pos := startPos, msg := "expected 'do'", incomplete := pEof s3 }
 
+def pPrefix : Nat → Bool → Option Bool → PSt → Bool × Option Bool × PSt
+  | 0, neg, timing, st => (neg, timing, st)
+  | fuel + 1, neg, timing, st =>
+    match peekWordLit st with
+    | some ("!", rest) => pPrefix fuel (if timing.isSome then !neg else true) timing (pSkipHwsComment rest)
+    | some ("time", rest) =>
+      let s := pSkipHwsComment rest
+      let (posix, s) := match peekWordLit s with
+        | some ("-p", after) => (true, pSkipHwsComment after)
+        | _ => (false, s)
+      let s := match peekWordLit s with
+        | some ("--", after) => pSkipHwsComment after
+        | _ => s
+      pPrefix fuel neg (some (posix || timing.getD false)) s
+    | _ => (neg, timing, st)
+
 mutual
+
 def pSeqF (fuel : Nat) (stopFn : PSt → Bool) (st : PSt) : Except SynErr (SCmd × PSt) :=
   match fuel with
   | 0 => .error (fuelErr st)
@@ -2173,11 +2190,15 @@ def pPipelineF (fuel : Nat) (st : PSt) : Except SynErr (SCmd × PSt) :=
   match fuel with
   | 0 => .error (fuelErr st)
   | f + 1 => do
-  let s0 := pSkipHwsComment st
-  let (neg, s1) :=
-    match peekWordLit s0 with
-    | some ("!", afterBang) => (true, pSkipHwsComment afterBang)
-    | _ => (false, s0)
+  let (neg, timing, s1) := pPrefix (loopFuel st) false none (pSkipHwsComment st)
+  let wrap := fun (c : SCmd) => match timing with
+    | some posix => SCmd.timed posix c
+    | none => c
+  let ended := match pPeek s1 with
+    | none | some '\n' | some ';' | some '&' | some ')' => true
+    | _ => false
+  if timing.isSome && ended then
+    return (wrap (if neg then .pipe true [.seq []] else .seq []), s1)
   let (first, cur0) ← pCmdF f s1
   let mut cur := cur0
   let mut stages : List SCmd := [first]
@@ -2193,9 +2214,9 @@ def pPipelineF (fuel : Nat) (st : PSt) : Except SynErr (SCmd × PSt) :=
     else
       break
   if !neg && stages.length == 1 then
-    return (first, cur)
+    return (wrap first, cur)
   else
-    return (.pipe neg stages.reverse, cur)
+    return (wrap (.pipe neg stages.reverse), cur)
 
 def pCmdF (fuel : Nat) (st : PSt) : Except SynErr (SCmd × PSt) :=
   match fuel with
@@ -2498,6 +2519,7 @@ def patchHeredocs (bodies : List (Nat × String)) : SCmd → SCmd
   | .bg c src => .bg (patchHeredocs bodies c) src
   | .subshell c => .subshell (patchHeredocs bodies c)
   | .group c => .group (patchHeredocs bodies c)
+  | .timed p c => .timed p (patchHeredocs bodies c)
   | .ifC brs els => .ifC (patchBranches bodies brs) (patchOpt bodies els)
   | .forC v ws b => .forC v ws (patchHeredocs bodies b)
   | .forArith i c st b => .forArith i c st (patchHeredocs bodies b)
