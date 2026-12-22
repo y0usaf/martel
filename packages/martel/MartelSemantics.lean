@@ -911,6 +911,7 @@ def refDec : IrFunc :=
   let b := b.emit (.branchICmpImm .eq count 0 skip)
   let (rest, b) := b.ibin .sub count n
   let b := b.emit (.store .u32 { base := obj } rest)
+  let b := b.emit (.branchICmpImm .ne count 1 skip)
   let (r, b) := b.call 3 #[obj, count, rest]
   let b := b.emit (.store .u32 { base := obj, disp := 4 } r)
   let b := (b.emit (.label skip)).emit (.ret none)
@@ -953,7 +954,8 @@ def randomFunc (shapes : Array Shape) (self : Nat) : Gen IrFunc := do
   let (cell, b') := b.alloc .i64
   b := b'.emit (.stackAddr cell 0)
   let (seven, b') := b.constI64 7
-  b := b'.emit (.store .i64 { base := cell } seven)
+  let (count, b1) := b'.constI64 (Martel.I64.ofNat (1 + (← roll 3)))
+  b := b1.emit (.store .i64 { base := cell } count)
   let mut values := vs
   let pressure ← roll 14
   for _ in [0:pressure] do
