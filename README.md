@@ -15,7 +15,7 @@ All six packages under `packages/` are **standalone Lake packages with zero cros
 |---|---|---:|---|---|
 | **martel** | `packages/martel/` | 61 / 22,972 | `martel`, `martel-ir-export`, `martel-core-check`, `martel-x86-selftest`, `martel-semantics` | Self-hosting Lean 4 LIR1 → native static zero-libc x86-64 ELF64 compiler, register allocator, optimizer, runtime, and LIR1 exporter (`MartelExport` + `MartelKernel`). Not verified: its theorems cover only ELF header layout and two example register assignments. Zero references to sibling packages; target hooks are passed via CLI (`--override`, `--pin`, `--shell-jobctl`). |
 | **leash** | `packages/leash/` | 26 / 18,171 | `leash` | Pure-Lean POSIX + Bash 5.3 compatible shell with interactive TTY/plugins, NDJSON `--repl --json` agent protocol, sandboxed file builtins, and **516** proved theorems (0 `partial` defs). |
-| **cleanker** | `packages/cleanker/` | 31 / 6,699 | `cleanker` | Multi-language comment stripper and repository hygiene linter. The functions that read a file, pick the comments and tidy the lines carry their promises in their types; see [what Cleanker promises](#what-cleanker-promises). |
+| **cleanker** | `packages/cleanker/` | 35 / 9,309 | `cleanker` | Multi-language comment stripper and repository hygiene linter. The functions that read a file, pick the comments and tidy the lines carry their promises in their types; see [what Cleanker promises](#what-cleanker-promises). |
 | **lean-grep** | `packages/lean-grep/` | 13 / 2,419 | `lean-grep-ref`, `lean-grep-emit`, `lean-grep-pure` | Formally verified fixed-string / SWAR / AVX-512 grep engine (**88** proved theorems). |
 | **tsp** | `packages/tsp/` | 17 / 2,722 | `tsp-demo` | Typed library for Tern surface apps: a view built only from Tern's standard kinds, props, tones and span tokens, encoded at run time, with a plain-text fallback. Chunking, APC sealing and frame credits are proved. |
 | **leanos** | `packages/leanos/` | 37 / 10,035 | `leanos-plan`, `leanos-emit`, `leanos-x86-emit`, `leanos-build`, `leanos-check` | Compile-time OS configuration laws (mount disjointness, port uniqueness, service DAG topological sort, sealed-cell/persist/mutable containment), direct zero-C x86-64 ELF64 emitter (**120** proved theorems), QEMU/KVM E2E harness, and 7-gate workspace verifier. |
@@ -80,10 +80,10 @@ lake env packages/martel/.lake/build/bin/martel-ir-export \
   --module Cleanker.Main --entry main -o /tmp/cleanker.lir
 
 # Compile LIR1 directly to a static zero-libc x86-64 ELF64 binary
-packages/martel/.lake/build/bin/martel lean-build /tmp/cleanker.lir -o /tmp/cleanker
+packages/martel/.lake/build/bin/martel lean-build /tmp/cleanker.lir --auto-hooks --deep-stack -o /tmp/cleanker
 ```
 
-Programs ignore `SIGPIPE`, as with stock Lean, so a write to a closed pipe fails with an error. With `--keep-sigpipe` a program keeps the setting it was started with, as C programs do: by default a closed pipe then ends it silently.
+Programs ignore `SIGPIPE`, as with stock Lean, so a write to a closed pipe fails with an error. With `--keep-sigpipe` a program keeps the setting it was started with, as C programs do: by default a closed pipe then ends it silently. With `--deep-stack` it runs on a 1 GiB stack that only takes memory when used; Cleanker needs it for `--strip-tests` on long string literals.
 
 ### Compare `martel` with the stock Lean compiler on random programs
 
@@ -192,6 +192,9 @@ For every file whose contents it decides to replace:
 3. **Every removable comment goes,** apart from those `Directives.lean` says to keep, for every language except HTML, Python and TSX (`exactly_the_comments`). A Cleanker that changes nothing breaks this (`doing_nothing_fails`).
 4. **No skipping without cause.** A file that needs cleaning is only refused as risky if cleaning it would change its code brackets or empty a JSX container (`Danger` in `Clean.lean`).
 5. **One result.** Any two results the promise allows have the same lines, except for how many blank lines there are outside protected text (`one_result_up_to_loose_blank_lines`).
+6. **A save never leaves half a file.** `CleankerSavesBatchesSafely` in `Batch.lean`: the original stays until a complete new copy is written, flushed and the original read again unchanged. Then the copy takes its name, with the same owner, group and permissions. A file that cannot be saved is named and the exit code is 1. Symlinks are skipped; read-only and hard-linked files and files with extended attributes are refused. `Kernel.lean`, which turns each step into a system call, is tested, not proven.
+
+A killed run can leave temporary files called `.cleanker-<run>-<number>`. Each run keeps a locked list of its folders in `$XDG_STATE_HOME/cleanker`; the next `clean` removes the files of runs that are no longer alive. This is tested, not proven.
 
 What it does not promise:
 
@@ -201,7 +204,7 @@ What it does not promise:
 - In HTML, protected text inside `<script>` and `<style>` means the strings of JavaScript and CSS. Text in `<pre>` or `<textarea>`, and text between JSX tags, does not count as protected.
 - A comment on the opening line of a heredoc (`cat <<E # c`) is not removed: everything from `<<` to the end marker counts as protected text.
 - `--strip-tests`, Markdown removal and formatters are not covered.
-- It is assumed that reading a file gives its real contents, that writing stores what was asked, and that nobody changes the file in between.
+- It is assumed that Linux and the disk do what they report, and that nobody changes the file between the last check and the rename.
 
 ### What Leash's arithmetic promises
 
