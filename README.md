@@ -101,7 +101,7 @@ Known differences from stock Lean: `martel` rejects programs that use runtime ca
 
 ### Check register assignment against the meaning of `martel`'s instructions
 
-`Martel/Semantics/` defines what `martel`'s internal instructions do. `Martel/RegCheck.lean` checks the register assignment of every function in every build; a rejection stops the build and names the function. `AllocationPreservesBehaviour` in `Martel/Semantics/Allocation.lean` states what an accepted assignment guarantees. **It is stated, not proved.** It covers register assignment only, not the choices made while emitting machine code.
+`Martel/Semantics/` defines what `martel`'s internal instructions do. `Martel/RegCheck.lean` checks the register assignment of every function in every build; a rejection stops the build and names the function. `AllocationPreservesBehaviour` in `Martel/Semantics/Allocation.lean` states what an accepted assignment guarantees: anything a program can do with its assigned registers and spill slots, it could also do with unlimited registers, unless the unlimited version can hit an error such as an undefined read, which is covered only up to that point. `Martel/Semantics/Preserve/` proves it, as `allocation_preserves_behaviour`. **`martel`'s register assignment step is proved, assuming its instruction definitions and clobber list are right.** This covers register assignment only, not the choices made while emitting machine code, and no other part of `martel`.
 
 **Threads are not covered.** `.spawnThread` counts as stuck, so the statement says nothing about a program after its first thread. That affects `lean-grep`'s search, `martel`'s own build driver, and `leash` at `Leash/Render.lean:461`.
 
