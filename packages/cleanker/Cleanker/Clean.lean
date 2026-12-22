@@ -57,11 +57,10 @@ def judge (lang : String) (hot : Hots (specOf lang)) (dry : Bool) (alter : Optio
 structure Edit (dry : Bool) where
   lang : String
   path : String
-  old : ByteArray → Prop
+  old : ByteArray
   new : ByteArray
   found : Nat
   alter : Option (ByteArray → ByteArray)
-  read : ∃ b, old b
-  fair : ∀ b, old b → Fair lang dry alter b (.write new found)
+  fair : Fair lang dry alter old (.write new found)
 
 end Cleanker.Clean

@@ -1,4 +1,5 @@
-import Cleanker.Saver
+import Cleanker.Batch
+import Cleanker.Sys
 
 namespace Cleanker.Kernel
 
@@ -260,17 +261,47 @@ def bytesAt (page : USize) (size : Nat) : IO ByteArray := do
     IO.FS.readBinFile s!"/proc/self/fd/{m}"
   finally let _ ← sys 3 m
 
-def openKit (run : Name) : IO Kit := do
+def nameOf (s : String) : Option Name := if h : s ≠ "" ∧ s ≠ "." ∧ s ≠ ".." ∧ ∀ c ∈ s.toList, c ≠ '/' ∧ c.toNat ≠ 0 then some ⟨s, h⟩ else none
+
+def editOf (path : String) (old new : ByteArray) : Option Edit :=
+  (nameOf (Policy.baseName path)).map fun name => ⟨Sys.dirName path, name, old, new⟩
+
+def hex (b : ByteArray) : String :=
+  String.ofList (b.toList.flatMap fun x => [Nat.digitChar (x.toNat / 16), Nat.digitChar (x.toNat % 16)])
+
+def openKit : IO Kit := do
   let page ← Posix.mmap 0 (USize.ofNat room) 3 34 0xFFFFFFFF 0
   if failed page then throw stuck
+  if (← sys 318 page 16) != 16 then throw stuck
+  let some run := nameOf (".cleanker-" ++ hex (← bytesAt page 16)) | throw stuck
   if failed (← sys 293 page 0o2000000) then throw stuck
   let fds ← bytesAt page 8
   let source := (number fds 0 4).toUSize
   let sink := (number fds 4 4).toUSize
+  if (← sys 72 sink 1032).toNat < room then throw stuck
   let writer ← IO.FS.Handle.mk s!"/proc/self/fd/{sink}" .write
   let reader ← IO.FS.Handle.mk s!"/proc/self/fd/{source}" .read
   let nowhere : Home := ⟨0, 0⟩
   return ⟨page, sink, source, writer, reader, run, ← IO.mkRef 0, ← IO.mkRef ("", nowhere), ← IO.mkRef (nowhere, 0), ← IO.mkRef [], ← IO.mkRef [],
     ← IO.mkRef none, ← IO.mkRef false⟩
+
+structure Desk where
+  hands : Hands
+  limit : Limit
+
+def closed (code : Nat) : Hands where
+  enter _ := pure (.error code)
+  fresh := pure ⟨".cleanker", by decide⟩
+  call _ := pure (.error code)
+  letGo := pure ()
+
+def openDesk : BaseIO Desk := do
+  let opened ← EIO.toBaseIO do
+    let kit ← openKit
+    if failed (← sys 302 0 7 0 kit.page) then throw stuck
+    return Desk.mk (hands kit) ⟨16384, (number (← get kit 0 8) 0 8).toNat / 4, 134217728⟩
+  match opened with
+  | .ok desk => return desk
+  | .error _ => return ⟨closed 5, ⟨16384, 1, 134217728⟩⟩
 
 end Cleanker.Kernel
