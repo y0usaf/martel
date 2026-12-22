@@ -63,6 +63,7 @@ structure ShellExt where
   arg0 : String := "leash"
   allexport : Bool := false
   noclobber : Bool := false
+  startUmask : Nat := 18
   caseVars : List (String × Bool) := []
   callNames : List String := []
   toExport : List String := []
@@ -801,7 +802,7 @@ def resetState (s : ReplState) : ReplState :=
     noglob := false
     traps := []
     readonlyVars := []
-    umask := 18
+    umask := s.x.startUmask
     fds := []
     jobs := []
     nextJobId := 1

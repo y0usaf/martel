@@ -525,7 +525,7 @@ def captureOut {α : Type} (mask : Nat) (act : IO α) : IO (α × ByteArray) := 
   finally
     closeFd out
 
-def execReplace (path : String) (argv env : List String) (cwd : String) (umask : Nat) : IO Unit := do
+def execReplace (path : String) (argv env : List String) (cwd : String) : IO Unit := do
   let head := 8 * (argv.length + env.length + 2)
   let place := fun (acc : ByteArray × Nat) (s : String) =>
     let b := encode s
@@ -548,7 +548,6 @@ def execReplace (path : String) (argv env : List String) (cwd : String) (umask :
   loadLoop image base total total
   closeFd image
   let _ ← Posix.syscall6 80 (USize.ofNat cwdAt) 0 0 0 0 0
-  let _ ← Posix.syscall6 95 (USize.ofNat umask) 0 0 0 0 0
   let _ ← Posix.syscall6 59 (USize.ofNat pathAt) base (base + USize.ofNat (8 * (argv.length + 1))) 0 0 0
   let _ ← Posix.munmap base (USize.ofNat total)
 

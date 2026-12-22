@@ -216,6 +216,12 @@ def ambiguousCases : List (String × String) :=
     ("ambiguous redirect of compound commands", "f='a b'; { echo x; } > $f; echo $?; for i in 1; do echo x; done > $f; echo $?; (echo x) > $f; echo $?; g() { echo x; }; g > $f; echo $?; : > $f; echo $?; z=1 > $f; echo $? $z; > $f; echo $?; echo x > first > $f > third; echo $?; echo x > $f || echo or; (set -e; echo x > $f; echo no); echo $?; ls"),
     ("redirect names that stay one word", "v='c\\d'; echo x > $v; echo $? $v; echo x > ${nope:-\"d1 d2\"}; echo $?; w='w x'; echo x > ${w:+\"$w\"}; echo $?; echo x > g\\ h; echo x > i\\*; echo x > pre$nope.suf; echo x > $(echo sub); ls; cat <<< $w; cat <<< {a,b}; cat <<E\n$w *\nE\necho x > $w; echo $?") ]
 
+def umaskCases : List (String × String) :=
+  [ ("umask of files the shell makes", "umask 077; echo > a; echo >> b; echo &> c; echo >| d; echo &>> e; : <> f; echo 2> g; { echo; } > h; exec 5> i; set -C; echo > j; mkdir k; touch l; /bin/echo > m; sh -c 'umask; echo > n'; stat -c '%n %a' ?; umask 0; echo > o; echo > a 2>&1; stat -c '%n %a' o a"),
+    ("umask in a subshell", "umask 022; (umask 077; echo > a; umask); umask; echo > b; x=$(umask 077; echo > c; umask); echo $x; umask; echo > d; { umask 077; echo > e; } | cat; umask; (umask 077; exit 3); umask; (umask 077; exec true); umask; (umask 077; ${nope?gone}) 2>/dev/null; umask; (umask 0; (umask 077); echo > f); f() { umask 027; }; f; echo > g; stat -c '%n %a' ?"),
+    ("umask from the parent", "for u in 077 002 0 027; do (umask $u; /proc/$$/exe -c 'umask; umask -S; echo > in; stat -c %a in; rm in; touch in; stat -c %a in; rm in; (umask 011; echo > in); stat -c %a in; rm in; umask; sh -c umask'); done"),
+    ("umask of programs", "umask 027; sh -c umask; touch a; X=$(printf 'q\\377') touch b; touch \"$(printf 'c\\377')\"; mkdir d; (umask 0; sh -c umask; touch e); echo > g; umask 0777; echo > h; umask 022; stat -c %a *; rm -f c*; (umask 077; exec sh -c 'umask; touch f; stat -c %a f')") ]
+
 def loopText : String :=
   "i=0; while [ $i -lt 1000000 ]; do i=$((i+1)); done; echo \"while rc=$? i=$i\"\n\
 i=0; while [ $i -lt 150000 ]; do i=$((i+1)); done; echo \"while rc=$? i=$i\"\n\
@@ -777,7 +783,7 @@ def procSubCases : List (String × String) :=
     ("process substitution: exit trap", "trap \"head -n 1 <(yes)\" EXIT; echo a"),
     ("process substitution: exit inside", "while read a; do echo $a; exit 6; done < <(yes x)") ]
 
-def allCases : List (String × String) := cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases ++ appendCases ++ exitTrapCases ++ arithErrorCases ++ modeCases ++ timeCases ++ processCases ++ quitCases ++ nameCases ++ printfCases ++ quoteCases ++ allexportCases ++ subscriptCases ++ smallCases ++ readSignalCases ++ errexitCases ++ failedWriteCases ++ noclobberCases ++ ambiguousCases ++ procSubCases.map (fun (name, script) => (name, eachMode script))
+def allCases : List (String × String) := cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases ++ appendCases ++ exitTrapCases ++ arithErrorCases ++ modeCases ++ timeCases ++ processCases ++ quitCases ++ nameCases ++ printfCases ++ quoteCases ++ allexportCases ++ subscriptCases ++ smallCases ++ readSignalCases ++ errexitCases ++ failedWriteCases ++ noclobberCases ++ ambiguousCases ++ umaskCases ++ procSubCases.map (fun (name, script) => (name, eachMode script))
 
 def interruptCases : List (String × String × String) :=
   [ ("external command", "sleep @", "130"),

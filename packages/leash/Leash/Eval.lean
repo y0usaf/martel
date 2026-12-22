@@ -263,6 +263,7 @@ def evalCd (s : ReplState) (target : Option String) : IO (ReplState × EvalResul
 
 def resetShell (s : ReplState) : IO ReplState := do
   let fresh := resetState s
+  let _ ← Posix.syscall6 95 (USize.ofNat fresh.umask) 0 0 0 0 0
   pure (if ← chdir fresh.cwd then fresh else { fresh with cwd := s.cwd })
 
 def ioErrorText : IO.Error → String
@@ -792,14 +793,13 @@ def printfOctal (v : String) : String :=
     let n := b.toNat
     s!"\\{n / 64}{n / 8 % 8}{n % 8}"))
 
-def rawExecScript (umask : Nat) (maskText cmd : String) (args : List String) (env : List (String × String)) : String :=
+def rawExecScript (cmd : String) (args : List String) (env : List (String × String)) : String :=
   let words := cmd :: args
   let bind := fun (name v : String) => s!"{name}=$(printf '{printfOctal v}x'); {name}=$\{{name}%x}; "
   let binds := String.join ((List.range words.length).zip words |>.map (fun (i, w) => bind s!"__leash_a{i}" w))
   let exports := String.join ((env.filter (fun (_, v) => hasRaw v)).map (fun (k, v) => bind k v ++ s!"export {k}; "))
   let call := String.intercalate " " ((List.range words.length).map (fun i => s!"\"$__leash_a{i}\""))
-  let mask := if umask != 18 then s!"umask {maskText}; " else ""
-  mask ++ exports ++ binds ++ "exec " ++ call
+  exports ++ binds ++ "exec " ++ call
 
 def hidesQuit (s : ReplState) : Bool :=
   s.x.quitOff && getTrap s "QUIT" != some ""
@@ -836,12 +836,10 @@ def spawnExternal (s : ReplState) (cmdEnv : List (String × String))
     if s.x.execTail && s.traps.isEmpty then
       (← IO.getStdout).flush
       restoreQuit s
-      execReplace resolved (cmd :: args) (cmdEnv.map (fun (k, v) => k ++ "=" ++ v)) (workDir s) s.umask
+      execReplace resolved (cmd :: args) (cmdEnv.map (fun (k, v) => k ++ "=" ++ v)) (workDir s)
   let (runCmd, runArgs) :=
     if hasRaw cmd || args.any hasRaw || cmdEnv.any (fun (_, v) => hasRaw v) then
-      ("sh", ["-c", rawExecScript s.umask (formatUmask s.umask) cmd args cmdEnv])
-    else if s.umask != 18 then
-      ("sh", ["-c", s!"umask {formatUmask s.umask}; exec \"$@\"", "_", cmd] ++ args)
+      ("sh", ["-c", rawExecScript cmd args cmdEnv])
     else
       (cmd, args)
   try
@@ -2973,7 +2971,11 @@ def leaveProcess (r : ReplState × EvalResult) : IO Unit := do
 
 def withinShell (sub : ReplState) (act : IO (ReplState × EvalResult)) : IO (ReplState × EvalResult) := do
   let entered ← selfPid
-  let r ← try act catch e =>
+  let restored := do
+    try act
+    finally
+      let _ ← Posix.syscall6 95 (USize.ofNat sub.umask) 0 0 0 0 0
+  let r ← try restored catch e =>
     if (← selfPid) != entered then pure (sub, errRes s!"leash: {e}")
     else match leftCode e with
       | some code => pure ({ sub with traps := [], lastExit := code }, { ok := code == 0, exitCode := code, stdout := "", stderr := "" })
@@ -5123,7 +5125,9 @@ def evalArgvFuel (fuel : Nat) (s : ReplState) (cmdEnv : List (String × String))
           | ["-S"] => pure (s, okRes (formatUmaskSym s.umask ++ "\n"))
           | [maskStr] =>
             match parseOctalMask maskStr with
-            | some m => pure ({ s with umask := m % 512 }, okRes)
+            | some m =>
+              let _ ← Posix.syscall6 95 (USize.ofNat (m % 512)) 0 0 0 0 0
+              pure ({ s with umask := m % 512 }, okRes)
             | none => pure (s, errRes s!"umask: invalid octal number: {maskStr}")
           | _ => pure (s, errRes "umask: too many arguments")
         | "times", _ =>

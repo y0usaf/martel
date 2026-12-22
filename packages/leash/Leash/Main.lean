@@ -70,6 +70,8 @@ def makeInitState (sandboxOpt : Option String) : IO (Except String ReplState) :=
   let normCwd := normalizePath (found.getD ".")
   let initEnv ← readProcEnviron
   let (pid, ppid) ← readProcPidPpid
+  let mask ← Posix.syscall6 95 18 0 0 0 0 0
+  let _ ← Posix.syscall6 95 mask 0 0 0 0 0
   let normSandbox : Except String (Option String) ←
     match sandboxOpt with
     | none => pure (.ok none)
@@ -109,6 +111,8 @@ def makeInitState (sandboxOpt : Option String) : IO (Except String ReplState) :=
       initEnv := initEnv
       pid := pid
       ppid := ppid
+      umask := mask.toNat
+      x.startUmask := mask.toNat
     })
 
 def stripTrailingNl (s : String) : String :=
