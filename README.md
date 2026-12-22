@@ -4,7 +4,7 @@
 
 - **Toolchain:** Lean `4.35.0` / Lake `5.0.0` (`lean-toolchain`), `warningAsError := true` with 28 strict linters enabled identically across all 7 `lakefile.lean`s.
 - **Codebase:** 213 `.lean` files, 71,261 LOC, **0 tracked non-Lean code files**, **0 comments** (`--`/`/-`), **0** `sorry`/`admit`/`native_decide`/`axiom`/`unsafe`/`dbg_trace`.
-- **Verification:** machine-checked declarations per package, audited with `#print axioms` (standard axioms `propext`, `Classical.choice`, `Quot.sound` only): `leash` **412**, `leanos` **120**, `lean-grep` **88**, `cleanker` **105**, `tsp` **12**, `martel` **4** audited. `martel` has 6 small theorems about ELF header sizes and offsets, and 29 behind two sanity checks of its register-assignment statement (below). **No theorem says that code compiled by `martel` behaves like its Lean source**; that rests on the tests below. The proofs in the other packages are about their Lean definitions, not about the binaries `martel` builds from them. 7/7 automated workspace gates (`lake exe leanos-check`).
+- **Verification:** machine-checked declarations per package, audited with `#print axioms` (standard axioms `propext`, `Classical.choice`, `Quot.sound` only): `leash` **516**, `leanos` **120**, `lean-grep` **88**, `cleanker` **105**, `tsp` **12**, `martel` **4** audited. `martel` has 6 small theorems about ELF header sizes and offsets, and 29 behind two sanity checks of its register-assignment statement (below). **No theorem says that code compiled by `martel` behaves like its Lean source**; that rests on the tests below. The proofs in the other packages are about their Lean definitions, not about the binaries `martel` builds from them. 7/7 automated workspace gates (`lake exe leanos-check`).
 - **License:** [Apache-2.0](LICENSE) (matching `leanprover/lean4`).
 
 ## Modular Workspace Layout
@@ -14,7 +14,7 @@ All six packages under `packages/` are **standalone Lake packages with zero cros
 | Package | Path | Files / LOC | Executables | Role |
 |---|---|---:|---|---|
 | **martel** | `packages/martel/` | 61 / 22,972 | `martel`, `martel-ir-export`, `martel-core-check`, `martel-x86-selftest`, `martel-semantics` | Self-hosting Lean 4 LIR1 → native static zero-libc x86-64 ELF64 compiler, register allocator, optimizer, runtime, and LIR1 exporter (`MartelExport` + `MartelKernel`). Not verified: its theorems cover only ELF header layout and two example register assignments. Zero references to sibling packages; target hooks are passed via CLI (`--override`, `--pin`, `--shell-jobctl`). |
-| **leash** | `packages/leash/` | 26 / 18,171 | `leash` | Pure-Lean POSIX + Bash 5.3 compatible shell with interactive TTY/plugins, NDJSON `--repl --json` agent protocol, sandboxed file builtins, and **412** proved theorems (0 `partial` defs). |
+| **leash** | `packages/leash/` | 26 / 18,171 | `leash` | Pure-Lean POSIX + Bash 5.3 compatible shell with interactive TTY/plugins, NDJSON `--repl --json` agent protocol, sandboxed file builtins, and **516** proved theorems (0 `partial` defs). |
 | **cleanker** | `packages/cleanker/` | 31 / 6,563 | `cleanker` | Multi-language comment stripper and repository hygiene linter. The functions that read a file, pick the comments and tidy the lines carry their promises in their types; see [what Cleanker promises](#what-cleanker-promises). |
 | **lean-grep** | `packages/lean-grep/` | 13 / 2,419 | `lean-grep-ref`, `lean-grep-emit`, `lean-grep-pure` | Formally verified fixed-string / SWAR / AVX-512 grep engine (**88** proved theorems). |
 | **tsp** | `packages/tsp/` | 17 / 2,722 | `tsp-demo` | Typed library for Tern surface apps: a view built only from Tern's standard kinds, props, tones and span tokens, encoded at run time, with a plain-text fallback. Chunking, APC sealing and frame credits are proved. |
@@ -216,6 +216,35 @@ To compare the other places that evaluate arithmetic, such as subscripts, `${x:o
 lake env lean --run packages/leash/scripts/ArithCompare.lean bash /path/to/leash /tmp 1000 1 places
 ```
 
+### What Leash's `>` and `>>` promise
+
+This covers how the target of `>`, `>>`, `>|`, `2>`, `&>`, `&>>` is opened, `2>&1` and `>&2`, what a builtin then writes, and its exit status.
+
+The rules are in `Leash/FileRules.lean`. They speak of a list of events: looked at a path, asked to open it, joined one stream to the other, started the command, asked to write and how much was taken. `Allowed` says which lists, with which exit status, are right for a command:
+
+- The target must be exactly one name. No name, or several, opens nothing.
+- `>` asks to create or empty, `>>` to create or append, and neither asks for anything else. A new file is always asked for with permissions 666; the system applies the umask.
+- Under `set -C`, `>` looks first. A regular file is refused without opening it. A missing one is asked for as "must be new", so a file that appears in between is not lost. Anything else, such as `/dev/null`, is opened without creating or emptying, and looked at again.
+- Redirects happen from left to right, so `> f 2>&1` and `2>&1 > f` differ. The first that fails ends it: the command does not start, and the status is 1.
+- A builtin's output is one list of pieces, each marked out or err, written once and in that order. After a failed write nothing more goes to that stream. If output failed, the status is not 0.
+
+`exactly_one` proves that for every behaviour of the system there is exactly one right list and status. `replace_result` and the theorems around it say what the files then hold, and `r1` to `r6` prove that six bad outcomes are refused, among them emptying a file and then reporting success without running the command.
+
+The functions are in `Leash/Redirect.lean`: `openOne`, `openAll`, `run`, `writeAll`, `sayAll` and `emit`. They take the system calls as arguments. `run_allowed` and `emit_runs` prove that they do what the rules say when the calls are the ones of a logged system, which may answer anything. The shell calls the same functions with the real ones, from `applyRedirsLoop` and `emitRes` in `Leash/Eval.lean`; there is no second copy.
+
+**Trusted, not proven:** the step from the logged calls to the real ones. That is:
+
+- `redirOpen`, `openHigh` and `writeOut`, and the short functions `applyRedirsLoop` passes in, do what their names say, report every failure, and do nothing else to files. If a write is cut short by an error, it counts as failed, although a part may be in the file.
+- Lean's file handles ask for 666. Every request the shell makes carries that number in its type, and `modeFor_asks` proves that the right kind of open is chosen, but the call that creates the file has no place to pass the number; the runtime fills it in.
+- The parser's `>` or `>>`, the words after expansion and `set -C` reach the proven functions unchanged, and a builtin hands its output to `emitRes` once.
+
+**Tested only**, by `scripts/Parity.lean`:
+
+- What files hold after a group, a function or another program has written to them, two redirects to one file, and failed writes to the error stream.
+- `<`, `<>`, here-documents and descriptors above 2. `3> f` goes through the same functions, but the rules treat it as output.
+- The status when a target cannot be expanded, as in `> ${x?gone}` or `> $((1/0))`. It is not always 1, and `run` leaves it out by name (`excused`).
+- The status of a failed write for `command`, `complete`, `help`, `jobs`, `kill`, `popd` and `pushd` (0, as in Bash) and `env`, `expr`, `grep` and `ls` (their own numbers).
+
 ### Check that the code that runs carries its promises
 
 `martel check` runs `packages/martel/scripts/Promises.lean` once per package. It starts at the real `main` of each program (and at every `@[export]`), follows every call that can run (types, statements and proofs are skipped, because they never do), and asks of each definition of ours that it reaches for one of these:
@@ -256,7 +285,7 @@ LEANOS_KERNEL=/path/to/bzImage lake exe leanos-check
 `lake exe leanos-check` enforces all 7 gates:
 - **Gate 0:** Package boundaries (6/6 standalone builds, 0 cross-package imports, 0 `Leash.`/`LeanOS.` refs in `martel`, 7/7 identical `lean-toolchain` and strict `leanOptions`).
 - **Gate 1:** Hard repo purity (`git ls-files` allowlist, 0 comments, 0 forbidden tokens, 0 `partial` in `leash`).
-- **Gate 2:** Axiom audit across all 7 axiom scripts (774 declarations across `leash`, `leanos`, `lean-grep`, `cleanker` and `tsp`; `martel check` audits the 4 in `martel`; standard axioms only).
+- **Gate 2:** Axiom audit across all 7 axiom scripts (844 declarations across `leash`, `leanos`, `lean-grep`, `cleanker` and `tsp`; `martel check` audits the 4 in `martel`; standard axioms only).
 - **Gate 3:** 7/7 negative compile-time law tests rejected by `decide`.
 - **Gate 4:** 4/4 zero-C static x86-64 ELF64 host execution tests.
 - **Gate 5:** Pure-Lean `leash` CLI, streaming, memory-safety, NDJSON `--json`, and `--sandbox` E2E tests.

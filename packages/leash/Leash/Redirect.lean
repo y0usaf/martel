@@ -8,7 +8,7 @@ abbrev Text := { b : ByteArray // 0 < b.size }
 
 abbrev Took (b : Text) := { n : Nat // 0 < n ∧ n ≤ b.1.size }
 
-structure Opener (m : Type → Type) (ε τ : Type) where
+class Opener (m : Type → Type) (ε τ : Type) where
   look : String → m Kind
   opens : τ → Ask → m (Except ε Unit)
   again : τ → Which → m Kind
@@ -113,7 +113,7 @@ theorem modeFor_asks (r : Redir) (p : String) :
 
 def answer {ε : Type} (e : ε) (ok : Bool) : Except ε Unit := if ok then .ok () else .error e
 
-def opener {ε τ : Type} (w : World) (e : ε) : Opener (StateM (List Event)) ε τ where
+@[reducible] def opener {ε τ : Type} (w : World) (e : ε) : Opener (StateM (List Event)) ε τ where
   look p := fun l => (w.look l p, l ++ [.looked p (w.look l p)])
   opens _ o := fun l => (answer e (w.opens l o), l ++ [.opened o (w.opens l o)])
   again _ _ := fun l => (w.again l, l ++ [.lookedAgain (w.again l)])
@@ -133,6 +133,16 @@ theorem run_pure {σ α : Type} (a : α) (s : σ) : (pure a : StateM σ α) s = 
 
 variable {ε τ σ α β : Type} {w : World} {e : ε}
 
+theorem logged_look (p l) : (opener (τ := τ) w e).look p l = (w.look l p, l ++ [.looked p (w.look l p)]) := rfl
+
+theorem logged_opens (to : τ) (o l) : (opener w e).opens to o l = (answer e (w.opens l o.1), l ++ [.opened o.1 (w.opens l o.1)]) := rfl
+
+theorem logged_again (to : τ) (x l) : (opener w e).again to x l = (w.again l, l ++ [.lookedAgain (w.again l)]) := rfl
+
+theorem logged_join (x y l) : (opener (τ := τ) w e).join x y l = (answer e (w.joins l x y), l ++ [.joined x y (w.joins l x y)]) := rfl
+
+theorem logged_why (to : τ) (r x) : (opener w e).why to r x = e := rfl
+
 theorem openOne_opens (keep r) (to : τ) (past) :
     ∃ es ok, (openOne (opener w e) keep r to past).2 = past ++ es ∧ w.Fits past es ∧ Opens keep r es ok ∧
       ((openOne (opener w e) keep r to past).1 = .ok () ↔ ok = true) := by
@@ -145,22 +155,22 @@ theorem openOne_opens (keep r) (to : τ) (past) :
   · rcases hg : guarded keep r with _ | _
     · refine ⟨[.opened (normal r p) (w.opens past (normal r p))], _, ?_, ⟨rfl, trivial⟩, .plain hp hg, ?_⟩ <;> simp only [openOne, hp, hg]
       · rfl
-      · cases h : w.opens past (normal r p) <;> simp [opener, answer, h]
+      · cases h : w.opens past (normal r p) <;> simp [logged_opens, answer, h]
     · rcases hl : w.look past p with _ | _ | _
       · refine ⟨[Event.looked p .missing, .opened (onlyNew r p) (w.opens (past ++ [Event.looked p .missing]) (onlyNew r p))], _, ?_,
-          ⟨hl, rfl, trivial⟩, .missing hp hg, ?_⟩ <;> simp only [openOne, hp, hg, ite_true, run_bind, opener, hl]
+          ⟨hl, rfl, trivial⟩, .missing hp hg, ?_⟩ <;> simp only [openOne, hp, hg, ite_true, run_bind, logged_look, logged_opens, logged_why, hl]
         · simp
         · cases h : w.opens (past ++ [Event.looked p .missing]) (onlyNew r p) <;> simp [answer]
       · refine ⟨[.looked p .regular], false, ?_, ⟨hl, trivial⟩, .regular hp hg, ?_⟩ <;>
-          simp [openOne, hp, hg, run_bind, opener, hl, run_pure]
+          simp [openOne, hp, hg, run_bind, logged_look, logged_why, hl, run_pure]
       · rcases ho : w.opens (past ++ [.looked p .other]) (asItIs r p) with _ | _
         · refine ⟨[.looked p .other, .opened (asItIs r p) false], false, ?_, ⟨hl, ho, trivial⟩, .deviceFails hp hg, ?_⟩ <;>
-            simp [openOne, hp, hg, run_bind, opener, hl, ho, answer, run_pure]
+            simp [openOne, hp, hg, run_bind, logged_look, logged_opens, logged_why, hl, ho, answer, run_pure]
         · have ha : ∀ saw, w.again (past ++ [Event.looked p .other] ++ [Event.opened (asItIs r p) true]) = saw →
               w.Fits past [.looked p .other, .opened (asItIs r p) true, .lookedAgain saw] := fun _ h => ⟨hl, ho, h, trivial⟩
           rcases h : w.again (past ++ [Event.looked p .other] ++ [Event.opened (asItIs r p) true]) with _ | _ | _ <;>
             refine ⟨_, _, ?_, ha _ h, .device hp hg rfl, ?_⟩ <;>
-            simp only [openOne, hp, hg, ite_true, run_bind, opener, hl, ho, answer, h, run_pure] <;> simp
+            simp only [openOne, hp, hg, ite_true, run_bind, logged_look, logged_opens, logged_again, logged_why, hl, ho, answer, h, run_pure] <;> simp
   · exact ⟨[], false, by rw [many (by simp [hp])]; simp [run_pure], trivial, .notOneName (by simp [hp]), by rw [many (by simp [hp])]; simp [run_pure]⟩
 
 theorem openAll_opens {ready : σ → α → StateM (List Event) (σ × Item ε τ)} {g : σ → α → σ} {f : α → Step} {to : α → τ}
@@ -179,7 +189,7 @@ theorem openAll_opens {ready : σ → α → StateM (List Event) (σ × Item ε 
         exact ⟨_, rfl, es, ok, h1, h2, .file h3, h4⟩
       | join x y =>
         refine ⟨(opener (τ := τ) w e).join x y, rfl, [.joined x y (w.joins past x y)], _, rfl, ⟨rfl, trivial⟩, .join, ?_⟩
-        cases h : w.joins past x y <;> simp [opener, answer, h]
+        cases h : w.joins past x y <;> simp [logged_join, answer, h]
     obtain ⟨act, ha, es, ok, h1, h2, h3, h4⟩ := one
     simp only [ha, run_bind, h1]
     rcases hx : (act past).1 with x | ⟨⟩

@@ -233,6 +233,11 @@ import Leash.FastScan
 #print axioms Leash.FileRules.modeFor_asks
 #print axioms Leash.FileRules.run_bind
 #print axioms Leash.FileRules.run_pure
+#print axioms Leash.FileRules.logged_look
+#print axioms Leash.FileRules.logged_opens
+#print axioms Leash.FileRules.logged_again
+#print axioms Leash.FileRules.logged_join
+#print axioms Leash.FileRules.logged_why
 #print axioms Leash.FileRules.openOne_opens
 #print axioms Leash.FileRules.openAll_opens
 #print axioms Leash.FileRules.writeAll_writes

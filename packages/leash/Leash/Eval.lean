@@ -2624,23 +2624,20 @@ def redirOpen (saved : IO.Ref (List (UInt32 × Option UInt32))) (s : ReplState) 
   | .error e => pure (.error e)
   | .ok full =>
     try
-      let source ← match how with
-        | .error mode => do
+      let source ← match (match how with | .error mode => some mode | .ok o => FileRules.modeFor o.1) with
+        | some mode => do
           if mode matches .readWrite then
             if !(← System.FilePath.pathExists full) then IO.FS.writeFile full ""
           openHigh full mode
-        | .ok o =>
-          match FileRules.modeFor o.1 with
-          | some mode => openHigh full mode
-          | none => do
-            let fd ← pathCall full fun p => Posix.syscall6 2 p 0o2000001 (USize.ofNat o.1.mode) 0 0 0
-            if fd > 0x7fffffff then
-              throw (match (0 - fd).toNat with
-                | 2 => .noFileOrDirectory full 2 ""
-                | 21 => .inappropriateType none 21 ""
-                | 6 => .otherError 6 "no such device or address"
-                | _ => .permissionDenied none 13 "permission denied")
-            moveHigh fd.toUInt32
+        | none => do
+          let fd ← pathCall full fun p => Posix.syscall6 2 p 0o2000001 (match how with | .ok o => USize.ofNat o.1.mode | .error _ => 0) 0 0 0
+          if fd > 0x7fffffff then
+            throw (match (0 - fd).toNat with
+              | 2 => .noFileOrDirectory full 2 ""
+              | 21 => .inappropriateType none 21 ""
+              | 6 => .otherError 6 "no such device or address"
+              | _ => .permissionDenied none 13 "permission denied")
+          moveHigh fd.toUInt32
       redirInstall saved source targets
       pure (.ok ())
     catch e =>
@@ -2671,7 +2668,7 @@ def applyRedirsLoop
       | .error _ => pure .missing
       | .ok full => try pure (if (← System.FilePath.metadata full).type matches .file then .regular else .other) catch _ => pure .missing
     opens := fun (r, _) o =>
-      redirOpen saved s o.1.path (.ok o) (match o.1.which with | .both => [1, 2] | _ => [UInt32.ofNat r.fd])
+      redirOpen saved s o.1.path (.ok o) (match o.1.which, r.fd with | .both, _ => [1, 2] | _, 1 => [1] | _, 2 => [2] | _, fd => [UInt32.ofNat fd])
     again := fun (r, _) w => do
       let fd := match w with | .both => 1 | _ => UInt32.ofNat r.fd
       try pure (if (← System.FilePath.metadata (fdPath fd)).type matches .file then .regular else .other) catch _ => pure .regular
