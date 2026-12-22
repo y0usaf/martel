@@ -189,9 +189,11 @@ def hook : IO UInt32 := do
   if (← IO.getEnv "CLEANKER_SKIP") == some "1" then return 0
   if (← IO.getEnv "CLEANKER_IN_HOOK").getD "" == "" then
     let c1 := joinPath (joinPath top ".husky") "pre-commit"
-    if (← isExec c1) && (← runInherit c1 top #[("CLEANKER_IN_HOOK", some "1")]) != 0 then return 1
+    if ← isExec c1 then
+      if (← runInherit c1 top #[("CLEANKER_IN_HOOK", some "1")]) != 0 then return 1
     let c2 := joinPath (joinPath gd "hooks") "pre-commit"
-    if (← isExec c2) && (← runInherit c2 top #[("CLEANKER_IN_HOOK", some "1")]) != 0 then return 1
+    if ← isExec c2 then
+      if (← runInherit c2 top #[("CLEANKER_IN_HOOK", some "1")]) != 0 then return 1
   let patterns ← ignorePatterns top
   let mut bad : Array (String × Nat × String) := #[]
   let mut hay : Option (Array ByteArray) := none
