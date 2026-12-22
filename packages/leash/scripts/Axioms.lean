@@ -7,6 +7,8 @@ import Leash.ShellGlob
 import Leash.ArithRules
 import Leash.ShellArith
 import Leash.ArithLaws
+import Leash.FileRules
+import Leash.Redirect
 import Leash.ShellParse
 import Leash.Eval
 import Leash.Theme
@@ -174,6 +176,71 @@ import Leash.FastScan
 #print axioms Leash.ShellArith.Follows.one_result
 #print axioms Leash.ShellArith.one_value
 #print axioms Leash.ShellArith.grouped_from_the_left
+#print axioms Leash.FileRules.asks_read_write_for_all
+#print axioms Leash.FileRules.guarded_iff
+#print axioms Leash.FileRules.fits_append
+#print axioms Leash.FileRules.opens_one
+#print axioms Leash.FileRules.takes_one
+#print axioms Leash.FileRules.opensAll_one
+#print axioms Leash.FileRules.writes_one
+#print axioms Leash.FileRules.says_one
+#print axioms Leash.FileRules.runs_one
+#print axioms Leash.FileRules.one_outcome
+#print axioms Leash.FileRules.happens_append
+#print axioms Leash.FileRules.names_kept
+#print axioms Leash.FileRules.writes_land
+#print axioms Leash.FileRules.failed_write
+#print axioms Leash.FileRules.says_land
+#print axioms Leash.FileRules.builtin_lands
+#print axioms Leash.FileRules.follow_map
+#print axioms Leash.FileRules.follow_same
+#print axioms Leash.FileRules.opensAll_append
+#print axioms Leash.FileRules.joins_land
+#print axioms Leash.FileRules.no_start
+#print axioms Leash.FileRules.opens_keep
+#print axioms Leash.FileRules.file_lands
+#print axioms Leash.FileRules.one_file
+#print axioms Leash.FileRules.append_keeps_old
+#print axioms Leash.FileRules.append_result
+#print axioms Leash.FileRules.replace_result
+#print axioms Leash.FileRules.new_file_result
+#print axioms Leash.FileRules.guarded_refuses
+#print axioms Leash.FileRules.kept_when_guarded
+#print axioms Leash.FileRules.failed_only
+#print axioms Leash.FileRules.broken_grows
+#print axioms Leash.FileRules.success_means_written
+#print axioms Leash.FileRules.out_only
+#print axioms Leash.FileRules.both_with_join
+#print axioms Leash.FileRules.plain_append
+#print axioms Leash.FileRules.plain_replace
+#print axioms Leash.FileRules.both_into_one_file
+#print axioms Leash.FileRules.errors_to_the_old_output
+#print axioms Leash.FileRules.one_redirect
+#print axioms Leash.FileRules.says_single
+#print axioms Leash.FileRules.plain_shape
+#print axioms Leash.FileRules.r1_refuses_everything
+#print axioms Leash.FileRules.r2_empties_then_never_runs
+#print axioms Leash.FileRules.r3_program_never_runs_but_succeeds
+#print axioms Leash.FileRules.writes_only
+#print axioms Leash.FileRules.r4_empties_again_after_writing
+#print axioms Leash.FileRules.full_write
+#print axioms Leash.FileRules.r5_writes_twice
+#print axioms Leash.FileRules.r6_good_command_reported_failed
+#print axioms Leash.FileRules.writes_disk
+#print axioms Leash.FileRules.append_example
+#print axioms Leash.FileRules.errors_first_example
+#print axioms Leash.FileRules.failCode_one
+#print axioms Leash.FileRules.modeFor_asks
+#print axioms Leash.FileRules.run_bind
+#print axioms Leash.FileRules.run_pure
+#print axioms Leash.FileRules.openOne_opens
+#print axioms Leash.FileRules.openAll_opens
+#print axioms Leash.FileRules.writeAll_writes
+#print axioms Leash.FileRules.sayAll_says
+#print axioms Leash.FileRules.emit_runs
+#print axioms Leash.FileRules.run_allowed
+#print axioms Leash.FileRules.does_runs
+#print axioms Leash.FileRules.exactly_one
 
 #print axioms Leash.Eval.fuel_zero_terminates
 #print axioms Leash.Eval.evalControl_deterministic

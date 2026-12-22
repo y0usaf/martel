@@ -85,7 +85,6 @@ unproven Leash.Eval.applyArithUpdate
 unproven Leash.Eval.applyPatOp
 unproven Leash.Eval.applyRedirsFuel
 unproven Leash.Eval.applyRedirsLoop
-unproven Leash.Eval.arithFault
 unproven Leash.Eval.assignArrayElems
 unproven Leash.Eval.assignElemZero
 unproven Leash.Eval.assignOnlyExit

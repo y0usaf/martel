@@ -200,6 +200,19 @@ def failedWriteCases : List (String × String) :=
     ("failed write of file tools", "cat lines > /dev/full; echo $?; head -n 1 lines > /dev/full; echo $?; tail -n 1 lines > /dev/full; echo $?; wc -l lines > /dev/full; echo $?; ls lines > /dev/full; echo $?; grep a lines > /dev/full; echo $?; expr 1 + 1 > /dev/full; echo $?; env > /dev/full; echo $?"),
     ("reader gone", "while :; do echo x; done | head -1; echo ${PIPESTATUS[*]}; { sleep 0.2; echo a; echo after >&2; } 2>&1 >&3 3>&- | true; trap '' PIPE; while :; do echo x || break; done | head -1; echo ${PIPESTATUS[*]}; { sleep 0.2; echo a 2>/dev/null; echo $? >&2; } 2>out | true; cat out") ]
 
+def orderCases : List (String × String) :=
+  [ ("declare -p keeps the order", "a=1 b=2; declare -p a nosuchvar b > f 2>&1; echo $?; sed 's/^.*declare: /declare: /' f; declare -p a nosuchvar b 2>&1 > f | wc -l; cat f"),
+    ("type keeps the order", "type cd nosuch echo > f 2>&1; echo $?; sed 's/^.*type: /type: /' f; type cd nosuch echo &> f; sed 's/^.*type: /type: /' f; command -V cd nosuch echo > f 2>&1; sed 's/^.*command: /command: /' f"),
+    ("kill -l keeps the order", "kill -l 9 bad 15 > f 2>&1; echo $?; sed 's/^.*kill: /kill: /' f"),
+    ("alias keeps the order", "alias x=1 y=2; alias x nosuch y > f 2>&1; echo $?; sed 's/^.*alias: /alias: /' f; alias x > f; cat f; true && alias y nosuch x > f 2>&1; sed 's/^.*alias: /alias: /' f"),
+    ("alias opens its target", "echo old > f; alias x=1; alias zz > f 2>/dev/null; echo $?; cat f; set -C; echo old >| f; alias x > f; echo $?; cat f; alias x >> f; cat f; alias x > /dev/full; echo $?"),
+    ("printf keeps the order", "printf 'a\\nb %d c\\n' x > f 2>&1; echo $?; sed 's/^.*printf: /printf: /' f; printf '%d\\n%d\\n' 1x 2 > f 2>&1; sed 's/^.*printf: /printf: /' f; printf '%q %d\\n' a z b 1 > f 2>&1; sed 's/^.*printf: /printf: /' f; printf '%c%d\\n' ab z cd 1 > f 2>&1; sed 's/^.*printf: /printf: /' f"),
+    ("complete -p keeps the order", "complete -F f x y; complete -p x nosuch y > f 2>&1; echo $?; sed 's/^.*complete: /complete: /' f"),
+    ("shopt keeps the order", "shopt nullglob nosuch extglob > f 2>&1; echo $?; sed 's/^.*shopt: /shopt: /; s/[ \\t][ \\t]*/ /g' f"),
+    ("cat keeps the order", "echo a > g; echo b > h; cat g nosuch h > f 2>&1; echo $?; sed 's/^.*cat: /cat: /' f"),
+    ("both streams, in either order", "type cd nosuch 2>&1 > f | sed 's/^.*type: /type: /'; cat f; type cd nosuch > f 2>&1; sed 's/^.*type: /type: /' f; echo a > f >&2; wc -c < f; { echo b >&2 2> f; } 2>&1; wc -c < f; echo c 2> f >&2; cat f; type cd nosuch >> f 2>&1; wc -l < f"),
+    ("error output closed or full", "echo x > /dev/full 2> f; echo $?; sed 's/^.*echo: /echo: /' f; echo x >&- 2> f; echo $?; sed 's/^.*echo: /echo: /' f; echo y > g 2> /dev/full; echo $? $(cat g); type cd nosuch > g 2> /dev/full; echo $? $(cat g)") ]
+
 def noclobberCases : List (String × String) :=
   [ ("noclobber keeps an existing file", "printf old > a; set -C; echo new > a; echo $? $(cat a); echo new >| a; echo $? $(cat a); echo more >> a; echo $? $(cat a); echo n > fresh; echo $? $(cat fresh); echo n > fresh; echo $?; echo 'echo x > a' > s; (. ./s; echo $?) 2>&1 | sed 's/.*a: /a: /'"),
     ("noclobber and the command", "echo old > a; set -C; touch ran > a; echo $? $(ls ran 2>/dev/null); /bin/echo x > a; echo $?; : > a; echo $?; x=1 > a; echo $? $x; > a; echo $?; { echo g; } > a; echo $?; f() { echo f; }; f > a; echo $?; exec > a; echo $? $(cat a)"),
@@ -881,7 +894,7 @@ def keptCases : List (String × String) :=
     ("environment", "export a; ((a=5, 1/0)); sh -c 'echo $a'")] : List (String × String)).map fun (name, line) =>
     ("kept: " ++ name, "a=1; v=(1 2 3); s=hello\n" ++ line ++ "\necho $? $a \"${v[*]}\" \"${!v[*]}\"")
 
-def allCases : List (String × String) := cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases ++ appendCases ++ exitTrapCases ++ arithErrorCases ++ modeCases ++ timeCases ++ processCases ++ quitCases ++ nameCases ++ printfCases ++ quoteCases ++ allexportCases ++ subscriptCases ++ keptCases ++ smallCases ++ readSignalCases ++ errexitCases ++ failedWriteCases ++ noclobberCases ++ ambiguousCases ++ umaskCases ++ wordCases ++ procSubCases.map (fun (name, script) => (name, eachMode script))
+def allCases : List (String × String) := cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases ++ appendCases ++ exitTrapCases ++ arithErrorCases ++ modeCases ++ timeCases ++ processCases ++ quitCases ++ nameCases ++ printfCases ++ quoteCases ++ allexportCases ++ subscriptCases ++ keptCases ++ smallCases ++ readSignalCases ++ errexitCases ++ failedWriteCases ++ orderCases ++ noclobberCases ++ ambiguousCases ++ umaskCases ++ wordCases ++ procSubCases.map (fun (name, script) => (name, eachMode script))
 
 def interruptCases : List (String × String × String) :=
   [ ("external command", "sleep @", "130"),

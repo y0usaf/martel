@@ -172,17 +172,15 @@ def runJsonLoop (initState : ReplState) : IO UInt32 := do
   writeErr (encode (res.stdout ++ res.stderr))
   pure 0
 
-def emitExit (res : EvalResult) : IO UInt32 := do
-  let failed ← writeOut (encode res.stdout)
-  writeErr (encode res.stderr)
-  if failed.isSome then return 1
+def emitExit (r : ReplState × EvalResult) : IO UInt32 := do
+  let (_, res) ← emitRes r
   pure (if res.exitCode < 0 then 1 else res.exitCode.toNat.toUInt32)
 
 def runCommand (s : ReplState) (terminal : Bool) (act : ReplState → IO (ReplState × EvalResult)) : IO UInt32 := do
   let (st, res) ← act (← if terminal then startSession s .command else pure s)
-  let _ ← emitExit { res with exitCode := 0 }
+  let _ ← emitExit (st, { res with exitCode := 0 })
   let (st, res) ← leaveShell (st, { res with stdout := "", stderr := "" })
-  let code ← emitExit res
+  let code ← emitExit (st, res)
   if terminal && st.x.abort == some 130 then dieInterrupted
   if st.x.killedBy != 0 then dieOf st.x.killedBy
   pure code
@@ -193,7 +191,7 @@ def promptInterrupted (s : ReplState) : IO (ReplState × EvalResult) := do
 
 def finishRepl (s : ReplState) (last : EvalResult) : IO UInt32 := do
   let (st, res) ← leaveShell (s, { last with stdout := "", stderr := "" })
-  let code ← emitExit res
+  let code ← emitExit (st, res)
   if st.x.killedBy != 0 then dieOf st.x.killedBy
   pure code
 
@@ -209,7 +207,7 @@ def runReplLoop (initState : ReplState) : IO UInt32 := do
     if state.x.session != .none && (← takeSignal (signalBit 2)).isSome then
       let (nextState, res) ← promptInterrupted state
       state := nextState
-      let _ ← emitExit res
+      let _ ← emitExit (state, res)
       buf := ""
     if mask != 0 && (← pendingSignal mask).isSome then
       let (nextState, res) ← settlePrompt state
@@ -217,7 +215,7 @@ def runReplLoop (initState : ReplState) : IO UInt32 := do
       if res.shouldExit then
         last := res
         break
-      let _ ← emitExit res
+      let _ ← emitExit (state, res)
       buf := buf ++ line
       continue
     if line.isEmpty then
@@ -225,7 +223,7 @@ def runReplLoop (initState : ReplState) : IO UInt32 := do
         let (nextState, res) ← evalInputDirect state buf
         state := nextState
         last := res
-        let _ ← emitExit res
+        let _ ← emitExit (state, res)
       break
     buf := if buf.isEmpty then line else buf ++ line
     if buf.trimAscii.toString.isEmpty then
@@ -238,7 +236,7 @@ def runReplLoop (initState : ReplState) : IO UInt32 := do
     let (nextState, res) ← evalInputDirect state chunk false true state.interactiveTty
     state := nextState
     last := res
-    let _ ← emitExit res
+    let _ ← emitExit (state, res)
     if res.shouldExit then break
   finishRepl state last
 
@@ -294,24 +292,21 @@ def evalAliasCmd (cfg : LeashConfig) (args : List String) : LeashConfig × EvalR
   match args with
   | [] => (cfg, okCfgRes (formatAllAliases cfg.aliases))
   | _ =>
-    let rec go (c : LeashConfig) (outAcc errAcc : String) (bad : Bool) : List String → LeashConfig × EvalResult
+    let rec go (c : LeashConfig) (said : List (Leash.FileRules.Stream × String)) : List String → LeashConfig × EvalResult
       | [] =>
-        if bad then (c, { ok := false, exitCode := 1, stdout := outAcc, stderr := errAcc })
-        else (c, okCfgRes outAcc)
+        let ok := said.all (·.1 == .out)
+        (c, { okRes with ok := ok, exitCode := if ok then 0 else 1, mixed := said.reverse })
       | a :: rest =>
         match parseAliasDef a with
         | some (k, v) =>
-          go { c with aliases := setAlias c.aliases k v } outAcc errAcc bad rest
+          go { c with aliases := setAlias c.aliases k v } said rest
         | none =>
           match lookupAlias c.aliases a with
-          | some v =>
-            go c (outAcc ++ formatAliasEntry a v ++ "\n") errAcc bad rest
+          | some v => go c ((.out, formatAliasEntry a v ++ "\n") :: said) rest
           | none =>
-            if a.contains '=' then
-              go c outAcc (errAcc ++ "alias: invalid alias name: " ++ a ++ "\n") true rest
-            else
-              go c outAcc (errAcc ++ "alias: " ++ a ++ ": not found\n") true rest
-    go cfg "" "" false args
+            if a.contains '=' then go c ((.err, "alias: invalid alias name: " ++ a ++ "\n") :: said) rest
+            else go c ((.err, "alias: " ++ a ++ ": not found\n") :: said) rest
+    go cfg [] args
 
 def evalUnaliasCmd (cfg : LeashConfig) (args : List String) : LeashConfig × EvalResult :=
   match args with
@@ -344,7 +339,9 @@ def evalConfigBuiltin (cfg : LeashConfig) (line : String) : Option (LeashConfig 
   let t := Leash.Style.trimWs line
   if t.isEmpty then none
   else
-    match tokenizeConfigLine t with
+    let words := tokenizeConfigLine t
+    if words.any (fun w => w.any (fun c => c == '<' || c == '>') && !w.any (fun c => c == '\'' || c == '"' || c == '\\')) then none
+    else match words with
     | "alias" :: rest => some (evalAliasCmd cfg rest)
     | "unalias" :: rest => some (evalUnaliasCmd cfg rest)
     | "complete" :: a :: rest => if a.startsWith "-" then none else some (evalCompleteCmd cfg (a :: rest))
@@ -416,8 +413,9 @@ def runCmdWithConfig (initState : ReplState) (cmd : String) : IO (ReplState × E
         st := setLastExit st res.exitCode
       | none =>
         let expanded := expandAlias cfg.aliases stmt
-        let (st', res) ← evalInputStream st expanded false
+        let (st', res) ← evalInputStream { st with aliases := cfg.aliases } expanded false
         st := st'
+        cfg := { cfg with aliases := st'.aliases }
         lastExit := res.exitCode
         lastOk := res.ok
         shouldExit := res.shouldExit
@@ -675,7 +673,8 @@ def runInteractive (init : ReplState) (cliTheme : Option String) (cliSymbols : O
         out (Leash.Style.osc133Mark osc s!"D;{res.exitCode}")
       | none =>
         let expanded := expandAlias cfg.aliases line
-        let (st', raw) ← evalInput st expanded false false true
+        let (st', raw) ← evalInput { st with aliases := cfg.aliases } expanded false false true
+        cfg := { cfg with aliases := st'.aliases }
         let res := { raw with stdout := printable raw.stdout, stderr := printable raw.stderr }
         let t1 ← IO.monoNanosNow
         let finalHist := if res.didReset && trimmed == "reset" then [] else nextHist

@@ -1,4 +1,5 @@
 import Leash.Bytes
+import Leash.Redirect
 
 namespace Leash.Sys
 
@@ -79,6 +80,7 @@ def openHigh (path : String) (mode : IO.FS.Mode) : IO UInt32 := do
   let h ← IO.FS.Handle.mk path mode
   let hi ← Posix.fcntl low 1030 10
   h.flush
+  if low < 3 then closeFd low
   if failed hi then throw (IO.userError "too many open files")
   pure hi
 
@@ -119,14 +121,15 @@ def keepDir {α : Type} (act : IO α) : IO α := do
     let _ ← Posix.syscall6 81 dir.toUSize 0 0 0 0 0
     closeFd dir
 
-def writeOut (data : ByteArray) : IO (Option IO.Error) := do
-  if data.isEmpty then return none
+def writeOut (s : FileRules.Stream) (data : FileRules.Text) : IO (Except IO.Error (FileRules.Took data)) := do
   try
-    let out ← IO.getStdout
-    out.write data
-    out.flush
-    pure none
-  catch e => pure (some e)
+    let h ← match s with
+      | .out => IO.getStdout
+      | .err => IO.getStderr
+    h.write data.1
+    h.flush
+    pure (.ok ⟨data.1.size, data.2, Nat.le_refl _⟩)
+  catch e => pure (.error e)
 
 def writeErr (data : ByteArray) : IO Unit := do
   if data.isEmpty then return ()

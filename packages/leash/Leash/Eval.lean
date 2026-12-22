@@ -36,6 +36,7 @@ structure EvalResult where
   exitCode : Int
   stdout : String
   stderr : String
+  mixed : List (FileRules.Stream × String) := []
   shouldExit : Bool := false
   didReset : Bool := false
   flow : Flow := .none
@@ -1289,43 +1290,53 @@ def restoreLocalArrays (s : ReplState) (frame : List (String × Option SparseArr
     | some arr => setArraySparse st k arr
     | none => unsetArray st k) s
 
-def evalPrintfFast (fmt : String) (args : List String) : Option String :=
-  let rec fmtOnce (cs : List Char) (as : List String) (acc : List Char) : Option (List Char × List String) :=
+def evalPrintfFast (fmt : String) (args : List String) : Option EvalResult :=
+  let rec fmtOnce (cs : List Char) (as : List String) (acc : List Char) (said : List (FileRules.Stream × String)) :
+      Option (List Char × List (FileRules.Stream × String) × List String) :=
     match cs with
-    | [] => some (acc, as)
-    | '\\' :: 'n' :: rest => fmtOnce rest as ('\n' :: acc)
-    | '\\' :: 't' :: rest => fmtOnce rest as ('\t' :: acc)
-    | '\\' :: 'r' :: rest => fmtOnce rest as ('\r' :: acc)
-    | '\\' :: '\\' :: rest => fmtOnce rest as ('\\' :: acc)
-    | '\\' :: '"' :: rest => fmtOnce rest as ('"' :: acc)
+    | [] => some (acc, said, as)
+    | '\\' :: 'n' :: rest => fmtOnce rest as ('\n' :: acc) said
+    | '\\' :: 't' :: rest => fmtOnce rest as ('\t' :: acc) said
+    | '\\' :: 'r' :: rest => fmtOnce rest as ('\r' :: acc) said
+    | '\\' :: '\\' :: rest => fmtOnce rest as ('\\' :: acc) said
+    | '\\' :: '"' :: rest => fmtOnce rest as ('"' :: acc) said
     | '\\' :: _ => none
-    | '%' :: '%' :: rest => fmtOnce rest as ('%' :: acc)
+    | '%' :: '%' :: rest => fmtOnce rest as ('%' :: acc) said
     | '%' :: 's' :: rest =>
       let (v, as') := match as with | h :: t => (h, t) | [] => ("", [])
-      fmtOnce rest as' (v.toList.reverse ++ acc)
+      fmtOnce rest as' (v.toList.reverse ++ acc) said
     | '%' :: 'd' :: rest | '%' :: 'i' :: rest =>
       let (v, as') := match as with | h :: t => (h, t) | [] => ("0", [])
       match v.trimAscii.toString.toInt? with
       | some n =>
-        if Leash.ShellArith.wrap64 n == n then fmtOnce rest as' ((toString n).toList.reverse ++ acc) else none
-      | none => none
+        if Leash.ShellArith.wrap64 n == n then fmtOnce rest as' ((toString n).toList.reverse ++ acc) said else none
+      | none =>
+        let sign := if v.startsWith "-" then "-" else ""
+        let digits := ((v.drop sign.length).takeWhile (·.isDigit)).toString
+        let n := (sign ++ digits).toInt?.getD 0
+        if v.isEmpty || " \t\n+'\"0".toList.any (fun c => v.startsWith (sign.push c)) || Leash.ShellArith.wrap64 n != n then none
+        else
+          let line := acc.takeWhile (· != '\n')
+          fmtOnce rest as' ((toString n).toList.reverse ++ line)
+            ((.err, s!"printf: {v}: invalid number\n") :: (.out, String.ofList (acc.drop line.length).reverse) :: said)
     | '%' :: 'c' :: rest =>
       let (v, as') := match as with | h :: t => (h, t) | [] => ("", [])
       match v.toList with
-      | c :: _ => fmtOnce rest as' (c :: acc)
-      | [] => fmtOnce rest as' acc
+      | c :: _ => fmtOnce rest as' (c :: acc) said
+      | [] => fmtOnce rest as' acc said
     | '%' :: _ => none
-    | c :: rest => fmtOnce rest as (c :: acc)
-  let rec loop (fuel : Nat) (as : List String) (acc : List Char) : Option String :=
+    | c :: rest => fmtOnce rest as (c :: acc) said
+  let rec loop (fuel : Nat) (as : List String) (acc : List Char) (said : List (FileRules.Stream × String)) : Option EvalResult :=
     match fuel with
     | 0 => none
     | fuel' + 1 =>
-      match fmtOnce fmt.toList as acc with
+      match fmtOnce fmt.toList as acc said with
       | none => none
-      | some (acc', as') =>
-        if as'.isEmpty || as'.length == as.length then some (String.ofList acc'.reverse)
-        else loop fuel' as' acc'
-  loop (args.length + 2) args []
+      | some (acc', said, as') =>
+        if as'.isEmpty || as'.length == as.length then
+          some { okRes (String.ofList acc'.reverse) with ok := said.isEmpty, exitCode := if said.isEmpty then 0 else 1, mixed := said.reverse }
+        else loop fuel' as' acc' said
+  loop (args.length + 2) args [] []
 
 def quoteChar (c : Char) : String :=
   match c with
@@ -1438,23 +1449,23 @@ def findBuiltinKind (name : String) : Option String :=
   | "fg" | "bg" | "declare" | "typeset" | "shopt" | "mapfile" | "readarray" | "complete" | "bind" => some "shell builtin"
   | _ => none
 
-def describeCmds (s : ReplState) (env : List (String × String)) (names : List String) (verbose : Bool) :
+def describeCmds (kw : String) (s : ReplState) (env : List (String × String)) (names : List String) (verbose : Bool) :
     IO EvalResult := do
-  let mut lines : List String := []
+  let mut lines : List (FileRules.Stream × String) := []
   let mut allOk := true
   for n in names do
     if (getFunc s n).isSome then
-      lines := (if verbose then s!"{n} is a function" else n) :: lines
+      lines := (.out, if verbose then s!"{n} is a function\n" else n ++ "\n") :: lines
     else
       match findBuiltinKind n with
-      | some kind => lines := (if verbose then s!"{n} is a {kind}" else n) :: lines
+      | some kind => lines := (.out, if verbose then s!"{n} is a {kind}\n" else n ++ "\n") :: lines
       | none =>
         match ← findInPathExt env n s.sandboxRoot s.cwd with
-        | some p => lines := (if verbose then s!"{n} is {p}" else p) :: lines
+        | some p => lines := (.out, if verbose then s!"{n} is {p}\n" else p ++ "\n") :: lines
         | none =>
           allOk := false
-          if verbose then lines := s!"{n}: not found" :: lines
-  pure { ok := allOk, exitCode := if allOk then 0 else 1, stdout := unlines lines.reverse, stderr := "" }
+          if verbose then lines := (.err, s!"{kw}: {n}: not found\n") :: lines
+  pure { okRes with ok := allOk, exitCode := if allOk then 0 else 1, mixed := lines.reverse }
 
 def pipeExitCode (pipefail : Bool) (codes : List Int) (lastCode : Int) : Int :=
   if !pipefail then lastCode
@@ -2162,6 +2173,9 @@ def fault (s : ReplState) (e : String) (status : Int := 1) : ReplState × EvalRe
 def arithFault (s : ReplState) (e : String) : ReplState × EvalResult :=
   if tagged e || s.x.abort.isSome then fault s e else (setLastExit s 1, errRes e)
 
+theorem arithFault_fails (s : ReplState) (e : String) (h : (tagged e || s.x.abort.isSome) = false) : (arithFault s e).2.exitCode = 1 := by
+  simp [arithFault, h, errRes]
+
 def settleFault (r : ReplState × EvalResult) : ReplState × EvalResult :=
   let (s, res) := r
   if s.x.discard && !s.x.inner then
@@ -2604,27 +2618,29 @@ def redirInstall (saved : IO.Ref (List (UInt32 × Option UInt32))) (source : UIn
   closeFd source
 
 def redirOpen (saved : IO.Ref (List (UInt32 × Option UInt32))) (s : ReplState) (target : String)
-    (mode : IO.FS.Mode) (targets : List UInt32) : IO (Except String Unit) := do
-  let writes := match mode with | .read => false | _ => true
-  let resolved ← if writes then resolveWritePath s target else resolveSandboxPath s target
+    (how : Except IO.FS.Mode FileRules.Ask) (targets : List UInt32) : IO (Except String Unit) := do
+  let resolved ← if how matches .error .read then resolveSandboxPath s target else resolveWritePath s target
   match resolved with
   | .error e => pure (.error e)
   | .ok full =>
     try
-      let fp := System.FilePath.mk full
-      let existing ← match mode with
-        | .readWrite =>
-          if !(← fp.pathExists) then IO.FS.writeFile fp ""
-          pure none
-        | .writeNew => try pure (some (← fp.metadata).type) catch _ => pure none
-        | _ => pure none
-      if existing matches some .file then throw (.alreadyExists none 17 "")
-      let source ← openHigh full (if existing.isSome then .append else mode)
-      if existing.isSome then
-        if (← System.FilePath.metadata (fdPath source)).type matches .file then
-          closeFd source
-          throw (.alreadyExists none 17 "")
-        let _ ← Posix.fcntl source 4 0
+      let source ← match how with
+        | .error mode => do
+          if mode matches .readWrite then
+            if !(← System.FilePath.pathExists full) then IO.FS.writeFile full ""
+          openHigh full mode
+        | .ok o =>
+          match FileRules.modeFor o.1 with
+          | some mode => openHigh full mode
+          | none => do
+            let fd ← pathCall full fun p => Posix.syscall6 2 p 0o2000001 (USize.ofNat o.1.mode) 0 0 0
+            if fd > 0x7fffffff then
+              throw (match (0 - fd).toNat with
+                | 2 => .noFileOrDirectory full 2 ""
+                | 21 => .inappropriateType none 21 ""
+                | 6 => .otherError 6 "no such device or address"
+                | _ => .permissionDenied none 13 "permission denied")
+            moveHigh fd.toUInt32
       redirInstall saved source targets
       pure (.ok ())
     catch e =>
@@ -2635,87 +2651,97 @@ def applyRedirsLoop
     (expandFields : ReplState → SWord → IO (ReplState × Except String (List String)))
     (expandHd : ReplState → String → IO (ReplState × String))
     (saved : IO.Ref (List (UInt32 × Option UInt32)))
-    (cur : ReplState) : List SRedir → IO (ReplState × Except String Unit)
-  | [] => pure (cur, .ok ())
-  | r :: rest => do
+    (s : ReplState) (redirs : List SRedir) : IO (ReplState × Except String Unit) := do
+  if redirs.isEmpty then return (s, .ok ())
+  let ambiguous := fun (r : SRedir) (words : List String) =>
+    let shown := match r.target with
+      | [.param name "" _] => "$" ++ name
+      | [.lit text] => text
+      | _ => String.intercalate " " words
+    s!"{shown}: ambiguous redirect"
+  let duplicate := fun (saved : IO.Ref (List (UInt32 × Option UInt32))) (to n : UInt32) => do
+    if !(← isOpen n) then pure (.error s!"{n}: Bad file descriptor")
+    else
+      redirSave saved to
+      let _ ← Posix.dup2 n to
+      pure (.ok ())
+  FileRules.openAll {
+    look := fun p => do
+      match ← resolveWritePath s p with
+      | .error _ => pure .missing
+      | .ok full => try pure (if (← System.FilePath.metadata full).type matches .file then .regular else .other) catch _ => pure .missing
+    opens := fun (r, _) o =>
+      redirOpen saved s o.1.path (.ok o) (match o.1.which with | .both => [1, 2] | _ => [UInt32.ofNat r.fd])
+    again := fun (r, _) w => do
+      let fd := match w with | .both => 1 | _ => UInt32.ofNat r.fd
+      try pure (if (← System.FilePath.metadata (fdPath fd)).type matches .file then .regular else .other) catch _ => pure .regular
+    join := fun a b => duplicate saved (match a with | .out => 1 | .err => 2) (match b with | .out => 1 | .err => 2)
+    why := fun (r, words) _ => fun
+      | some p => s!"{p}: cannot overwrite existing file"
+      | none => ambiguous r words } s.x.noclobber (fun (cur : ReplState) (r : SRedir) => do
     let fd := UInt32.ofNat r.fd
-    let next := fun (st : ReplState) (res : Except String Unit) =>
-      match res with
-      | .error e => pure (st, .error e)
-      | .ok () => applyRedirsLoop expandWord expandFields expandHd saved st rest
     let supply := fun (st : ReplState) (text : String) => do
       try
         redirInstall saved (← dataFd (encode text)) [fd]
-        next st (.ok ())
+        pure (st, .settled (.ok ()))
       catch e =>
         if (leftCode e).isSome then throw e
-        next st (.error s!"here-document: {e}")
-    let openTarget := fun (mode : IO.FS.Mode) (targets : List UInt32) => do
-      let (cur', tr) ← expandFields cur r.target
-      match tr with
-      | .error e => pure (cur', .error (tagExpansion e))
-      | .ok [target] => next cur' (← redirOpen saved cur' target mode targets)
-      | .ok fields =>
-        let shown := match r.target with
-          | [.param name "" _] => "$" ++ name
-          | [.lit text] => text
-          | _ => String.intercalate " " fields
-        pure (cur', .error s!"{shown}: ambiguous redirect")
-    let duplicate := fun (n : Nat) => do
-      let source := UInt32.ofNat n
-      if !(← isOpen source) then
-        next cur (.error s!"{n}: Bad file descriptor")
-      else
-        redirSave saved fd
-        let _ ← Posix.dup2 source fd
-        next cur (.ok ())
-    match r.op with
-    | .heredoc _ body expand =>
-      if expand then
+        pure (st, .settled (.error s!"here-document: {e}"))
+    let how : Except IO.FS.Mode (Bool × FileRules.Op) ← match r.op with
+      | .heredoc _ body expand =>
+        if !expand then return ← supply cur body
         let (cur', expanded) ← expandHd cur body
-        if cur'.x.abort.isSome then pure (cur', .error "")
-        else if !cur'.x.bodyFault.isEmpty then
-          pure ({ cur' with x.bodyFault := "" }, .error cur'.x.bodyFault)
-        else supply cur' expanded
-      else
-        supply cur body
-    | .herestr =>
-      let (cur', tr) ← expandWord cur r.target
-      match tr with
-      | .error e => pure (cur', .error (tagExpansion e))
-      | .ok txt => supply cur' (txt ++ "\n")
-    | .closeFd =>
-      redirSave saved fd
-      closeFd fd
-      next cur (.ok ())
-    | .dupOut n => duplicate n
-    | .dupIn n => duplicate n
-    | .inp => openTarget .read [fd]
-    | .inout => openTarget .readWrite [fd]
-    | .outT => openTarget (if cur.x.noclobber then .writeNew else .write) [fd]
-    | .outForce => openTarget .write [fd]
-    | .outA => openTarget .append [fd]
-    | .bothT => openTarget (if cur.x.noclobber then .writeNew else .write) [1, 2]
-    | .bothA => openTarget .append [1, 2]
+        if cur'.x.abort.isSome then return (cur', .settled (.error ""))
+        if !cur'.x.bodyFault.isEmpty then return ({ cur' with x.bodyFault := "" }, .settled (.error cur'.x.bodyFault))
+        return ← supply cur' expanded
+      | .herestr =>
+        let (cur', tr) ← expandWord cur r.target
+        match tr with
+        | .error e => return (cur', .settled (.error (tagExpansion e)))
+        | .ok txt => return ← supply cur' (txt ++ "\n")
+      | .closeFd =>
+        redirSave saved fd
+        closeFd fd
+        return (cur, .settled (.ok ()))
+      | .dupOut n | .dupIn n =>
+        match r.fd, n with
+        | 1, 1 => return (cur, .step (.join .out .out) (r, []))
+        | 1, 2 => return (cur, .step (.join .out .err) (r, []))
+        | 2, 1 => return (cur, .step (.join .err .out) (r, []))
+        | 2, 2 => return (cur, .step (.join .err .err) (r, []))
+        | _, _ => return (cur, .settled (← duplicate saved fd (UInt32.ofNat n)))
+      | .inp => pure (.error .read)
+      | .inout => pure (.error .readWrite)
+      | .outT => pure (.ok (false, .replace))
+      | .outForce => pure (.ok (false, .force))
+      | .outA => pure (.ok (false, .append))
+      | .bothT => pure (.ok (true, .replace))
+      | .bothA => pure (.ok (true, .append))
+    let (cur', tr) ← expandFields cur r.target
+    match tr with
+    | .error e => pure (cur', .settled (.error (tagExpansion e)))
+    | .ok words =>
+      match how, words with
+      | .error mode, [path] => pure (cur', .settled (← redirOpen saved cur' path (.error mode) [fd]))
+      | .error _, _ => pure (cur', .settled (.error (ambiguous r words)))
+      | .ok (both, op), _ => pure (cur', .step (.file ⟨if both then .both else if r.fd == 2 then .err else .out, op, words⟩) (r, words))) s redirs
 
 def emitRes (r : ReplState × EvalResult) (argv : List String := []) : IO (ReplState × EvalResult) := do
-  writeErr (encode r.2.stderr)
-  match ← writeOut (encode r.2.stdout) with
-  | none => pure (r.1, { r.2 with stdout := "", stderr := "" })
+  if r.2.stdout.isEmpty && r.2.stderr.isEmpty && r.2.mixed.isEmpty then return r
+  let name := match argv with
+    | "command" :: word :: _ => if word.startsWith "-" then "command" else word
+    | word :: _ => word
+    | [] => "leash"
+  let out := if r.2.stdout.isEmpty then [] else [(.out, encode r.2.stdout)]
+  let last := if r.2.stderr.isEmpty then out else (.err, encode r.2.stderr) :: out
+  let says := if r.2.mixed.isEmpty then last else r.2.mixed.map (fun (s, text) => (s, encode text)) ++ last
+  let (code, failed) ← FileRules.emit writeOut name r.2.exitCode says
+  match failed with
+  | none => pure (r.1, { r.2 with stdout := "", stderr := "", mixed := [] })
   | some e =>
-    let name := match argv with
-      | "command" :: word :: _ => if word.startsWith "-" then "command" else word
-      | word :: _ => word
-      | [] => "leash"
-    let code := match name with
-      | "command" | "complete" | "help" | "jobs" | "kill" | "popd" | "pushd" => r.2.exitCode
-      | "env" => 125
-      | "expr" => 3
-      | "grep" | "ls" => 2
-      | _ => 1
     if !["command", "complete", "help", "jobs", "kill"].contains name then
       writeErr (encode s!"{name}: write error: {ioErrorText e}\n")
-    pure (setLastExit r.1 code, { r.2 with ok := code == 0, exitCode := code, stdout := "", stderr := "" })
+    pure (setLastExit r.1 code, { r.2 with ok := code == 0, exitCode := code, stdout := "", stderr := "", mixed := [] })
 
 def stageStdin (s : ReplState) (piped : Bool) : SCmd → Nat
   | .simple _ _ _ => s.x.jobStdin
@@ -3178,9 +3204,8 @@ where
     if specs.isEmpty || (specs.headD "").startsWith "-" then okRes killListing
     else
       let results := specs.map killLookup
-      let out := String.join (results.filterMap (fun r => r.toOption))
-      let err := String.join (results.filterMap (fun r => match r with | .error e => some e | .ok _ => none))
-      { ok := err.isEmpty, exitCode := if err.isEmpty then 0 else 1, stdout := out, stderr := err }
+      let ok := results.all (·.toOption.isSome)
+      { okRes with ok := ok, exitCode := if ok then 0 else 1, mixed := results.map fun | .ok t => (.out, t) | .error t => (.err, t) }
 
 def execTailPos : SCmd → Bool
   | .simple _ _ _ => true
@@ -3674,15 +3699,15 @@ def evalShoptCmd (s : ReplState) (args : List String) : ReplState × EvalResult 
   | n :: rest =>
     if n.startsWith "-" then evalShoptArgs s args
     else
-      let rec goShow (acc : String) (code : Int) (err : String) : List String → ReplState × EvalResult
-        | [] => (s, { ok := code == 0, exitCode := code, stdout := acc, stderr := err })
+      let rec goShow (acc : List (FileRules.Stream × String)) (code : Int) : List String → ReplState × EvalResult
+        | [] => (s, { okRes with ok := code == 0, exitCode := code, mixed := acc.reverse })
         | m :: more =>
           match getShopt s m with
           | some on =>
             let pad := String.ofList (List.replicate (15 - min 15 m.length) ' ')
-            goShow (acc ++ m ++ pad ++ "\t" ++ (if on then "on" else "off") ++ "\n") (if on then code else 1) err more
-          | none => goShow acc 1 (err ++ s!"shopt: {m}: invalid shell option name\n") more
-      goShow "" 0 "" (n :: rest)
+            goShow ((.out, m ++ pad ++ "\t" ++ (if on then "on" else "off") ++ "\n") :: acc) (if on then code else 1) more
+          | none => goShow ((.err, s!"shopt: {m}: invalid shell option name\n") :: acc) 1 more
+      goShow [] 0 (n :: rest)
   | [] => evalShoptArgs s args
 
 def evalCatFast (s : ReplState) (args : List String) : IO (Option EvalResult) := do
@@ -3700,8 +3725,7 @@ def evalCatFast (s : ReplState) (args : List String) : IO (Option EvalResult) :=
   let fileList := files.reverse
   if fileList.isEmpty then
     return none
-  let mut out := ""
-  let mut err := ""
+  let mut says : List (FileRules.Stream × String) := []
   let mut code : Int := 0
   for f in fileList do
     if f == "-" then
@@ -3709,16 +3733,16 @@ def evalCatFast (s : ReplState) (args : List String) : IO (Option EvalResult) :=
     else
       match ← resolveSandboxPath s f with
       | .error e =>
-        err := err ++ s!"cat: {f}: {e}\n"
+        says := (.err, s!"cat: {f}: {e}\n") :: says
         code := 1
       | .ok full =>
         try
           let data ← IO.FS.readFile full
-          out := out ++ data
+          says := (.out, data) :: says
         catch _ =>
-          err := err ++ s!"cat: {f}: No such file or directory\n"
+          says := (.err, s!"cat: {f}: No such file or directory\n") :: says
           code := 1
-  return some { ok := code == 0, exitCode := code, stdout := out, stderr := err }
+  return some { okRes with ok := code == 0, exitCode := code, mixed := says.reverse }
 
 def parseLineCountFlags (args : List String) : Option (Nat × Option String) :=
   let rec go (n : Nat) (fileOpt : Option String) (stopOpts : Bool) : List String → Option (Nat × Option String)
@@ -4143,10 +4167,10 @@ def evalDeclareCmd (s : ReplState) (kw : String) (args : List String) : ReplStat
   else if has 'p' || (items.isEmpty && !isLocalKw) then
     let names := if items.isEmpty then sortStrings (s.vars.map (·.1) ++ s.arrays.map (·.1) ++ s.x.assocs.map (·.1)) else items
     let found := names.map (fun n => (n, formatDeclareVar s n))
-    let lines := found.filterMap (·.2)
-    let err := if items.isEmpty then "" else String.join (found.filterMap (fun (n, l) => if l.isNone then some s!"{kw}: {n}: not found\n" else none))
-    let code : Int := if err.isEmpty then 0 else 1
-    (s, { ok := code == 0, exitCode := code, stdout := String.join (lines.map (· ++ "\n")), stderr := err })
+    let ok := items.isEmpty || found.all (·.2.isSome)
+    (s, { okRes with ok := ok, exitCode := if ok then 0 else 1, mixed := found.filterMap fun
+      | (_, some l) => some (.out, l ++ "\n")
+      | (n, none) => if items.isEmpty then none else some (.err, s!"{kw}: {n}: not found\n") })
   else
     let mkLocal := !s.locals.isEmpty && (isLocalKw || !has 'g')
     declAll kw has (splitUnsetFlags args) mkLocal (if mkLocal then s.locals.length else 0) s items
@@ -4261,15 +4285,17 @@ decreasing_by all_goals simp_wf <;> (try simp) <;> omega
 def evalCompleteArgs (s : ReplState) (args : List String) : ReplState × EvalResult :=
   let (fnOpt, rm, cmds) := parseCompleteArgs args
   let cs := s.x.compSpecs
-  let errs := String.join ((cmds.filter (fun c => (assocGet c cs).isNone)).map (fun c => s!"complete: {c}: no completion specification\n"))
-  let shown : AssocArr := if cmds.isEmpty then cs else cmds.filterMap (fun c => (assocGet c cs).map (fun fn => (0, c, fn)))
-  let (cs', out, errs') :=
+  let says : List (FileRules.Stream × String) := (if cmds.isEmpty then cs.map (·.2.1) else cmds).map fun c =>
+    match assocGet c cs with
+    | some fn => (.out, s!"complete -F {fn} {c}\n")
+    | none => (.err, s!"complete: {c}: no completion specification\n")
+  let (cs', mixed) : AssocArr × List (FileRules.Stream × String) :=
     match rm, fnOpt with
-    | true, _ => (if cmds.isEmpty then [] else cmds.foldl (fun m c => assocDel c m) cs, "", errs)
-    | false, some fn => (cmds.foldl (fun m c => assocSet 512 c fn m) cs, "", "")
-    | false, none => (cs, String.join (shown.map (fun (e : Nat × String × String) => s!"complete -F {e.2.2} {e.2.1}\n")), errs)
-  let code : Int := if errs'.isEmpty then 0 else 1
-  ({ s with x.compSpecs := cs' }, { ok := code == 0, exitCode := code, stdout := out, stderr := errs' })
+    | true, _ => (if cmds.isEmpty then [] else cmds.foldl (fun m c => assocDel c m) cs, says.filter (·.1 == .err))
+    | false, some fn => (cmds.foldl (fun m c => assocSet 512 c fn m) cs, [])
+    | false, none => (cs, says)
+  let ok := mixed.all (·.1 == .out)
+  ({ s with x.compSpecs := cs' }, { okRes with ok := ok, exitCode := if ok then 0 else 1, mixed := mixed })
 
 def hookFns (s : ReplState) (name : String) : List String :=
   (if (getFunc s name).isSome then [name] else []) ++
@@ -5045,15 +5071,11 @@ def evalArgvFuel (fuel : Nat) (s : ReplState) (cmdEnv : List (String × String))
             | "cd", _ => pure (s, errRes "cd: too many arguments")
             | _, _ => evalPushPop s cmd args
           if !s1.x.hooks || s1.cwd == s.cwd then return (s1, r)
+          let (s1, r) ← emitRes (s1, r) (cmd :: args)
           let mut st := s1
-          let mut out := r.stdout
-          let mut err := r.stderr
           for fn in hookFns s1 "chpwd" do
-            let (st', hr) ← evalArgvFuel f st cmdEnv [fn] none
-            st := st'
-            out := out ++ hr.stdout
-            err := err ++ hr.stderr
-          pure (setLastExit st r.exitCode, { r with stdout := out, stderr := err })
+            st := (← evalArgvFuel f st cmdEnv [fn] none).1
+          pure (setLastExit st r.exitCode, r)
         | "pwd", [] => pure (s, if s.cwd == "." then errRes ("pwd: " ++ lostDirText) else okRes (s.cwd ++ "\n"))
         | "pwd", _ => pure (s, errRes "pwd: too many arguments")
         | "true", _ => pure (s, okRes)
@@ -5314,7 +5336,7 @@ def evalArgvFuel (fuel : Nat) (s : ReplState) (cmdEnv : List (String × String))
           let (optV, optCapV, optP, rest) := parseCommandFlags cargs
           let effEnv := if optP then setAssoc "PATH" "/bin:/usr/bin:/usr/local/bin" cmdEnv else cmdEnv
           if optV || optCapV then
-            pure (s, ← describeCmds s effEnv rest optCapV)
+            pure (s, ← describeCmds "command" s effEnv rest optCapV)
           else
             match rest with
             | [] => pure (s, okRes)
@@ -5322,7 +5344,7 @@ def evalArgvFuel (fuel : Nat) (s : ReplState) (cmdEnv : List (String × String))
               let sBypass := unsetFunc s subCmd
               let (s', res) ← evalArgvFuel f sBypass effEnv (subCmd :: subArgs) stdinOpt
               pure ({ s' with funcs := s.funcs }, res)
-        | "type", names => pure (s, ← describeCmds s cmdEnv names true)
+        | "type", names => pure (s, ← describeCmds "type" s cmdEnv names true)
         | "[", targs =>
           match targs.reverse with
           | "]" :: revInner =>
@@ -5506,8 +5528,7 @@ def evalArgvFuel (fuel : Nat) (s : ReplState) (cmdEnv : List (String × String))
             pure (s, okRes out)
           else
             let mut curAl := s.aliases
-            let mut out := ""
-            let mut err := ""
+            let mut says : List (FileRules.Stream × String) := []
             let mut code : Int := 0
             for arg in aargs do
               match splitEq arg with
@@ -5515,11 +5536,11 @@ def evalArgvFuel (fuel : Nat) (s : ReplState) (cmdEnv : List (String × String))
                 if !k.isEmpty then curAl := setAssoc k v curAl
               | none =>
                 match lookupAssoc arg curAl with
-                | some v => out := out ++ "alias " ++ arg ++ "='" ++ v ++ "'\n"
+                | some v => says := (.out, "alias " ++ arg ++ "='" ++ v ++ "'\n") :: says
                 | none =>
-                  err := err ++ s!"alias: {arg}: not found\n"
+                  says := (.err, s!"alias: {arg}: not found\n") :: says
                   code := 1
-            pure ({ s with aliases := curAl }, { ok := code == 0, exitCode := code, stdout := out, stderr := err })
+            pure ({ s with aliases := curAl }, { okRes with ok := code == 0, exitCode := code, mixed := says.reverse })
         | "unalias", uargs =>
           match uargs with
           | ["-a"] => pure ({ s with aliases := [] }, okRes "")
@@ -5537,19 +5558,21 @@ def evalArgvFuel (fuel : Nat) (s : ReplState) (cmdEnv : List (String × String))
               | none => cmdEnv
             let (fmt, pargs, bad) ← localPrintf (if (lookupAssoc "TZ" cmdEnv).isSome then cmdEnv else zone) call.format call.args
             let noted := fun (r : EvalResult) =>
-              if bad.isEmpty then r else { r with ok := false, exitCode := 1, stderr := bad ++ r.stderr }
+              if bad.isEmpty then r else { r with ok := false, exitCode := 1, mixed := (.err, bad) :: r.mixed }
             let outside := (if fmt.startsWith "-" then ["--", fmt] else [fmt]) ++ pargs
             match call.target with
             | none =>
               match evalPrintfFast fmt pargs with
-              | some out => pure (s, noted (okRes out))
+              | some r => pure (s, noted r)
               | none =>
                 let (s1, r) ← evalExternalState s cmdEnv cmd outside stdinOpt
                 pure (s1, noted r)
             | some name =>
               let some (base, key) := splitTarget name | return (s, errRes s!"printf: `{name}': not a valid identifier" 2)
               let (text, r) ← match evalPrintfFast fmt pargs with
-                | some out => pure (out, okRes)
+                | some r =>
+                  let (out, err) := r.mixed.partition (·.1 == .out)
+                  pure (String.join (out.map (·.2)) ++ r.stdout, { r with stdout := "", mixed := err })
                 | none => do
                   let quiet := { s with interactiveTty := false, x.session := s.x.session.inner, x.execTail := false }
                   let ((_, r), raw) ← captureOut 0 (evalExternalState quiet cmdEnv cmd outside none)
@@ -5610,15 +5633,18 @@ def evalJobFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (suppressErrexit : Boo
     | .redir inner rs =>
       let psRef ← IO.mkRef ([] : List UInt32)
       let saved ← IO.mkRef ([] : List (UInt32 × Option UInt32))
-      let (sR, rrRes) ← applyRedirsFuel f s rs saved (some psRef)
-      redirKeep saved
-      closeRedirSubs psRef rs []
-      let plain := (← psRef.get).isEmpty
-      let r ← match rrRes with
-        | .error e => emitRes (setLastExit sR 1, errRes e)
-        | .ok () =>
+      let opening := do
+        let opened ← applyRedirsFuel f s rs saved (some psRef)
+        redirKeep saved
+        closeRedirSubs psRef rs []
+        pure opened
+      let r ← FileRules.run (·.2.exitCode) (fun _ _ => false) opening
+        (fun sR e => do
+          let (s1, r1) ← emitRes (setLastExit sR 1, errRes e)
+          pure ⟨(s1, { r1 with exitCode := 1 }), fun _ => rfl⟩)
+        fun sR => do
           let st := { sR with x.jobStdin := if readsStdin rs then 2 else 0 }
-          if plain then evalJobFuel f st inner suppressErrexit
+          if (← psRef.get).isEmpty then evalJobFuel f st inner suppressErrexit
           else evalSCmdFuel f { st with x.direct := if opensSubshell inner then 2 else 1 } (.subshell inner) none suppressErrexit
       closeProcSubs psRef
       pure r
@@ -5667,11 +5693,12 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
                 if args.isEmpty then
                   let finish := fun (st : ReplState) (base : EvalResult) => do
                     let before ← psRef.get
-                    let (sR, rrRes) ← applyRedirsFuel f st redirs saved (some psRef)
-                    closeRedirSubs psRef redirs before
-                    match rrRes with
-                    | .error e => pure (arithFault sR e)
-                    | .ok () => emitRes (sR, base)
+                    let opening := do
+                      let opened ← applyRedirsFuel f st redirs saved (some psRef)
+                      closeRedirSubs psRef redirs before
+                      pure opened
+                    FileRules.run (·.2.exitCode) (fun sR e => tagged e || sR.x.abort.isSome) opening
+                      (fun sR e => pure ⟨arithFault sR e, arithFault_fails sR e⟩) fun sR => emitRes (sR, base)
                   let hasSub := assigns.any (fun (_, vw) => wordHasCmdSub vw)
                   let mut cur := s
                   let mut traceStr := ""
@@ -5692,13 +5719,12 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
                         cur := cur2
                         assignErr := some e
                         break
+                  writeErr (encode traceStr)
                   match assignErr with
-                  | some e =>
-                    writeErr (encode traceStr)
-                    pure (fault cur e)
+                  | some e => pure (fault cur e)
                   | none =>
                     let code := assignOnlyExit hasSub cur.lastExit
-                    let baseRes : EvalResult := { ok := code == 0, exitCode := code, stdout := "", stderr := traceStr }
+                    let baseRes : EvalResult := { okRes with ok := code == 0, exitCode := code }
                     let (after, res) ← finish cur baseRes
                     pure (setLastExit after res.exitCode, res)
                 else
@@ -5720,29 +5746,32 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
                         if cur.xtrace && !argv.isEmpty then "+ " ++ String.intercalate " " argv ++ "\n"
                         else ""
                       let before ← psRef.get
-                      let (sR, rrRes) ← applyRedirsFuel f cur redirs saved (some psRef)
-                      let tail := tail && ((s.x.jobPid != 0 && !(cur.x.replies && sR.jobs.any (·.drains))) || (← psRef.get).isEmpty)
-                      closeRedirSubs psRef redirs before
-                      match rrRes with
-                      | .error e =>
+                      if !traceStr.isEmpty then writeErr (encode traceStr)
+                      let opening := do
+                        let (sR, opened) ← applyRedirsFuel f cur redirs saved (some psRef)
+                        let tail := tail && ((s.x.jobPid != 0 && !(cur.x.replies && sR.jobs.any (·.drains))) || (← psRef.get).isEmpty)
+                        closeRedirSubs psRef redirs before
+                        pure ((sR, tail), opened)
+                      let refuse := fun (at_ : ReplState × Bool) (e : String) => do
+                        let sR := at_.1
                         redirRestore saved
                         if runsOutside sR (argv.headD "") then
-                          let code := if e.startsWith "\x01" && sR.x.oneShot && !sR.x.inner && !sR.errexit then 127 else 1
-                          pure (setLastExit { sR with vars := cur.vars, env := cur.env, arrays := cur.arrays, x.assocs := cur.x.assocs } code, errRes e code)
-                        else pure (arithFault sR e)
-                      | .ok () =>
+                          let code := if tagged e && e.startsWith "\x01" && sR.x.oneShot && !sR.x.inner && !sR.errexit then 127 else 1
+                          pure ⟨(setLastExit { sR with vars := cur.vars, env := cur.env, arrays := cur.arrays, x.assocs := cur.x.assocs } code, errRes e code),
+                            fun h => by simp only [Bool.or_eq_false_iff] at h; simp [code, h.1, errRes]⟩
+                        else pure ⟨arithFault sR e, arithFault_fails sR e⟩
+                      FileRules.run (·.2.exitCode) (fun at_ e => tagged e || at_.1.x.abort.isSome) opening refuse fun (sR, tail) => do
                         match argv with
                         | ["exec"] =>
                           redirKeep saved
                           closeProcSubs psRef
-                          let (_, res) ← emitRes (sR, { ok := true, exitCode := 0, stdout := "", stderr := traceStr })
+                          let (_, res) ← emitRes (sR, okRes)
                           pure (setLastExit sR res.exitCode, res)
                         | "exec" :: execCmd :: execArgs =>
                           let replaces := (findBuiltinKind execCmd).isSome || (← findInPathExt cmdEnv execCmd sR.sandboxRoot sR.cwd).isSome
                           let sR ← if replaces then syncSignals sR (clearTrap sR "EXIT") else pure sR
                           let (sAfter, rawRes) ← evalArgvFuel f { sR with x.execTail := tail } cmdEnv (execCmd :: execArgs) none
-                          let tracedRes := if traceStr.isEmpty then rawRes else { rawRes with stderr := traceStr ++ rawRes.stderr }
-                          let (_, finalRes) ← emitRes (sAfter, tracedRes) (execCmd :: execArgs)
+                          let (_, finalRes) ← emitRes (sAfter, rawRes) (execCmd :: execArgs)
                           pure (setLastExit sAfter finalRes.exitCode, { finalRes with shouldExit := true, flow := .exit finalRes.exitCode })
                         | [] =>
                           let code := assignOnlyExit (args.any wordHasCmdSub) sR.lastExit
@@ -5755,8 +5784,7 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
                           let (sAfter1, rawRes) ← evalArgvFuel f (if shadowed.isEmpty then runSt else enterPrefix runSt cmdEnv shadowed) cmdEnv argv none
                           let sAfter0 := if shadowed.isEmpty then sAfter1 else leavePrefix runSt sAfter1 shadowed
                           let sAfter := { sAfter0 with interactiveTty := sR.interactiveTty }
-                          let tracedRes := if traceStr.isEmpty then rawRes else { rawRes with stderr := traceStr ++ rawRes.stderr }
-                          let (_, finalRes) ← emitRes (sAfter, tracedRes) argv
+                          let (_, finalRes) ← emitRes (sAfter, rawRes) argv
                           pure (setLastExit sAfter finalRes.exitCode, finalRes)
             finally
               redirRestore saved
@@ -5785,11 +5813,14 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
           let psRef ← IO.mkRef ([] : List UInt32)
           let saved ← IO.mkRef ([] : List (UInt32 × Option UInt32))
           try
-            let (sR, rrRes) ← applyRedirsFuel f s rs saved (some psRef)
-            closeRedirSubs psRef rs []
-            match rrRes with
-            | .error e => pure (arithFault (if inner matches .subshell _ then { sR with vars := s.vars, env := s.env, arrays := s.arrays, x.assocs := s.x.assocs } else sR) e)
-            | .ok () =>
+            let opening := do
+              let opened ← applyRedirsFuel f s rs saved (some psRef)
+              closeRedirSubs psRef rs []
+              pure opened
+            let refuse := fun (sR : ReplState) (e : String) =>
+              let back := if inner matches .subshell _ then { sR with vars := s.vars, env := s.env, arrays := s.arrays, x.assocs := s.x.assocs } else sR
+              pure ⟨arithFault back e, fun h => arithFault_fails back e (by simp only [back]; split <;> exact h)⟩
+            FileRules.run (·.2.exitCode) (fun sR e => tagged e || sR.x.abort.isSome) opening refuse fun sR => do
               let runSt := if rs.isEmpty then sR else { sR with interactiveTty := false, x.jobStdin := if readsStdin rs then 2 else 0 }
               let (sAfter0, res) ← evalSCmdFuel f runSt inner stdinOpt suppressErrexit
               let sAfter := { sAfter0 with interactiveTty := sR.interactiveTty, x.jobStdin := sR.x.jobStdin }
@@ -5962,7 +5993,7 @@ end
 def captureSession (s : ReplState) (act : ReplState → IO (ReplState × EvalResult)) : IO (ReplState × EvalResult) := do
   let known := s.jobs.map (·.pid)
   let ((s', res), out, err, tails) ← capture s.x.tails do
-    let (after, res) ← act { s with x.replies := !s.interactiveTty && !s.x.hooks }
+    let (after, res) ← emitRes (← act { s with x.replies := !s.interactiveTty && !s.x.hooks })
     pure (← finishDrains known after, res)
   pure ({ s' with x.tails := tails, x.replies := s.x.replies }, { res with stdout := decode out ++ res.stdout, stderr := decode err ++ res.stderr })
 

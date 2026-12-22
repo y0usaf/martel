@@ -7,6 +7,8 @@ import Leash.ShellGlob
 import Leash.ShellRegex
 import Leash.ShellBrace
 import Leash.ArithRules
+import Leash.FileRules
+import Leash.Redirect
 import Leash.ShellArith
 import Leash.ArithLaws
 import Leash.ShellParse
