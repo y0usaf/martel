@@ -57,6 +57,14 @@ theorem nix_hash_in_string : found "Nix" "{ a = \"# no\"; } # yes" = #[(16, 21)]
 theorem second_run_can_find_more :
     found "JavaScript" "/**/#!`\n//x`" = #[(0, 4)] ∧ found "JavaScript" "#!`\n//x`" = #[(4, 8)] := by decide +kernel
 
+def kept (lang text : String) (a z : Nat) : Bool :=
+  let m := (Scan.guard lang text.toUTF8).1
+  (List.range' a (z - a)).all (Scan.marked m)
+
+theorem html_can_cut_inside_a_script_string :
+    ((scanData "Html" "<script>`<style>/* c */</style>`</script>".toUTF8).1.map fun n => (n.s, n.e)) = [(16, 23)] ∧
+      kept "Html" "<script>`<style>/* c */</style>`</script>" 16 23 = true := by decide +kernel
+
 theorem spaces_inside_a_string_are_kept :
     cut "TypeScript" "const t = /* c */ `line one   \n  two`" 10 17 (by decide +kernel) = "const t =  `line one   \n  two`".toUTF8 ∧
       cut "TypeScript" "f(/* c */ `a  \r\n`)" 2 9 (by decide +kernel) = "f( `a  \r\n`)".toUTF8 ∧
@@ -71,10 +79,6 @@ theorem a_space_character_is_kept :
 
 theorem last_line_of_a_string_is_kept :
     cut "Yaml" "a: |+\n  b\n\n# c\n" 11 14 (by decide +kernel) = "a: |+\n  b\n\n".toUTF8 := by decide +kernel
-
-def kept (lang text : String) (a z : Nat) : Bool :=
-  let m := (Scan.guard lang text.toUTF8).1
-  (List.range' a (z - a)).all (Scan.marked m)
 
 theorem changed_string_refused {lang text new : String} {a z : Nat} (hl : Laws.Plain lang) (h1 : a < z) (h2 : z ≤ text.toUTF8.size)
     (h3 : kept lang text a z = true) (h4 : ¬ slice text.toUTF8 a z <:+: new.toUTF8.data.toList) :

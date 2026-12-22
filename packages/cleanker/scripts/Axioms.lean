@@ -21,6 +21,7 @@ import Cleanker.Proofs
 #print axioms Cleanker.Proofs.bash_shebang_and_hash_in_string
 #print axioms Cleanker.Proofs.nix_hash_in_string
 #print axioms Cleanker.Proofs.second_run_can_find_more
+#print axioms Cleanker.Proofs.html_can_cut_inside_a_script_string
 #print axioms Cleanker.Proofs.spaces_inside_a_string_are_kept
 #print axioms Cleanker.Proofs.spaces_outside_a_string_still_go
 #print axioms Cleanker.Proofs.a_space_character_is_kept
