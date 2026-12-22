@@ -4,15 +4,15 @@ namespace Cleanker.Core
 
 abbrev Bytes := List UInt8
 
-def isWs (b : UInt8) : Bool := b == 32 || b == 9 || b == 10 || b == 13
+@[inline] def isWs (b : UInt8) : Bool := b == 32 || b == 9 || b == 10 || b == 13
 
-def isAlpha (b : UInt8) : Bool := (b ≥ 65 && b ≤ 90) || (b ≥ 97 && b ≤ 122)
+@[inline] def isAlpha (b : UInt8) : Bool := (b ≥ 65 && b ≤ 90) || (b ≥ 97 && b ≤ 122)
 
-def isDigit (b : UInt8) : Bool := b ≥ 48 && b ≤ 57
+@[inline] def isDigit (b : UInt8) : Bool := b ≥ 48 && b ≤ 57
 
-def isIdent (b : UInt8) : Bool := isAlpha b || isDigit b || b == 95 || b ≥ 128
+@[inline] def isIdent (b : UInt8) : Bool := isAlpha b || isDigit b || b == 95 || b ≥ 128
 
-def byte (d : ByteArray) (i : Nat) : UInt8 := if h : i < d.size then d[i] else 0
+@[inline] def byte (d : ByteArray) (i : Nat) : UInt8 := if h : i < d.size then d[i] else 0
 
 theorem byte_eq {d : ByteArray} {i} (h : i < d.size) : byte d i = d[i] := by simp [byte, h]
 
