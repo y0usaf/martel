@@ -109,6 +109,8 @@ Known differences from stock Lean: `martel` rejects programs that use runtime ca
 - `spill_across_call_runs`: the checker accepts a small program that keeps a value in a spill slot across a call. With its assigned registers, the program can return the right value for every argument, and its only other possible ending is running out of stack.
 - `shared_register_breaks_conclusion`: the checker rejects an assignment that puts two live values in one register, and with that assignment the statement's conclusion is false.
 
+An earlier version of the checker made the statement false: it accepted a branch to a label without a full owner record, and a function with 2^32 registers. `Martel/Semantics/Rejected.lean` proves that both programs which showed this are now rejected.
+
 The statement and everything it depends on are frozen. `martel check` fails and names the file if one of the files in `Martel/Frozen.lean` no longer matches its sha256. It also fails if the statement reaches a definition, or imports a file, that is not on that list. There is no option to skip this. To change a frozen file on purpose, update its hash in `Martel/Frozen.lean` in a commit of its own.
 
 `martel-semantics` runs a `.lir` file by that definition, with an unlimited set of registers or with the assigned ones (`--allocated`). `selftest` compares the endings with real binaries and checks that corrupted assignments are rejected.
