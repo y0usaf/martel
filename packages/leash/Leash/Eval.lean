@@ -1187,7 +1187,6 @@ def evalTestUnary (s : ReplState) (op arg : String) : IO (Option Bool) := do
   | "-r" => pure (some (← checkFilePerm s "-r" arg))
   | "-w" => pure (some (← checkFilePerm s "-w" arg))
   | "-x" => pure (some (← checkFilePerm s "-x" arg))
-  | "-v" => pure (some ((getShellVar s arg).isSome || (getArray s arg).isSome))
   | _ => pure none
 
 def intTestOp (op : String) (x y : Int) : Option Bool :=
@@ -2994,10 +2993,10 @@ def sliceList (off : Int) (lenOpt : Option Int) (xs : List String) : List String
 
 def parseArraySubscript (s : String) : Option (String × String) :=
   match s.splitOn "[" with
-  | [name, rest] =>
-    if Leash.ShellParse.isValidVarName name && rest.endsWith "]" && rest.length > 1 then
-      let idx := (rest.dropEnd 1).toString
-      some (name, idx)
+  | name :: rest@(_ :: _) =>
+    let tail := String.intercalate "[" rest
+    if Leash.ShellParse.isValidVarName name && tail.endsWith "]" && tail.length > 1 then
+      some (name, (tail.dropEnd 1).toString)
     else none
   | _ => none
 
@@ -3006,6 +3005,20 @@ def evalArithInt (s : ReplState) (raw : String) : Except String (ReplState × In
   let before := arithVarEnv s text.toList
   let (v, after) ← Leash.ShellArith.evalArithIn (arithCtx s) text before
   .ok (← applyArithUpdates s before after, v)
+
+def varIsSet (s : ReplState) (arg : String) : Except String (ReplState × Bool) :=
+  match parseArraySubscript arg with
+  | some (name, idx) =>
+    if let some m := getAssocArr s name then .ok (s, (assocGet idx m).isSome)
+    else if idx == "@" || idx == "*" then .ok (s, getArrayLen s name > 0)
+    else do
+      let (s1, i) ← (evalArithInt s idx).mapError tagSubscript
+      .ok (s1, (getArrayElem s1 name i).isSome)
+  | none =>
+    if !arg.isEmpty && arg.toList.all Char.isDigit then .ok (s, (arg.toNat?.getD 0) ≤ s.posArgs.length)
+    else if let some m := getAssocArr s arg then .ok (s, (assocGet "0" m).isSome)
+    else if let some a := getArray s arg then .ok (s, (lookupSparseElem 0 a).isSome)
+    else .ok (s, Leash.ShellParse.isValidVarName arg && (getSpecialParam s arg).isSome)
 
 def splitSubstrSpec : Nat → Nat → List Char → List Char → List Char × Option (List Char)
   | _, _, acc, [] => (acc.reverse, none)
@@ -4235,6 +4248,10 @@ def evalCondExprFuel (fuel : Nat) (s : ReplState) (e : CondExpr)
       match wr with
       | .error err => pure (s1, .error (tagExpansion err))
       | .ok arg =>
+        if op == "-v" then
+          return match varIsSet s1 arg with
+            | .ok (s2, b) => (s2, .ok b)
+            | .error err => (s1, .error err)
         match ← evalTestUnary s1 op arg with
         | some b => pure (s1, .ok b)
         | none => pure (s1, .error s!"conditional unary operator expected: {op}")
@@ -4467,6 +4484,14 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
                 | .ok pat => pure (s3, .ok (applyPatOp op v pat s.x.extglob))
               else pure (s2, .ok v)
     | .arrLen name idxPs =>
+      let whole := match idxPs with
+        | [.lit "@"] | [.lit "*"] => true
+        | _ => false
+      let isArr := isAssocName s name || (getArray s name).isSome
+      if s.nounset && !isArr then
+        if whole then return (s, .error s!"\x03{name}: unbound variable")
+        else return (s, .error s!"\x01{name}[]: unbound variable")
+      if !isArr && (lookupParamVal s name).isNone then return (s, .ok "0")
       let (s1, ir) ← expandPartsFlatFuel f s idxPs psRefOpt
       match ir with
       | .error e => pure (s1, .error e)
@@ -4479,7 +4504,9 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
           match evalArithInt s1 idxStr with
           | .error e => pure (s1, .error (tagSubscript e))
           | .ok (s2, idx) =>
-            pure (s2, .ok (toString ((getArrayElem s2 name idx).getD "").length))
+            if idx < 0 && (sparseResolveIdx ((getArray s2 name).getD []) idx).isNone then
+              pure (s2, .error s!"\x03[{idx}]: bad array subscript")
+            else pure (s2, .ok (toString ((getArrayElem s2 name idx).getD "").length))
     | .arrKeys name =>
       pure (s, .ok (String.intercalate " " (arrayKeyList s name)))
     | .replace name all patPs repPs anchor =>
@@ -4697,6 +4724,16 @@ def callFunctionFuel (fuel : Nat) (s : ReplState) (bodySrc : String) (args : Lis
         pure (restored, { res with flow := .none })
 
 
+
+def testVarSet (s : ReplState) : List String → Option (ReplState × EvalResult)
+  | "!" :: rest =>
+    (testVarSet s rest).map (fun (s1, r) =>
+      if r.shouldExit then (s1, r) else (s1, { r with ok := !r.ok, exitCode := if r.ok then 1 else 0 }))
+  | ["-v", name] =>
+    some (match varIsSet s name with
+      | .ok (s1, b) => (s1, { ok := b, exitCode := if b then 0 else 1, stdout := "", stderr := "" })
+      | .error e => fault s e)
+  | _ => none
 
 def evalArgvFuel (fuel : Nat) (s : ReplState) (cmdEnv : List (String × String))
     (argv : List String) (stdinOpt : Option String) : IO (ReplState × EvalResult) :=
@@ -4989,6 +5026,7 @@ def evalArgvFuel (fuel : Nat) (s : ReplState) (cmdEnv : List (String × String))
         | "[", targs =>
           match targs.reverse with
           | "]" :: revInner =>
+            if let some r := testVarSet s revInner.reverse then return r
             match ← evalTestArgs s revInner.reverse with
             | some b => pure (s, { ok := b, exitCode := if b then 0 else 1, stdout := "", stderr := "" })
             | none =>
@@ -4997,6 +5035,7 @@ def evalArgvFuel (fuel : Nat) (s : ReplState) (cmdEnv : List (String × String))
               | none => evalExternalState s cmdEnv cmd targs stdinOpt
           | _ => pure (s, errRes "[: missing ']'" 2)
         | "test", targs =>
+          if let some r := testVarSet s targs then return r
           match ← evalTestArgs s targs with
           | some b => pure (s, { ok := b, exitCode := if b then 0 else 1, stdout := "", stderr := "" })
           | none =>

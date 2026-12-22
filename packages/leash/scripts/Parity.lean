@@ -541,7 +541,42 @@ def allexportCases : List (String × String) :=
     ("allexport: export forms", "export x=1; export -p | grep 'x='; f() { echo ff; }; export -f f; echo $?; bash -c 'f'; export -n x; echo $?; sh -c 'echo \"[$x]\"'; echo $x"),
     ("allexport: basic in a script and on stdin", "cat > s <<'END_S'\nset -a; x=1; sh -c 'echo \"[$x]\"'; set +a; y=2; x=3; sh -c 'echo \"[$x][$y]\"'\nEND_S\nb=$(readlink /proc/$$/exe); $b ./s; echo $?; $b < s; echo $?") ]
 
-def allCases : List (String × String) := cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases ++ appendCases ++ exitTrapCases ++ arithErrorCases ++ modeCases ++ timeCases ++ processCases ++ quitCases ++ nameCases ++ printfCases ++ quoteCases ++ allexportCases
+def subscriptCases : List (String × String) :=
+  [ ("subscript: lena", "echo ${#a[1/0]}; echo same $?\necho next $?"),
+    ("subscript: lena forms2", "unset a; echo \"${#a[1/0]}\" $?; x=${#a[1/0]}; echo $x; echo $((${#a[1/0]}+1)); [ ${#a[1/0]} = 0 ]; echo $?"),
+    ("subscript: lena sub", "(echo ${#a[1/0]}; echo in); echo $?; x=$(echo ${#a[1/0]}); echo \"$x\""),
+    ("subscript: nounset", "set -u; echo ${#a[1/0]}; echo $?"),
+    ("subscript: nounset 2", "set -u; echo ${#a[0]}; echo $?"),
+    ("subscript: nounset 3", "set -u; echo ${#a[@]}; echo $?"),
+    ("subscript: side effect", "i=1; echo ${#a[i++]} $i; a=(1 2 3); echo ${#a[i++]} $i"),
+    ("subscript: subst in idx", "echo ${#a[$(echo 1 >&2; echo 1/0)]}; echo $?"),
+    ("subscript: scalar neg", "a=xyz; echo ${#a[0]} ${#a[1]}; echo $?; echo ${#a[-1]}; echo $?"),
+    ("subscript: neg set", "a=(1 22); echo ${#a[-1]}; echo ${#a[-5]}; echo $?"),
+    ("subscript: condv", "[[ -v a[1/0] ]]; echo $?\necho next $?"),
+    ("subscript: condv set", "a=(1 2); [[ -v a[1/0] ]]; echo $?\necho next $?"),
+    ("subscript: condv forms", "a=(1 2); [[ -v a[1] ]]; echo $?; [[ -v a[5] ]]; echo $?; i=1; [[ -v a[i] ]]; echo $?; [[ -v a[$i-1] ]]; echo $?; [[ -v a ]]; echo $?; [[ -v a[@] ]]; echo $?; [[ -v b[@] ]]; echo $?; [[ -v a[-1] ]]; echo $?; [[ -v nope ]]; echo $?; [ -v a[1] ]; echo $?; test -v 'a[9]'; echo $?; b=(); [[ -v b ]]; echo $?; c=([3]=1); [[ -v c ]]; echo $?; s=1; [[ -v s[0] ]]; echo $?; [[ -v s[1] ]]; echo $?"),
+    ("subscript: condv test", "a=(1 2); [ -v 'a[1/0]' ]; echo $?\necho next $?"),
+    ("subscript: condv assoc", "declare -A m=([k]=1 [a b]=2); [[ -v m[k] ]]; echo $?; [[ -v m[z] ]]; echo $?; [[ -v m ]]; echo $?; k='a b'; [[ -v m[$k] ]]; echo $?; [[ -v m[@] ]]; echo $?"),
+    ("subscript: condv unset scalar", "a=x; [[ -v a[1/0] ]]; echo $?"),
+    ("subscript: condv pos", "set -- a; [[ -v 1 ]]; echo $?; [[ -v 2 ]]; echo $?; [[ -v @ ]]; echo $?"),
+    ("subscript: u1", "set -u; a=xyz; echo ${#a[0]}; echo $?\necho next $?"),
+    ("subscript: u4", "set -u; echo ${#a[0]}; echo $?\necho next $?"),
+    ("subscript: u5", "set -u; echo ${#a[@]}; echo $?\necho next $?"),
+    ("subscript: u6", "set -u; a=xyz; echo ${#a[@]}; echo $?\necho next $?"),
+    ("subscript: neg1", "a=(1 22); echo ${#a[-5]}; echo $?\necho next $?"),
+    ("subscript: neg2", "a=xy; echo ${#a[-1]}; echo $?\necho next $?"),
+    ("subscript: nref unset", "declare -n r=zz; echo ${#r[1/0]} ${#r[@]}"),
+    ("subscript: v at scalar", "b=x; [[ -v b[@] ]]; echo $?; [[ -v b[0] ]]; echo $?; [[ -v b[1] ]]; echo $?; [[ -v b[*] ]]; echo $?"),
+    ("subscript: v elem0", "a=([1]=x); [[ -v a ]]; echo $?; [[ -v a[1] ]]; echo $?; [[ -v 'a[1]' ]]; echo $?; declare -A m=([0]=z); [[ -v m ]]; echo $?"),
+    ("subscript: v nested", "a=(1 0 5); b=(2); [[ -v a[b[0]] ]]; echo $?; [[ -v a[a[1]+7] ]]; echo $?"),
+    ("subscript: v side", "a=(1 2); i=0; [[ -v a[i++] ]]; echo $? $i; test -v 'a[i++]'; echo $? $i"),
+    ("subscript: v dollar", "f() { [[ -v 1 ]]; echo $?; [[ -v 0 ]]; echo $?; [[ -v 3 ]]; echo $?; }; f a b"),
+    ("subscript: v if", "a=(1); if [[ -v a[1/0] ]]; then echo y; else echo n; fi; echo same\necho next $?"),
+    ("subscript: v sub", "([[ -v a[1/0] ]]; echo in); echo $?"),
+    ("subscript: lena in a script and on stdin", "cat > s <<'END_S'\necho ${#a[1/0]}; echo same $?\necho next $?\nEND_S\nb=$(readlink /proc/$$/exe); $b ./s; echo $?; $b < s; echo $?"),
+    ("subscript: condv in a script and on stdin", "cat > s <<'END_S'\n[[ -v a[1/0] ]]; echo $?\necho next $?\nEND_S\nb=$(readlink /proc/$$/exe); $b ./s; echo $?; $b < s; echo $?") ]
+
+def allCases : List (String × String) := cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases ++ appendCases ++ exitTrapCases ++ arithErrorCases ++ modeCases ++ timeCases ++ processCases ++ quitCases ++ nameCases ++ printfCases ++ quoteCases ++ allexportCases ++ subscriptCases
 
 def interruptCases : List (String × String × String) :=
   [ ("external command", "sleep @", "130"),
