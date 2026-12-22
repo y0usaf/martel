@@ -219,7 +219,7 @@ def rejectionMessage (rc : Option RtStubs) (func : IrFunc) (a : Allocation) (fid
   let place := match rejectedAt cx (solveOwners cx func.insts a.maxLbl) func.insts func.insts.size cx.empty with
     | some pc => s!"at instruction {pc}"
     | none => "at function entry"
-  s!"register allocation check failed for {name} (fn #{fidx}) {place}: a live value would be lost"
+  s!"register allocation check failed for {name} (fn #{fidx}) {place}: a live value would be lost, or a value has no usable location"
 
 def vectorPathMessage : String :=
   "reference-count check failed: the decrement path reaches a function that uses vector registers or an indirect call"

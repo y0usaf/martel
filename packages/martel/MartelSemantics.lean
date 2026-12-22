@@ -459,13 +459,318 @@ def execute (o : Options) : IO UInt32 := do
   | .unsupported n => IO.eprintln s!"semantics: unsupported system call {n}"; return 120
   | .running => IO.eprintln s!"semantics: still running after {r.steps} steps"; return 124
 
+def moduleOf (funcs : Array IrFunc) : Martel.LeanIr.LoweredModule :=
+  let n := funcs.size.toUInt32
+  { funcs, rodata := ByteArray.empty, bssLen := 0, mainId := 0, order := Array.range funcs.size, nRt := 0, mainStack := 0
+    rtStubsVal := { inc := n, dec := n + 1, allocCtor := n + 2, mtBss := 0 }
+    names := (Array.range funcs.size).map fun i => s!"test{i}" }
+
+def mainOf (body : VReg → Builder → Builder) : IrFunc :=
+  let b : Builder := {}
+  let (argc, b) := b.param .i64
+  let (_, b) := b.param .i64
+  let (_, b) := b.param .i64
+  (body argc b).finish .i64
+
+def refusedMmap : Array IrFunc := #[mainOf fun argc b =>
+  let (bytes, b) := b.ibinImm .shl argc 62
+  let (p, b) := b.alloc .i64
+  let b := b.emit (.mmapAnon p bytes)
+  let b := b.emit (.store .i64 { base := p } argc)
+  b.ret argc]
+
+def divideByZero : Array IrFunc := #[mainOf fun argc b =>
+  let (zero, b) := b.ibinImm .sub argc 1
+  let (q, b) := b.ibin .div argc zero
+  b.ret q]
+
+def endlessLoop : Array IrFunc := #[mainOf fun argc b =>
+  let (top, b) := b.newLabel
+  let b := b.emit (.label top)
+  let b := b.emit (.ibinImm argc .add argc 1)
+  let b := b.emit (.jmp top)
+  b.ret argc]
+
+def endlessRecursion : Array IrFunc := #[mainOf fun argc b =>
+  let (r, b) := b.call 1 #[argc]
+  b.ret r,
+  let b : Builder := {}
+  let (x, b) := b.param .i64
+  let (r, b) := b.call 1 #[x]
+  let (s, b) := b.ibin .add r x
+  (b.ret s).finish .i64]
+
+def crowdedCall : Array IrFunc := #[mainOf fun argc b =>
+  let (vs, b) := (List.range 10).foldl (fun (vs, b) k =>
+    let (v, b) := b.ibinImm .mul argc (Martel.I32.ofNat (k + 3))
+    (vs.push v, b)) (#[], b)
+  let (r, b) := b.call 1 #[argc]
+  let (s, b) := vs.foldl (fun (s, b) v =>
+    let (t, b) := b.ibinImm .mul s 3
+    b.ibin .add t v) (r, b)
+  b.ret s,
+  let b : Builder := {}
+  let (x, b) := b.param .i64
+  let (r, b) := b.ibinImm .add x 1
+  (b.ret r).finish .i64]
+
+structure Flow where
+  reached : Array Bool
+  liveOut : Array Nat
+
+def successors (func : IrFunc) (labels : Array Nat) (pc : Nat) : List Nat :=
+  let inst := arrGetD func.insts pc .fence
+  if inst.isExitLike then []
+  else
+    let target := if inst.isBranch then [arrGetD labels inst.branchTargetD.toNat func.insts.size] else []
+    if inst.isJmp then target else (pc + 1) :: target
+
+def reachGo (func : IrFunc) (labels : Array Nat) : Nat → List Nat → Array Bool → Array Bool
+  | 0, _, seen => seen
+  | _ + 1, [], seen => seen
+  | f + 1, pc :: rest, seen =>
+    if arrGetD seen pc true then reachGo func labels f rest seen
+    else reachGo func labels f (successors func labels pc ++ rest) (aset seen pc true)
+
+def setMember (s v : Nat) : Bool := s.testBit v
+
+def setInsert (s v : Nat) : Nat := s ||| (1 <<< v)
+
+def setErase (s v : Nat) : Nat := if s.testBit v then s ^^^ (1 <<< v) else s
+
+def liveInOf (func : IrFunc) (pc out : Nat) : Nat :=
+  let inst := arrGetD func.insts pc .fence
+  let out := if inst.defV.isSome then setErase out inst.defV.idx else out
+  (inst.uses func.callArgs).foldl (fun s v => setInsert s v.idx) out
+
+def livePass (func : IrFunc) (labels : Array Nat) (live : Array Nat) : Array Nat :=
+  func.insts.size.fold (fun k _ live =>
+    let pc := func.insts.size - 1 - k
+    aset live pc ((successors func labels pc).foldl (fun s t => s ||| liveInOf func t (arrGetD live t 0)) 0)) live
+
+def liveGo (func : IrFunc) (labels : Array Nat) : Nat → Array Nat → Array Nat
+  | 0, live => live
+  | f + 1, live =>
+    let next := livePass func labels live
+    if next == live then live else liveGo func labels f next
+
+def flowOf (func : IrFunc) : Flow :=
+  let n := func.insts.size
+  let labels := labelTable func
+  { reached := reachGo func labels (4 * n + 4) [0] (arrReplicate n false)
+    liveOut := liveGo func labels (n + 2) (arrReplicate n 0) }
+
+inductive Corruption where
+  | sharedRegister
+  | missedCallClobber
+  | missedShiftClobber
+  | missedVectorClobber
+  | sharedSlot
+  | misplacedSlot
+  | unsavedRegister
+  deriving BEq, Repr
+
+def Corruption.all : List Corruption :=
+  [.sharedRegister, .missedCallClobber, .missedShiftClobber, .missedVectorClobber, .sharedSlot, .misplacedSlot, .unsavedRegister]
+
+def Corruption.describe : Corruption → String
+  | .sharedRegister => "two live values in one register"
+  | .missedCallClobber => "value kept in a register that a call destroys"
+  | .missedShiftClobber => "value kept in the register that a shift destroys"
+  | .missedVectorClobber => "vector or mask value kept in a register across a call"
+  | .sharedSlot => "spilled value in another live value's slot"
+  | .misplacedSlot => "spill slot outside the frame, misaligned or over stack data"
+  | .unsavedRegister => "callee-saved register used but not saved"
+
+def moveTo (a : Allocation) (v : Nat) (l : Loc) : Allocation := { a with locs := aset a.locs v l }
+
+def corruptAt (rc : Option RtStubs) (func : IrFunc) (a : Allocation) (out pc : Nat) : Array (Corruption × Allocation) := Id.run do
+  let inst := arrGetD func.insts pc .fence
+  let d := inst.defV
+  let unused (r : UInt8) : Bool := !a.locs.contains (.reg r)
+  let cls (v : Nat) : RegClass := arrGetD func.vregClasses v .gpr
+  let mut found : Array (Corruption × Allocation) := #[]
+  for w in [0:func.nVRegs] do
+    if setMember out w && !(d.isSome && d.idx == w) then
+      if d.isSome && cls w == cls d.idx then
+        let l := arrGetD a.locs w (.spill 0)
+        found := found.push (if l matches .reg _ then .sharedRegister else .sharedSlot, moveTo a d.idx l)
+      if cls w == .gpr then
+        let destroyed : List UInt8 := if isCallClobber rc inst then [1, 6, 7, 8, 9, 10] else if isScratchClob inst then [1] else []
+        let kind : Corruption := if isCallClobber rc inst then .missedCallClobber else .missedShiftClobber
+        for r in destroyed.filter fun r => unused r || kind == .missedShiftClobber do found := found.push (kind, moveTo a w (.reg r))
+      else if isVecClobber inst && !isRcCall rc inst then
+        found := found.push (.missedVectorClobber, moveTo a w (.reg 3))
+  return found
+
+def corruptWhole (func : IrFunc) (a : Allocation) (flow : Flow) : Array (Corruption × Allocation) := Id.run do
+  let mut found : Array (Corruption × Allocation) := #[]
+  let mut touched := 0
+  for pc in [0:func.insts.size] do
+    if arrGetD flow.reached pc false then
+      let inst := arrGetD func.insts pc .fence
+      if inst.defV.isSome then touched := setInsert touched inst.defV.idx
+      touched := (inst.uses func.callArgs).foldl (fun s v => setInsert s v.idx) touched
+  for v in [0:func.nVRegs] do
+    if setMember touched v then
+      match arrGetD a.locs v (.reg 0) with
+      | .spill o =>
+        for bad in [a.frameBytes, o + 4] do found := found.push (.misplacedSlot, moveTo a v (.spill bad))
+        if func.slotBase ≥ 8 then found := found.push (.misplacedSlot, moveTo a v (.spill (func.slotBase - 8)))
+      | .reg r =>
+        if arrGetD func.vregClasses v .gpr == .gpr && a.usedCalleeGprs.contains r then
+          found := found.push (.unsavedRegister, { a with usedCalleeGprs := a.usedCalleeGprs.filter (· != r) })
+  return found
+
+structure Tally where
+  tried : Array Nat := arrReplicate 7 0
+  caught : Array Nat := arrReplicate 7 0
+  accepted : Nat := 0
+  functions : Nat := 0
+  missed : Array String := #[]
+
+def Tally.add (t : Tally) (name : String) (kind : Corruption) (caught : Bool) : Tally :=
+  let i := Corruption.all.findIdx (· == kind)
+  { t with tried := amod t.tried i (· + 1), caught := if caught then amod t.caught i (· + 1) else t.caught
+           missed := if caught then t.missed else t.missed.push s!"{name}: {kind.describe}" }
+
+def corruptFunc (rc : Option RtStubs) (perKind : Nat) (t : Tally) (name : String) (func : IrFunc) : Tally := Id.run do
+  let a := allocate rc func
+  let flow := flowOf func
+  let mut t := { t with functions := t.functions + 1, accepted := t.accepted + if checkAllocation rc func a then 1 else 0 }
+  let mut counts : Array Nat := arrReplicate 7 0
+  let mut found := corruptWhole func a flow
+  for pc in [0:func.insts.size] do
+    if arrGetD flow.reached pc false then found := found ++ corruptAt rc func a (arrGetD flow.liveOut pc 0) pc
+  let stride := found.size / (perKind * 7) + 1
+  for h : i in [0:found.size] do
+    let (kind, bad) := found[i]
+    let k := Corruption.all.findIdx (· == kind)
+    if arrGetD counts k 0 < perKind && (i % stride == 0 || kind matches .missedShiftClobber | .missedVectorClobber | .misplacedSlot) then
+      counts := amod counts k (· + 1)
+      t := t.add name kind (!checkAllocation rc func bad)
+  return t
+
+def Tally.report (t : Tally) : IO Bool := do
+  IO.println s!"unchanged allocations accepted: {t.accepted}/{t.functions}"
+  for (kind, i) in Corruption.all.zipIdx do
+    IO.println s!"rejected {arrGetD t.caught i 0}/{arrGetD t.tried i 0}: {kind.describe}"
+  for m in t.missed.toList.take 10 do IO.println s!"MISSED {m}"
+  return t.accepted == t.functions && t.missed.isEmpty
+
+def vectorsAcrossCall : IrFunc :=
+  let b : Builder := {}
+  let (p, b) := b.param .i64
+  let (v0, b) := b.alloc .v64u8
+  let b := b.emit (.un v0 .vsplat64U8 p)
+  let (v1, b) := b.alloc .v64u8
+  let b := b.emit (.load v1 .v64U8 { base := p })
+  let (k, b) := b.alloc .k64
+  let b := b.emit (.vcmpEq64U8 k v0 v1)
+  let b := b.callVoid 1 #[p]
+  let (k2, b) := b.alloc .k64
+  let b := b.emit (.vcmpEq64U8 k2 v1 v0)
+  let (m1, b) := b.alloc .i64
+  let b := b.emit (.un m1 .kToI64 k)
+  let (m2, b) := b.alloc .i64
+  let b := b.emit (.un m2 .kpopcnt k2)
+  let (x, b) := b.ibin .shl m1 m2
+  let (y, b) := b.ibin .add x p
+  (b.ret y).finish .i64
+
+def valueAcrossShift : IrFunc := mainOf fun argc b =>
+  let (x, b) := b.ibinImm .add argc 2
+  let (y, b) := b.ibin .shl argc x
+  let (z, b) := b.ibin .add y x
+  b.ret z
+
+def endingCode : Ending → String
+  | .outcome o => s!"{repr o}"
+  | .impossible => "impossible"
+  | .unsupported n => s!"unsupported {n}"
+  | .running => "running"
+
+def runBoth (l : Loaded) (limit : Nat) : String × String :=
+  let choices := (Array.range 8).map fun i => choiceFor l.placement l.launch.memory.stackLow i
+  (endingCode (runWith l (virtualFiles l.placement.program) choices {} limit).ending,
+   endingCode (runWith l (locatedFiles l.placement) choices {} limit).ending)
+
+def runBinary (dir : String) (name : String) (lm : Martel.LeanIr.LoweredModule) : IO (Except String (UInt32 × String)) := do
+  match Martel.Emit.emitProgram lm.funcs lm.order lm.nRt lm.mainId 3 (some lm.rtStubsVal) lm.rodata lm.bssLen lm.mainStack lm.names with
+  | .error e => return .error e
+  | .ok (code, entry, _) =>
+    let path := s!"{dir}/{name}"
+    Martel.Elf.writeElf64 path code entry lm.rodata lm.bssLen
+    let out ← IO.Process.output { cmd := "timeout", args := #["1", path] }
+    return .ok (out.exitCode, out.stderr)
+
+def testEnding (dir name : String) (funcs : Array IrFunc) (limit : Nat) (want : String) (code : UInt32) (message : String) : IO Bool := do
+  let lm := moduleOf funcs
+  match load lm [name] [] 65536 with
+  | .error e => IO.println s!"FAIL {name}: {e}"; return false
+  | .ok l =>
+    let (v, a) := runBoth l limit
+    match ← runBinary dir name lm with
+    | .error e => IO.println s!"FAIL {name}: {e}"; return false
+    | .ok (rc, err) =>
+      let ok := v == want && a == want && rc == code && err == message
+      IO.println s!"{if ok then "ok" else "FAIL"} {name}: meaning {v}, allocated {a}, binary exit {rc} {repr err}"
+      return ok
+
+def testCorruptRun : IO Bool := do
+  match load (moduleOf crowdedCall) ["crowded"] [] 65536 with
+  | .error e => IO.println s!"FAIL {e}"; return false
+  | .ok l =>
+    let func := arrGetD crowdedCall 0 {}
+    let a := arrGetD l.placement.allocations 0 default
+    let flow := flowOf func
+    let (want, got) := runBoth l 10000
+    let mut ok := want == got
+    IO.println s!"{if ok then "ok" else "FAIL"} crowded call: meaning {want}, allocated {got}"
+    let mut found := corruptWhole func a flow
+    for pc in [0:func.insts.size] do found := found ++ corruptAt l.placement.program.rc func a (arrGetD flow.liveOut pc 0) pc
+    for kind in [Corruption.sharedRegister, .missedCallClobber, .sharedSlot, .misplacedSlot] do
+      let some (_, bad) := found.find? fun (k, bad) =>
+          k == kind && (runBoth { l with placement := { l.placement with allocations := aset l.placement.allocations 0 bad } } 10000).2 != want
+        | IO.println s!"FAIL no run goes wrong with: {kind.describe}"; ok := false
+      let (_, wrong) := runBoth { l with placement := { l.placement with allocations := aset l.placement.allocations 0 bad } } 10000
+      let caught := !checkAllocation l.placement.program.rc func bad
+      let message := rejectionMessage l.placement.program.rc func bad 0 "test0"
+      ok := ok && caught
+      IO.println s!"{if caught then "ok" else "FAIL"} {kind.describe}: runs to {wrong}; {message}"
+    return ok
+
+def selfTest (dir : String) (lirs : List String) : IO UInt32 := do
+  IO.FS.createDirAll dir
+  let mut ok := true
+  ok := (← testEnding dir "refused-mmap" refusedMmap 1000 (endingCode (.outcome (.exhausted .memory))) 1 Martel.Emit.outOfMemoryMessage) && ok
+  ok := (← testEnding dir "divide-by-zero" divideByZero 1000 (endingCode (.outcome (.trapped .divide))) 136 "") && ok
+  ok := (← testEnding dir "endless-loop" endlessLoop 1000000 "running" 124 "") && ok
+  ok := (← testEnding dir "endless-recursion" endlessRecursion 1000000 (endingCode (.outcome (.exhausted .stack))) 139 "") && ok
+  ok := (← testCorruptRun) && ok
+  let mut t : Tally := {}
+  for (f, i) in (crowdedCall ++ #[vectorsAcrossCall, valueAcrossShift]).zipIdx do t := corruptFunc none 1000 t s!"test{i}" f
+  ok := (← t.report) && ok
+  for lir in lirs do
+    match ← lowerFile { lir, hooks := true } with
+    | .error e => IO.println s!"FAIL {lir}: {e}"; ok := false
+    | .ok lm =>
+      let whole := lm.order.foldl (fun t i =>
+        let func := arrGetD lm.funcs i {}
+        if func.insts.size ≤ 400 then corruptFunc (some lm.rtStubsVal) 4 t (arrGetD lm.names i "") func else t) {}
+      IO.println lir
+      ok := (← whole.report) && ok
+  IO.println (if ok then "semantics self-test passed" else "SEMANTICS SELF-TEST FAILED")
+  return if ok then 0 else 1
+
 end Martel.SemanticsRun
 
 def main (args : List String) : IO UInt32 := do
+  if let "selftest" :: dir :: lirs := args then return ← Martel.SemanticsRun.selfTest dir lirs
   match Martel.SemanticsRun.parseOptions {} args with
   | .ok o =>
     if o.lir.isEmpty then
-      IO.eprintln "usage: martel-semantics <in.lir> [--allocated] [--auto-hooks] [--seed N] [--steps N] [--memory BYTES] [--stack BYTES] [--env K=V] [--verbose] [-- args...]"
+      IO.eprintln "usage: martel-semantics <in.lir> [--allocated] [--auto-hooks] [--seed N] [--steps N] [--memory BYTES] [--stack BYTES] [--env K=V] [--verbose] [-- args...]\n       martel-semantics selftest DIR [in.lir...]"
       return 2
     Martel.SemanticsRun.execute o
   | .error e =>
