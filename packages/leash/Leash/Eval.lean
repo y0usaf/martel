@@ -1387,6 +1387,19 @@ def parseKillSig (spec : String) : Option (String × Nat) :=
   | "TSTP" | "20" => some ("TSTP", 20)
   | _ => none
 
+def parseKillArgs : List String → Except String (Nat × List String)
+  | "-s" :: name :: rest | "-n" :: name :: rest => signalled name rest
+  | "--" :: rest => .ok (15, rest)
+  | first :: rest =>
+    if first.startsWith "-" then signalled (first.drop 1).toString rest else .ok (15, first :: rest)
+  | [] => .ok (15, [])
+where
+  signalled (name : String) (rest : List String) : Except String (Nat × List String) :=
+    let targets := match rest with | "--" :: r => r | r => r
+    match (parseKillSig name).map (·.2) <|> name.toNat?.filter (· ≤ 64) with
+    | some sig => .ok (sig, targets)
+    | none => .error s!"kill: {name}: invalid signal specification"
+
 def pad3 (n : Nat) : String :=
   if n < 10 then s!"00{n}"
   else if n < 100 then s!"0{n}"
@@ -4320,18 +4333,10 @@ def evalArgvFuel (fuel : Nat) (s : ReplState) (cmdEnv : List (String × String))
             let code := Leash.ShellArith.arithExitCode v
             pure (st, { ok := code == 0, exitCode := code, stdout := "", stderr := "" })
         | "kill", kargs =>
-          match kargs with
-          | [] => pure (s, errRes "kill: usage: kill [-sig] pid|%job ..." 2)
-          | _ =>
-            let (_, sigNum, targets) :=
-              match kargs with
-              | first :: rest =>
-                if first.startsWith "-" then
-                  match parseKillSig first with
-                  | some (sn, num) => (sn, num, rest)
-                  | none => ("TERM", 15, kargs)
-                else ("TERM", 15, kargs)
-              | [] => ("TERM", 15, [])
+          match parseKillArgs kargs with
+          | .error e => pure (s, errRes e)
+          | .ok (_, []) => pure (s, errRes "kill: usage: kill [-s sig | -sig] pid|%job ..." 2)
+          | .ok (sigNum, targets) =>
             let mut st ← settleJobs s
             let mut allOk := true
             let mut errAcc := ""
@@ -4348,9 +4353,10 @@ def evalArgvFuel (fuel : Nat) (s : ReplState) (cmdEnv : List (String × String))
                 else if sigNum == 18 then
                   st := updateJobStatus st j.id .running
               | none =>
-                match tgt.toNat? with
+                match tgt.toInt? with
                 | some pid =>
-                  if !(← sendSignal (USize.ofNat pid) sigNum) then
+                  let target := USize.ofNat pid.natAbs
+                  if !(← sendSignal (if pid < 0 then 0 - target else target) sigNum) then
                     allOk := false
                     errAcc := errAcc ++ s!"kill: ({pid}): No such process\n"
                 | none =>

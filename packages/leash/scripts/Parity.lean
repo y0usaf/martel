@@ -281,7 +281,17 @@ def lateCheck (shell : String) (base : System.FilePath) : IO Bool := do
   let _ ← child.wait
   pure ((out.splitOn "\"stdout\":\"late\\nnow\\n\"").length == 2 && (out.splitOn "nosuchcmd: not found").length == 2)
 
-def allCases : List (String × String) := cases ++ jobCases ++ loopCases ++ arithCases
+def hashCases : List (String × String) :=
+  [ ("hash in substitution", "f=p/x; set -- a b; echo $(echo ${f#p/} ${f##*/} ${#f} $# x#y ${f/#p/q} $((16#ff)) a\\ #b)"),
+    ("hash in nested substitution", "f=p/x; for i in 1 2; do d=$(echo $(echo ${f#p/}) | cat); echo \"$i $d\"; done"),
+    ("comment in substitution", "echo $(echo a # it's ) not the end\necho b;# \"\n# (\necho c)") ]
+
+def killCases : List (String × String) :=
+  [ ("kill forms", "for a in '-s TERM' '-n 15' '-TERM --' '--' '-15'; do sleep 9 & p=$!; kill $a $p; wait $p; echo \"$a $?\"; done"),
+    ("kill process group", "for a in '-TERM' '-s KILL --' '--'; do setsid sleep 9 & p=$!; sleep 0.2; kill $a -$p; wait $p; echo \"$a $?\"; done"),
+    ("kill refuses unknown signals", "sleep 0.3 & p=$!; kill -NOPE $p 2>/dev/null; echo $?; kill -s NOPE $p 2>/dev/null; echo $?; wait $p; echo $?") ]
+
+def allCases : List (String × String) := cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases
 
 def interruptCases : List (String × String × String) :=
   [ ("external command", "sleep @", "130"),

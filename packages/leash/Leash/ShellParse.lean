@@ -813,6 +813,9 @@ def toggleDqHead : List Bool → List Bool
   | [] => [true]
   | q :: rest => (!q) :: rest
 
+def startsWord (start : Nat) (s : PSt) : Bool :=
+  s.pos ≤ start || " \t\n;&|(<>".contains (s.cs[s.pos - 1]?.getD ' ')
+
 def scanCmdSubBody (st : PSt) : Except SynErr (String × PSt) :=
   let start := st.pos
   let rec go : Nat → PSt → List Bool → List (String × Bool) → Except SynErr (String × PSt)
@@ -831,7 +834,7 @@ def scanCmdSubBody (st : PSt) : Except SynErr (String × PSt) :=
       if pPeekAt s 1 == none then
         .error { pos := s.pos, msg := "trailing backslash in $(...)", incomplete := true }
       else
-        go f (pAdv s 2) stack hdQ
+        go f (pAdv s (if pPeekAt s 2 == some '#' then 3 else 2)) stack hdQ
     | some '\'' =>
       if inDq then
         go f (pAdv s) stack hdQ
@@ -849,7 +852,7 @@ def scanCmdSubBody (st : PSt) : Except SynErr (String × PSt) :=
     | some '"' =>
       go f (pAdv s) (toggleDqHead stack) hdQ
     | some '#' =>
-      if !inDq then
+      if !inDq && startsWord start s then
         go f (pSkipComment (pAdv s)) stack hdQ
       else
         go f (pAdv s) stack hdQ
