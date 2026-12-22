@@ -132,6 +132,27 @@ lake env lean --run packages/leash/scripts/Parity.lean /path/to/leash
 lake -d packages/tsp env lean --run packages/tsp/scripts/Oracle.lean /path/to/tern/sdk/python/src
 ```
 
+### Check that the code that runs carries its promises
+
+`martel check` runs `packages/martel/scripts/Promises.lean` once per package. It starts at the real `main` of each program (and at every `@[export]`), follows every call, and asks of each definition of ours that it reaches for one of these:
+
+- **A promise in its type:** the result type contains `{x // P x}` and `P` mentions `x`.
+- **A theorem beside it:** in the same file, the conclusion mentions that same definition applied to something the theorem holds for in general, and the proof is not just `rfl`.
+- **Cover from its callers:** every caller is in the same file and has a promise.
+- **A written reason:** `unproven Some.name | why` or `module Some.Module | why` in the package's `scripts/Reasons.lean`. This is refused for anything that writes, deletes, starts a program or calls the operating system directly, itself or through what it calls.
+- **A line in `scripts/Gaps.lean`:** what was unproven when the check was introduced. A line that is no longer needed fails the check, and so does a line added after the file was first committed.
+
+`sorry`, a new axiom, `partial`, `unsafe`, `implemented_by` and `extern` each need their own line, for example `extern Posix.read | why`.
+
+What it cannot catch:
+
+- A promise that is true but says little, or that only repeats the code. A person has to read the promises.
+- A theorem that needs so much to be true first that it never applies.
+- A listed gap whose code changed. The list holds names, not contents.
+- Which parsers and core logic other tools rely on, and which code handles secrets. It only recognises writing, deleting, starting programs and direct system calls.
+- Code no program reaches, bugs in Lean itself, in `martel` or in the operating system.
+- Growth of a gap list when the Git history is missing, or when it happens inside a merge commit.
+
 ### Build OS images & run all 7 verification gates
 
 ```sh

@@ -903,6 +903,21 @@ def inventoryWorkspaceFiles (rootDir : String) : IO (Except String (Array String
       | .error e => return .error e
     return .ok (ws.mods.map (·.filePath))
 
+def promiseSpecs (ws : Workspace) : Array (String × String) :=
+  ws.pkgs.filterMap fun pkg =>
+    let mains := (ws.targets.filter (·.pkgName == pkg.name)).map (fun t => String.intercalate "+" t.entryMods.toList)
+    if mains.isEmpty then none
+    else some (pkg.dir, String.intercalate ";"
+      [pkg.name, ".", String.intercalate "," pkg.roots.toList, String.intercalate "," mains.toList])
+
+theorem promiseSpecs_skips_no_program (ws : Workspace) (pkg : PkgInfo) (t : TargetSpec)
+    (hp : pkg ∈ ws.pkgs) (ht : t ∈ ws.targets) (h : t.pkgName = pkg.name) :
+    ∃ spec, (pkg.dir, spec) ∈ promiseSpecs ws := by
+  have ne : ((ws.targets.filter (·.pkgName == pkg.name)).map
+      (fun t => String.intercalate "+" t.entryMods.toList)).isEmpty = false := by
+    exact Array.isEmpty_eq_false_iff_exists_mem.mpr ⟨_, Array.mem_map_of_mem (Array.mem_filter.mpr ⟨ht, by simp [h]⟩)⟩
+  exact ⟨_, Array.mem_filterMap.mpr ⟨pkg, hp, by simp only [ne]; rfl⟩⟩
+
 def runCheck (args : List String) : IO UInt32 := do
   let cfg ← match parseBuildConfig {} args with
     | .ok c => pure c
@@ -987,6 +1002,13 @@ def runCheck (args : List String) : IO UInt32 := do
     ("LEAN_PATH", some leanPath),
     ("LEAN_SYSROOT", some leanEnv.sysroot)
   ]
+  let tpa ← IO.monoNanosNow
+  let promiseTasks ←
+    if let some pkg := frozenPkg then
+      let promiseScript ← resolveAbsPath (joinPath pkg.dir "scripts/Promises.lean")
+      (promiseSpecs ws).mapM fun (dir, spec) =>
+        IO.asTask (runCmdCapture "lean" #[promiseScript] (some dir) (env.push ("PROMISES", some spec))) .dedicated
+    else pure #[]
   if let some pkg := frozenPkg then
     let tca ← IO.monoNanosNow
     let res ← runCmdCapture "lean" #["scripts/FrozenClosure.lean"] (some pkg.dir) env
@@ -997,6 +1019,20 @@ def runCheck (args : List String) : IO UInt32 := do
       failures := failures + 1
       IO.println s!"  FAIL frozen closure (rc={res.rc}) [{elapsedUs tca tcb} µs]"
       IO.eprintln (res.out ++ res.err)
+  if !promiseTasks.isEmpty then
+    let mut bad : Nat := 0
+    let mut lines : Array String := #[]
+    for task in promiseTasks do
+      let res ← IO.ofExcept (← IO.wait task)
+      lines := lines ++ ((res.out ++ res.err).splitOn "\n").toArray.filter (!strIsEmpty ·)
+      if res.rc != 0 then bad := bad + 1
+    let tpb ← IO.monoNanosNow
+    if bad == 0 then
+      IO.println s!"  ok   promises on every reached definition ({promiseTasks.size} packages) [{elapsedUs tpa tpb} µs]"
+    else
+      failures := failures + 1
+      IO.println s!"  FAIL promises ({bad} packages) [{elapsedUs tpa tpb} µs]"
+    for l in lines do IO.println s!"    {l}"
   let t5a ← IO.monoNanosNow
   let axTasks ← ws.axiomScripts.mapM fun (pkgDir, relScript) =>
     IO.asTask (runCmdCapture "lean" #[relScript] (some pkgDir) env) .dedicated
