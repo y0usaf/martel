@@ -690,13 +690,22 @@ inductive Follows (cx : Ctx) (cut : Prop) : Nat → Place → Bool → AState �
 
 abbrev Follows.Of (cx : Ctx) (n : Nat) (p : Place) (d : Bool) (vs : AState) (ts : List Tok) := {out : Res // Follows cx True n p d vs ts out}
 
-theorem Follows.firstThen {cx : Ctx} {cut : Prop} {n : Nat} {L : Level} {d : Bool} {vs : AState} {ts : List Tok} {left : Res}
+@[inline] def onward (left : Res) (k : Num × AState × List Tok → Res) : Res :=
+  match left with
+  | .ok (_, _, []) | .error _ => left
+  | .ok p => k p
+
+theorem Follows.firstOn {cx : Ctx} {cut : Prop} {n : Nat} {L : Level} {d : Bool} {vs : AState} {ts : List Tok} {left : Res}
     {k : Num × AState × List Tok → Res} (hL : L.leftToRight = true) (h : Follows cx cut n (.whole L.tighter) d vs ts left)
     (hk : ∀ l vs1 rest, Follows cx cut n (.after L l) d vs1 rest (k (l, vs1, rest))) :
-    Follows cx cut (n + 1) (.whole L) d vs ts (left >>= k) := by
+    Follows cx cut (n + 1) (.whole L) d vs ts (onward left k) := by
   match left, h with
   | .error _, h => exact .firstFails hL h
-  | .ok (l, vs1, rest), h => exact .first hL h (hk l vs1 rest)
+  | .ok (l, vs1, t :: rest), h => exact .first hL h (hk l vs1 (t :: rest))
+  | .ok (l, vs1, []), h =>
+    cases n with
+    | zero => cases h
+    | succ => exact .first hL h (.done rfl)
 
 theorem Follows.stepThen {cx : Ctx} {cut : Prop} {n : Nat} {L : Level} {d : Bool} {vs : AState} {t : Tok} {tl : List Tok} {l : Num} {right : Res}
     {k : Num × AState × List Tok → Res} {op : BinOp} (hop : opAt L t = some op)
@@ -882,10 +891,8 @@ mutual
 def pCommaF (cx : Ctx) : (n : Nat) → (d : Bool) → (vs : AState) → (ts : List Tok) → Follows.Of cx n (.whole .comma) d vs ts
   | 0, _, _, _ => ⟨_, .tooLong trivial⟩
   | f + 1, doEval, vars, ts =>
-    ⟨do
-      let (lhs, vars1, rest) ← (pAssignF cx f doEval vars ts).1
-      (pCommaT cx f doEval lhs vars1 rest).1,
-    .firstThen rfl (pAssignF cx f doEval vars ts).2 fun l vs1 rest => (pCommaT cx f doEval l vs1 rest).2⟩
+    ⟨onward (pAssignF cx f doEval vars ts).1 fun (lhs, vars1, rest) => (pCommaT cx f doEval lhs vars1 rest).1,
+    .firstOn rfl (pAssignF cx f doEval vars ts).2 fun l vs1 rest => (pCommaT cx f doEval l vs1 rest).2⟩
 termination_by structural n => n
 
 def pCommaT (cx : Ctx) : (n : Nat) → (d : Bool) → (l : Num) → (vs : AState) → (ts : List Tok) → Follows.Of cx n (.after .comma l) d vs ts
@@ -948,10 +955,8 @@ termination_by structural n => n
 def pOrF (cx : Ctx) : (n : Nat) → (d : Bool) → (vs : AState) → (ts : List Tok) → Follows.Of cx n (.whole .or) d vs ts
   | 0, _, _, _ => ⟨_, .tooLong trivial⟩
   | f + 1, doEval, vars, ts =>
-    ⟨do
-      let (lhs, vars1, rest) ← (pAndF cx f doEval vars ts).1
-      (pOrT cx f doEval lhs vars1 rest).1,
-    .firstThen rfl (pAndF cx f doEval vars ts).2 fun l vs1 rest => (pOrT cx f doEval l vs1 rest).2⟩
+    ⟨onward (pAndF cx f doEval vars ts).1 fun (lhs, vars1, rest) => (pOrT cx f doEval lhs vars1 rest).1,
+    .firstOn rfl (pAndF cx f doEval vars ts).2 fun l vs1 rest => (pOrT cx f doEval l vs1 rest).2⟩
 termination_by structural n => n
 
 def pOrT (cx : Ctx) : (n : Nat) → (d : Bool) → (l : Num) → (vs : AState) → (ts : List Tok) → Follows.Of cx n (.after .or l) d vs ts
@@ -971,10 +976,8 @@ termination_by structural n => n
 def pAndF (cx : Ctx) : (n : Nat) → (d : Bool) → (vs : AState) → (ts : List Tok) → Follows.Of cx n (.whole .and) d vs ts
   | 0, _, _, _ => ⟨_, .tooLong trivial⟩
   | f + 1, doEval, vars, ts =>
-    ⟨do
-      let (lhs, vars1, rest) ← (pBitOrF cx f doEval vars ts).1
-      (pAndT cx f doEval lhs vars1 rest).1,
-    .firstThen rfl (pBitOrF cx f doEval vars ts).2 fun l vs1 rest => (pAndT cx f doEval l vs1 rest).2⟩
+    ⟨onward (pBitOrF cx f doEval vars ts).1 fun (lhs, vars1, rest) => (pAndT cx f doEval lhs vars1 rest).1,
+    .firstOn rfl (pBitOrF cx f doEval vars ts).2 fun l vs1 rest => (pAndT cx f doEval l vs1 rest).2⟩
 termination_by structural n => n
 
 def pAndT (cx : Ctx) : (n : Nat) → (d : Bool) → (l : Num) → (vs : AState) → (ts : List Tok) → Follows.Of cx n (.after .and l) d vs ts
@@ -994,10 +997,8 @@ termination_by structural n => n
 def pBitOrF (cx : Ctx) : (n : Nat) → (d : Bool) → (vs : AState) → (ts : List Tok) → Follows.Of cx n (.whole .bitOr) d vs ts
   | 0, _, _, _ => ⟨_, .tooLong trivial⟩
   | f + 1, doEval, vars, ts =>
-    ⟨do
-      let (lhs, vars1, rest) ← (pBitXorF cx f doEval vars ts).1
-      (pBitOrT cx f doEval lhs vars1 rest).1,
-    .firstThen rfl (pBitXorF cx f doEval vars ts).2 fun l vs1 rest => (pBitOrT cx f doEval l vs1 rest).2⟩
+    ⟨onward (pBitXorF cx f doEval vars ts).1 fun (lhs, vars1, rest) => (pBitOrT cx f doEval lhs vars1 rest).1,
+    .firstOn rfl (pBitXorF cx f doEval vars ts).2 fun l vs1 rest => (pBitOrT cx f doEval l vs1 rest).2⟩
 termination_by structural n => n
 
 def pBitOrT (cx : Ctx) : (n : Nat) → (d : Bool) → (l : Num) → (vs : AState) → (ts : List Tok) → Follows.Of cx n (.after .bitOr l) d vs ts
@@ -1017,10 +1018,8 @@ termination_by structural n => n
 def pBitXorF (cx : Ctx) : (n : Nat) → (d : Bool) → (vs : AState) → (ts : List Tok) → Follows.Of cx n (.whole .bitXor) d vs ts
   | 0, _, _, _ => ⟨_, .tooLong trivial⟩
   | f + 1, doEval, vars, ts =>
-    ⟨do
-      let (lhs, vars1, rest) ← (pBitAndF cx f doEval vars ts).1
-      (pBitXorT cx f doEval lhs vars1 rest).1,
-    .firstThen rfl (pBitAndF cx f doEval vars ts).2 fun l vs1 rest => (pBitXorT cx f doEval l vs1 rest).2⟩
+    ⟨onward (pBitAndF cx f doEval vars ts).1 fun (lhs, vars1, rest) => (pBitXorT cx f doEval lhs vars1 rest).1,
+    .firstOn rfl (pBitAndF cx f doEval vars ts).2 fun l vs1 rest => (pBitXorT cx f doEval l vs1 rest).2⟩
 termination_by structural n => n
 
 def pBitXorT (cx : Ctx) : (n : Nat) → (d : Bool) → (l : Num) → (vs : AState) → (ts : List Tok) → Follows.Of cx n (.after .bitXor l) d vs ts
@@ -1040,10 +1039,8 @@ termination_by structural n => n
 def pBitAndF (cx : Ctx) : (n : Nat) → (d : Bool) → (vs : AState) → (ts : List Tok) → Follows.Of cx n (.whole .bitAnd) d vs ts
   | 0, _, _, _ => ⟨_, .tooLong trivial⟩
   | f + 1, doEval, vars, ts =>
-    ⟨do
-      let (lhs, vars1, rest) ← (pEqF cx f doEval vars ts).1
-      (pBitAndT cx f doEval lhs vars1 rest).1,
-    .firstThen rfl (pEqF cx f doEval vars ts).2 fun l vs1 rest => (pBitAndT cx f doEval l vs1 rest).2⟩
+    ⟨onward (pEqF cx f doEval vars ts).1 fun (lhs, vars1, rest) => (pBitAndT cx f doEval lhs vars1 rest).1,
+    .firstOn rfl (pEqF cx f doEval vars ts).2 fun l vs1 rest => (pBitAndT cx f doEval l vs1 rest).2⟩
 termination_by structural n => n
 
 def pBitAndT (cx : Ctx) : (n : Nat) → (d : Bool) → (l : Num) → (vs : AState) → (ts : List Tok) → Follows.Of cx n (.after .bitAnd l) d vs ts
@@ -1063,10 +1060,8 @@ termination_by structural n => n
 def pEqF (cx : Ctx) : (n : Nat) → (d : Bool) → (vs : AState) → (ts : List Tok) → Follows.Of cx n (.whole .eq) d vs ts
   | 0, _, _, _ => ⟨_, .tooLong trivial⟩
   | f + 1, doEval, vars, ts =>
-    ⟨do
-      let (lhs, vars1, rest) ← (pRelF cx f doEval vars ts).1
-      (pEqT cx f doEval lhs vars1 rest).1,
-    .firstThen rfl (pRelF cx f doEval vars ts).2 fun l vs1 rest => (pEqT cx f doEval l vs1 rest).2⟩
+    ⟨onward (pRelF cx f doEval vars ts).1 fun (lhs, vars1, rest) => (pEqT cx f doEval lhs vars1 rest).1,
+    .firstOn rfl (pRelF cx f doEval vars ts).2 fun l vs1 rest => (pEqT cx f doEval l vs1 rest).2⟩
 termination_by structural n => n
 
 def pEqT (cx : Ctx) : (n : Nat) → (d : Bool) → (l : Num) → (vs : AState) → (ts : List Tok) → Follows.Of cx n (.after .eq l) d vs ts
@@ -1090,10 +1085,8 @@ termination_by structural n => n
 def pRelF (cx : Ctx) : (n : Nat) → (d : Bool) → (vs : AState) → (ts : List Tok) → Follows.Of cx n (.whole .rel) d vs ts
   | 0, _, _, _ => ⟨_, .tooLong trivial⟩
   | f + 1, doEval, vars, ts =>
-    ⟨do
-      let (lhs, vars1, rest) ← (pShiftF cx f doEval vars ts).1
-      (pRelT cx f doEval lhs vars1 rest).1,
-    .firstThen rfl (pShiftF cx f doEval vars ts).2 fun l vs1 rest => (pRelT cx f doEval l vs1 rest).2⟩
+    ⟨onward (pShiftF cx f doEval vars ts).1 fun (lhs, vars1, rest) => (pRelT cx f doEval lhs vars1 rest).1,
+    .firstOn rfl (pShiftF cx f doEval vars ts).2 fun l vs1 rest => (pRelT cx f doEval l vs1 rest).2⟩
 termination_by structural n => n
 
 def pRelT (cx : Ctx) : (n : Nat) → (d : Bool) → (l : Num) → (vs : AState) → (ts : List Tok) → Follows.Of cx n (.after .rel l) d vs ts
@@ -1125,10 +1118,8 @@ termination_by structural n => n
 def pShiftF (cx : Ctx) : (n : Nat) → (d : Bool) → (vs : AState) → (ts : List Tok) → Follows.Of cx n (.whole .shift) d vs ts
   | 0, _, _, _ => ⟨_, .tooLong trivial⟩
   | f + 1, doEval, vars, ts =>
-    ⟨do
-      let (lhs, vars1, rest) ← (pAddF cx f doEval vars ts).1
-      (pShiftT cx f doEval lhs vars1 rest).1,
-    .firstThen rfl (pAddF cx f doEval vars ts).2 fun l vs1 rest => (pShiftT cx f doEval l vs1 rest).2⟩
+    ⟨onward (pAddF cx f doEval vars ts).1 fun (lhs, vars1, rest) => (pShiftT cx f doEval lhs vars1 rest).1,
+    .firstOn rfl (pAddF cx f doEval vars ts).2 fun l vs1 rest => (pShiftT cx f doEval l vs1 rest).2⟩
 termination_by structural n => n
 
 def pShiftT (cx : Ctx) : (n : Nat) → (d : Bool) → (l : Num) → (vs : AState) → (ts : List Tok) → Follows.Of cx n (.after .shift l) d vs ts
@@ -1152,10 +1143,8 @@ termination_by structural n => n
 def pAddF (cx : Ctx) : (n : Nat) → (d : Bool) → (vs : AState) → (ts : List Tok) → Follows.Of cx n (.whole .add) d vs ts
   | 0, _, _, _ => ⟨_, .tooLong trivial⟩
   | f + 1, doEval, vars, ts =>
-    ⟨do
-      let (lhs, vars1, rest) ← (pMulF cx f doEval vars ts).1
-      (pAddT cx f doEval lhs vars1 rest).1,
-    .firstThen rfl (pMulF cx f doEval vars ts).2 fun l vs1 rest => (pAddT cx f doEval l vs1 rest).2⟩
+    ⟨onward (pMulF cx f doEval vars ts).1 fun (lhs, vars1, rest) => (pAddT cx f doEval lhs vars1 rest).1,
+    .firstOn rfl (pMulF cx f doEval vars ts).2 fun l vs1 rest => (pAddT cx f doEval l vs1 rest).2⟩
 termination_by structural n => n
 
 def pAddT (cx : Ctx) : (n : Nat) → (d : Bool) → (l : Num) → (vs : AState) → (ts : List Tok) → Follows.Of cx n (.after .add l) d vs ts
@@ -1179,10 +1168,8 @@ termination_by structural n => n
 def pMulF (cx : Ctx) : (n : Nat) → (d : Bool) → (vs : AState) → (ts : List Tok) → Follows.Of cx n (.whole .mul) d vs ts
   | 0, _, _, _ => ⟨_, .tooLong trivial⟩
   | f + 1, doEval, vars, ts =>
-    ⟨do
-      let (lhs, vars1, rest) ← (pPowF cx f doEval vars ts).1
-      (pMulT cx f doEval lhs vars1 rest).1,
-    .firstThen rfl (pPowF cx f doEval vars ts).2 fun l vs1 rest => (pMulT cx f doEval l vs1 rest).2⟩
+    ⟨onward (pPowF cx f doEval vars ts).1 fun (lhs, vars1, rest) => (pMulT cx f doEval lhs vars1 rest).1,
+    .firstOn rfl (pPowF cx f doEval vars ts).2 fun l vs1 rest => (pMulT cx f doEval l vs1 rest).2⟩
 termination_by structural n => n
 
 def pMulT (cx : Ctx) : (n : Nat) → (d : Bool) → (l : Num) → (vs : AState) → (ts : List Tok) → Follows.Of cx n (.after .mul l) d vs ts
