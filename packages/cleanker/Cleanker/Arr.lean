@@ -18,13 +18,22 @@ def arep (n : Nat) (v : α) : Array α :=
 def amap (f : α -> β) (a : Array α) : Array β :=
   a.foldl (fun out x => out.push (f x)) (Array.emptyWithCapacity a.size)
 
-def bytesEq (a b : ByteArray) : Bool :=
-  if a.size != b.size then false
-  else
-    let rec go : Nat → Bool
-      | 0 => true
-      | k + 1 => a.get! k == b.get! k && go k
-    go a.size
+def bytesEq (a b : ByteArray) : {r : Bool // r = true ↔ a = b} :=
+  if hs : a.size = b.size then
+    let rec go (i : Nat) (h : ∀ j, (hj : j < i) → (ha : j < a.size) → a[j] = b[j]) : {r : Bool // r = true ↔ a = b} :=
+      if hi : i < a.size then
+        if he : a[i] = b[i] then
+          go (i + 1) fun j hj ha => by
+            by_cases e : j = i
+            · subst e; exact he
+            · exact h j (by omega) ha
+        else ⟨false, by simp; rintro rfl; exact he rfl⟩
+      else ⟨true, by
+        simp only [true_iff]
+        exact ByteArray.ext_getElem hs fun j ha _ => h j (by omega) ha⟩
+    termination_by a.size - i
+    go 0 fun _ hj => absurd hj (Nat.not_lt_zero _)
+  else ⟨false, by simp; rintro rfl; exact hs rfl⟩
 
 def bmap (f : UInt8 -> UInt8) (d : ByteArray) : ByteArray :=
   let rec go : Nat → Nat → Array UInt8 → ByteArray

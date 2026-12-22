@@ -1,5 +1,6 @@
 import Cleanker.Repo
 import Cleanker.Tests
+import Cleanker.Clean
 import Cleanker.Arr
 
 namespace Cleanker.Main
@@ -79,40 +80,33 @@ def apply (repo : String) (o : Opts) : IO (Array Change) := do
   let mut lf := langFiles repo files exclude
   if !o.only.isEmpty then
     lf := (Arr.amap (fun (k, v) => (k, v.filter (onlyAbs.contains ·))) lf).filter (!·.2.isEmpty)
-  let mut edited : Array (String × String × ByteArray × Nat) := #[]
+  let mut edited : Array (Clean.Edit o.dry) := #[]
   let mut rejects : Array Change := #[]
   for (lang, fs) in lf do
-    let sp := specOf lang
-    let hot := Core.hotTable sp
-    let rare := hasRare sp
+    let hot := Read.hotTable (specOf lang)
     for f in fs do
       if doomed.contains f || !(← isFile f) then continue
       let some d ← readBytes f | continue
-      let ns := scanDataWith lang sp hot rare d
-      if ns.isEmpty && !tests then continue
-      if (String.fromUTF8? d).isNone then changes := changes.push (f, "skip-encoding", 0); continue
-      let rw := Arr.amap toRw ns
-      let (conts, attrs) := if lang == "Tsx" then jsxContainers d sp else (#[], #[])
-      let mut new := Rewrite.stripSrc d rw conts
-      if !o.dry && !Arr.bytesEq new d then
-        let br := lang != "Tsx"
-        if attrs.any (Rewrite.collapses d rw ·) || !Arr.bytesEq (codeBrackets sp d br) (codeBrackets sp new br) then
-          rejects := rejects.push (f, "REJECT_SYNTAX", ns.size); continue
-      if tests && !hold.contains f then
-        new := (Tests.stripTestBlocks (relPath f repo) (utf8 new) plan.fmap).toUTF8
-      if !Arr.bytesEq new d then edited := edited.push (lang, f, new, ns.size)
+      let alter : Option (ByteArray → ByteArray) :=
+        if tests && !hold.contains f then some fun c => (Tests.stripTestBlocks (relPath f repo) (utf8 c) plan.fmap).toUTF8
+        else if tests then some id else none
+      match Clean.judge lang hot o.dry alter d with
+      | ⟨.same, _⟩ => continue
+      | ⟨.badText, _⟩ => changes := changes.push (f, "skip-encoding", 0)
+      | ⟨.risky n, _⟩ => rejects := rejects.push (f, "REJECT_SYNTAX", n)
+      | ⟨.write new n, ok⟩ => edited := edited.push { lang, path := f, old := (· = d), new, found := n, alter, read := ⟨d, rfl⟩, fair := fun _ h => h ▸ ok }
   if o.dry then
-    for (_, f, _, n) in edited do changes := changes.push (f, "strip", n)
+    for e in edited do changes := changes.push (e.path, "strip", e.found)
   else
     let mut bad : List String := []
-    for (_, f, new, _) in edited do
-      if !(← writeBytes f new) then bad := f :: bad; changes := changes.push (f, "REJECT_IO", 0)
+    for e in edited do
+      if !(← writeBytes e.path e.new) then bad := e.path :: bad; changes := changes.push (e.path, "REJECT_IO", 0)
     changes := changes ++ rejects
-    for (lang, f, _, n) in edited do
-      if bad.contains f then continue
-      changes := changes.push (f, "strip", n)
+    for e in edited do
+      if bad.contains e.path then continue
+      changes := changes.push (e.path, "strip", e.found)
       if o.fmt then
-        if let some (c, args) ← fmtCmd lang f then let _ ← run c args
+        if let some (c, args) ← fmtCmd e.lang e.path then let _ ← run c args
   let mut mdTexts : Option (Array ByteArray) := none
   for m in files do
     if (!o.only.isEmpty && !onlyAbs.contains (joinPath repo m)) || !isMd m || inSkip m then continue
@@ -169,7 +163,7 @@ def scanAddedBlobs (blobs : List (String × String × ByteArray)) (added : List 
     let adds := ((added.find? (·.1 == f)).map (·.2)).getD []
     if adds.isEmpty then acc
     else
-      let ns := scanData lang d
+      let ns := (scanData lang d).1
       if ns.isEmpty then acc
       else
         let starts := Rewrite.lineStarts d

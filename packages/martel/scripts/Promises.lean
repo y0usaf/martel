@@ -53,6 +53,59 @@ def endsInSort : Expr → Bool
   | .sort _ => true
   | _ => false
 
+def isStatement (env : Environment) : Nat → List Expr → Expr → Bool
+  | 0, _, _ => false
+  | f + 1, ctx, .forallE _ d b _ => isStatement env f (d :: ctx) b
+  | f + 1, ctx, .mdata _ e => isStatement env f ctx e
+  | _, _, .sort _ => true
+  | f + 1, ctx, e =>
+    let endsInProp (t : Expr) : Bool := t.getForallBody.isProp
+    match e.getAppFn with
+    | .bvar i => ((ctx[i]?).map endsInProp).getD false
+    | .const n us =>
+      match env.find? n with
+      | some c =>
+        endsInProp c.type || match c with
+          | .defnInfo i => endsInSort i.type && isStatement env f ctx ((i.value.instantiateLevelParams i.levelParams us).beta e.getAppArgs)
+          | _ => false
+      | none => false
+    | _ => false
+
+def erasedArgs (env : Environment) (type : Expr) : Array Bool := Id.run do
+  let mut out := #[]
+  let mut ctx : List Expr := []
+  let mut t := type
+  while t.isForall do
+    out := out.push (isStatement env 64 ctx t.bindingDomain!)
+    ctx := t.bindingDomain! :: ctx
+    t := t.bindingBody!
+  return out
+
+def usedAtRunTime (env : Environment) (body : Expr) : Array Name := Id.run do
+  let mut names : NameSet := {}
+  let mut seen : Std.HashSet Expr := {}
+  let mut todo := #[body]
+  while h : todo.size > 0 do
+    let e := todo[todo.size - 1]
+    todo := todo.pop
+    if seen.contains e then continue
+    seen := seen.insert e
+    match e with
+    | .const n _ => names := names.insert n
+    | .app .. =>
+      let erased := match e.getAppFn with
+        | .const n _ => ((env.find? n).map fun (c : ConstantInfo) => erasedArgs env c.type).getD #[]
+        | _ => #[]
+      todo := todo.push e.getAppFn
+      let args := e.getAppArgs
+      for i in [0:args.size] do
+        unless erased[i]?.getD false do todo := todo.push args[i]!
+    | .lam _ _ b _ => todo := todo.push b
+    | .letE _ t v b _ => todo := (if isStatement env 64 [] t then todo else todo.push v).push b
+    | .mdata _ b | .proj _ _ b => todo := todo.push b
+    | _ => pure ()
+  return names.toArray
+
 def rangeOf (env : Environment) (n : Name) : Option DeclarationRange :=
   (declRangeExt.find? (level := .server) env n).map (·.range)
 
@@ -82,7 +135,7 @@ def isDerived (env : Environment) (n : Name) (r : DeclarationRange) : Bool := Id
 
 def isCode (env : Environment) (n : Name) : Bool :=
   match env.find? n with
-  | some (.defnInfo i) => !endsInSort i.type && !env.isProjectionFn n && !isGenerated n && ((rangeOf env n).map (!isDerived env n ·)).getD false
+  | some (.defnInfo i) => !isStatement env 64 [] i.type && !env.isProjectionFn n && !isGenerated n && ((rangeOf env n).map (!isDerived env n ·)).getD false
   | some (.opaqueInfo i) => !endsInSort i.type
   | _ => false
 
@@ -110,9 +163,9 @@ def reach (env : Environment) (t : Target) : Defs := Id.run do
       defs := defs.insert n { name := n, module := moduleOf env n, users := NameSet.empty.insert by_ }
     if seen.contains n then continue
     seen := seen.insert n
-    if let some (.thmInfo _) := env.find? n then continue
+    if ((env.find? n).map fun (c : ConstantInfo) => c.isTheorem || (c.isDefinition && isStatement env 64 [] c.type)).getD true then continue
     if let some e := bodyOf env n then
-      let used := e.getUsedConstants
+      let used := usedAtRunTime env e
       if used.any (fun u => riskyPrimitives.contains u || (isOurs env t u && isExtern env u)) then
         if let some d := defs.find? here then defs := defs.insert here { d with risky := true }
       for u in used do todo := todo.push (u, here)
@@ -147,7 +200,8 @@ def resultOf (env : Environment) : Nat → Expr → Expr
     | _ => e
 
 def typePromise (env : Environment) (type : Expr) : Bool :=
-  ((resultOf env deepest type).find? fun
+  let result := resultOf env deepest type
+  result.isAppOfArity ``Decidable 1 || (result.find? fun
     | .app (.app (.const ``Subtype _) _) (.lam _ _ p _) => p.hasLooseBVar 0
     | _ => false).isSome
 

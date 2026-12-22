@@ -65,7 +65,7 @@ def startsWith (s p : String) : Bool := startsWithL p.toList s.toList
 
 def containsStr (h n : String) : Bool :=
   let nb := n.toUTF8
-  if nb.size == 0 then true else (Scan.findFrom h.toUTF8 nb.toList 0).isSome
+  if nb.size == 0 then true else (Scan.findFrom h.toUTF8 nb.toList 0).1.isSome
 
 def policyReason (repo : String) (c : Cfg) (knownTop : Option String := none) : IO String := do
   if let some v := kvGet c.loc "cleanker.policy" then
@@ -195,7 +195,7 @@ def chunksOf (n : Nat) (xs : List String) : List (List String) :=
 def parseBatch (raw : ByteArray) : List String → Nat → Array (String × ByteArray) → Array (String × ByteArray)
   | [], _, out => out
   | name :: rest, pos, out =>
-    match Scan.findFrom raw [10] pos with
+    match (Scan.findFrom raw [10] pos).1 with
     | none => out
     | some nl =>
       let hdr := utf8 (raw.extract pos nl)
@@ -275,7 +275,7 @@ def batchDiffAdded (repo : String) (args : Array String) (paths : List String) :
   return out.toList
 
 def bytesContain (hay needle : ByteArray) : Bool :=
-  if needle.size == 0 then true else (Scan.findFrom hay needle.toList 0).isSome
+  if needle.size == 0 then true else (Scan.findFrom hay needle.toList 0).1.isSome
 
 def readCorpus (repo : String) (files : List String) (skipLinks : Bool) : IO (Array ByteArray) := do
   let mut parts : Array ByteArray := #[]

@@ -233,7 +233,6 @@ unproven Tsp.flag
 unproven Tsp.instAppendText
 unproven Tsp.instBEqDec.beq
 unproven Tsp.instBEqJson.beq
-unproven Tsp.instDecidableSafeChar
 unproven Tsp.instEncBool
 unproven Tsp.instEncDec
 unproven Tsp.instEncJson

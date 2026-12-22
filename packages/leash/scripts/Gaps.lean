@@ -447,7 +447,6 @@ unproven Leash.FastScan.grepCountBytes
 unproven Leash.FastScan.grepCountLoop
 unproven Leash.FastScan.grepFastCount
 unproven Leash.FastScan.grepFastCountLoop
-unproven Leash.FastScan.grepFastEmitLoop
 unproven Leash.FastScan.grepFastLines
 unproven Leash.FastScan.grepFastLinesLoop
 unproven Leash.FastScan.lineHasNeedle

@@ -1,5 +1,12 @@
 import Cleanker.Arr
 import Cleanker.Core
+import Cleanker.Meaning
+import Cleanker.Unique
+import Cleanker.Read
+import Cleanker.Token
+import Cleanker.Loop
+import Cleanker.Layout
+import Cleanker.Tidy
 import Cleanker.Policy
 import Cleanker.Regex
 import Cleanker.Rewrite
@@ -9,4 +16,6 @@ import Cleanker.Sys
 import Cleanker.Scan
 import Cleanker.Repo
 import Cleanker.Tests
+import Cleanker.Clean
+import Cleanker.Laws
 import Cleanker.Proofs

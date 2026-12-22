@@ -253,10 +253,6 @@ unproven Martel.I64.fitsI32
 unproven Martel.I64.fitsI8
 unproven Martel.I64.instAdd
 unproven Martel.I64.instAndOp
-unproven Martel.I64.instDecidableLe
-unproven Martel.I64.instDecidableLt
-unproven Martel.I64.instLE
-unproven Martel.I64.instLT
 unproven Martel.I64.instMul
 unproven Martel.I64.instOfNat
 unproven Martel.I64.instOrOp
@@ -274,8 +270,6 @@ unproven Martel.I64.ofNat
 unproven Martel.I64.ofUInt64
 unproven Martel.I64.shl
 unproven Martel.I64.shrS
-unproven Martel.I64.sle
-unproven Martel.I64.slt
 unproven Martel.I64.sub
 unproven Martel.I64.toI32
 unproven Martel.I64.toUInt32
