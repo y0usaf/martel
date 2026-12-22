@@ -236,6 +236,7 @@ theorem ok_read {α : Type} {r : IO.Ref α} {s : Moment} {a : α} {m : Moment} (
 theorem folderOf_hands_on_the_stored_number (k : Kit) (h : Home) (s : Moment) :
     ∀ fd e, folderOf k h s = .ok fd e ↔ folderOf k h s = .ok fd e ∧ (Read k.recent (h, fd) ∨ ∃ all, Read k.folders all ∧ (h, fd) ∈ all) := by
   have main : ∀ fd e, folderOf k h s = .ok fd e → Read k.recent (h, fd) ∨ ∃ all, Read k.folders all ∧ (h, fd) ∈ all := by
+    intro fd e did
     obtain ⟨near, m, g, did⟩ := ok_bind did
     by_cases same : near.1 = h
     · rw [ite_eq_left same] at did; rw [pure_ok] at did
@@ -261,6 +262,7 @@ theorem folderOf_hands_on_the_stored_number (k : Kit) (h : Home) (s : Moment) :
 theorem onHand_uses_the_stored_number {α : Type} (k : Kit) (use : USize → IO (Except Nat α)) (s : Moment) :
     ∀ r e, onHand k use s = .ok r e ↔ onHand k use s = .ok r e ∧ ((Read k.hand none ∧ r = .error 9) ∨ ∃ fd m, Read k.hand (some fd) ∧ use fd m = .ok r e) := by
   have main : ∀ r e, onHand k use s = .ok r e → (Read k.hand none ∧ r = .error 9) ∨ ∃ fd m, Read k.hand (some fd) ∧ use fd m = .ok r e := by
+    intro r e did
     obtain ⟨hand, m, g, did⟩ := ok_bind did
     cases hand with
     | none =>
@@ -274,6 +276,7 @@ theorem onHand_uses_the_stored_number {α : Type} (k : Kit) (use : USize → IO 
 theorem onWatch_uses_the_stored_number (k : Kit) (drive : Nat) (use : USize → IO USize) (s : Moment) :
     ∀ r e, onWatch k drive use s = .ok r e ↔ onWatch k drive use s = .ok r e ∧ (r = .error 9 ∨ ∃ all fd m n, Read k.watches all ∧ (drive, fd) ∈ all ∧ use fd m = .ok n e ∧ r = plain n) := by
   have main : ∀ r e, onWatch k drive use s = .ok r e → (r = .error 9 ∨ ∃ all fd m n, Read k.watches all ∧ (drive, fd) ∈ all ∧ use fd m = .ok n e ∧ r = plain n) := by
+    intro r e did
     obtain ⟨all, n, g, did⟩ := ok_bind did
     cases hfind : all.find? (fun x => decide (x.1 = drive)) with
     | none =>
@@ -452,6 +455,7 @@ theorem guarded_only {α : Type} (k : Kit) (no : α) (x : IO α) (s : Moment) :
       (r = no ∧ ∃ m, (k.broken.get : BaseIO Bool) s = .mk true m ∧ e = m) ∨
       ∃ m, (k.broken.get : BaseIO Bool) s = .mk false m ∧
         (x m = .ok r e ∨ r = no ∧ ∃ why n, x m = .error why n ∧ (k.broken.set true : BaseIO Unit) n = .mk () e) := by
+    intro r e did
     obtain ⟨b, m, g, did⟩ := mk_bind did
     cases b with
     | true =>
@@ -475,6 +479,7 @@ def enter (k : Kit) (folder : String) : BaseIO (Except Nat Home) := do
 theorem enter_hands_on_the_stored_home (k : Kit) (folder : String) (s : Moment) :
     ∀ home e, enter k folder s = .mk (.ok home) e ↔ enter k folder s = .mk (.ok home) e ∧ (Read k.last (folder, home) ∨ ∃ m, openFolder k folder m = .ok (.ok home) e) := by
   have main : ∀ home e, enter k folder s = .mk (.ok home) e → (Read k.last (folder, home) ∨ ∃ m, openFolder k folder m = .ok (.ok home) e) := by
+    intro home e did
     obtain ⟨last, m, g, did⟩ := mk_bind did
     by_cases same : last.1 = folder
     · rw [ite_eq_left same] at did
@@ -482,7 +487,7 @@ theorem enter_hands_on_the_stored_home (k : Kit) (folder : String) (s : Moment) 
       cases did
       exact Or.inl ⟨s, e, by rw [← same]; exact g⟩
     · rw [ite_eq_right same] at did
-      rcases guarded_only did with ⟨h1, _⟩ | ⟨m', _, hok | ⟨h1, _⟩⟩
+      rcases ((guarded_only k _ _ m _ _).1 did).2 with ⟨h1, _⟩ | ⟨m', _, hok | ⟨h1, _⟩⟩
       · nomatch h1
       · exact Or.inr ⟨m', hok⟩
       · nomatch h1
