@@ -54,6 +54,9 @@ structure ShellExt where
   execTail : Bool := false
   tails : List (UInt32 × Nat × Bool) := []
   jobPid : Nat := 0
+  shared : Bool := false
+  direct : Nat := 0
+  openJobs : Bool := false
   jobStdin : Nat := 0
   sigMask : Nat := 0
   holdTraps : Bool := false
