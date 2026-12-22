@@ -917,7 +917,9 @@ def operatorCases : List (String × String) :=
     ("home directories in redirects", shown ++ "HOME=$PWD; echo hi > ~/out; cat < ~+/out; cat < ${x:-~/out}; cat < ~nosuchuser/out; echo $?"),
     ("empty last fields of read -a", shown ++ "for v in a:b:: a:b: a:b :: : '' a::b ':a: ' 'a: :'; do for i in : ' :'; do IFS=$i read -r -a r <<< \"$v\"; s \"${r[@]}\" \"${#r[@]}\"; done; done; IFS=: read -a r <<< 'a\\:b::'; s \"${r[@]}\"; read -r -a r <<< ' p  q '; s \"${r[@]}\""),
     ("read with named variables", shown ++ "for v in a:b a::b ' a : b ' ''; do IFS=' :' read -r p q <<< \"$v\"; s \"$p\" \"$q\"; IFS=: read p q t <<< \"$v\"; s \"$p\" \"$q\" \"$t\"; done"),
-    ("names that start alike", shown ++ "pfa=1; pfb=2; s ${!pf@} \"${!pf@}\" \"${!pf*}\" \"${!nosuch@}\"; IFS=-; s \"${!pf*}\"") ]
+    ("names that start alike", shown ++ "pfa=1; pfb=2; s ${!pf@} \"${!pf@}\" \"${!pf*}\" \"${!nosuch@}\"; IFS=-; s \"${!pf*}\""),
+    ("declared values are not split", shown ++ "f() { local b=$1 c=${1##*/} d=$(echo \"$1\"); s \"$b\" \"$c\" \"$d\"; }; f \"d d/s f.gz\"; export e=$*; declare g=${a[1]} h=${a[@]%c}; readonly r=x$g/y; typeset t+=$g; s \"$e\" \"$g\" \"$h\" \"$r\" \"$t\"; q='* *'; export w=$q; s \"$w\""),
+    ("declared values after an assignment or with a redirect", shown ++ "v=\"p  q\"; Z=1 export x=$v; s \"$x\"; export y=~/m:$v:~/n 2>/dev/null; s \"${y#\"$HOME\"}\"; if declare z=$v; then s \"$z\"; fi; printf \"<%s>\" z=$v; export \"k=$v\" 2>/dev/null; s \"$k\"") ]
 
 def allCases : List (String × String) := cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases ++ appendCases ++ exitTrapCases ++ arithErrorCases ++ modeCases ++ timeCases ++ processCases ++ quitCases ++ nameCases ++ printfCases ++ quoteCases ++ allexportCases ++ subscriptCases ++ keptCases ++ smallCases ++ readSignalCases ++ errexitCases ++ failedWriteCases ++ noclobberCases ++ ambiguousCases ++ umaskCases ++ wordCases ++ operatorCases ++ procSubCases.map (fun (name, script) => (name, eachMode script))
 

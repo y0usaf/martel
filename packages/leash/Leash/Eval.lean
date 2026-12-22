@@ -5001,10 +5001,18 @@ def expandWordsFuel (fuel : Nat) (s : ReplState) (ws : List SWord)
   match fuel with
   | 0 => do pure (← limitHit s, .error "")
   | f + 1 =>
+    let declared : SWord → Option (String × SWord)
+      | [_] => none
+      | w => match Leash.ShellParse.splitAssignWord w, ws with
+        | some d, [.lit c] :: _ => if ["export", "local", "declare", "typeset", "readonly"].contains c then some d else none
+        | _, _ => none
     expandWordsM (fun st w => do
-      let (cur, r) ← match w with
-        | [.lit t] => pure (st, .ok (if t.isEmpty then {} else { cur := [(t, false)], edge := .inside }))
-        | _ => expandWordFieldsFuel f st .plain w {} psRefOpt
+      let (cur, r) ← match w, declared w with
+        | [.lit t], _ => pure (st, .ok (if t.isEmpty then {} else { cur := [(t, false)], edge := .inside }))
+        | _, some (name, value) => do
+          let (cur, r) ← expandPartsFlatFuel f st value psRefOpt
+          pure (cur, r.map fun v => { cur := [(name ++ "=" ++ v, true)], edge := .inside })
+        | _, none => expandWordFieldsFuel f st .plain w {} psRefOpt
       match r with
       | .error e => pure (cur, .error e)
       | .ok o =>
