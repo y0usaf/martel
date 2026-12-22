@@ -2,12 +2,6 @@ import Martel.Compat
 
 namespace Martel
 
-@[inline] def aset {α : Type} (a : Array α) (i : Nat) (v : α) : Array α :=
-  if h : i < a.size then a.set i v h else a
-
-@[inline] def amod {α : Type} (a : Array α) (i : Nat) (f : α → α) : Array α :=
-  a.modify i f
-
 structure Bits where
   words : Array UInt64
   deriving BEq, Inhabited

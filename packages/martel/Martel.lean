@@ -1,3 +1,4 @@
+import Martel.Prim
 import Martel.Compat
 import Martel.LirAst
 import Martel.LirParse
@@ -7,6 +8,7 @@ import Martel.Bits
 import Martel.Ir
 import Martel.Opt
 import Martel.RegAlloc
+import Martel.Allocate
 import Martel.X86
 import Martel.Elf
 import Martel.Builder

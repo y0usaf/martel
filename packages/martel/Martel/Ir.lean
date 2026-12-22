@@ -1,5 +1,4 @@
-import Martel.Compat
-import Martel.Bits
+import Martel.Prim
 
 namespace Martel.Ir
 

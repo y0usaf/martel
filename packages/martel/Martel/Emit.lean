@@ -1,6 +1,6 @@
 import Martel.Compat
 import Martel.Ir
-import Martel.RegAlloc
+import Martel.Allocate
 import Martel.RegCheck
 import Martel.X86
 import Martel.Elf
