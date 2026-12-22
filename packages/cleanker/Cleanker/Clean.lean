@@ -8,7 +8,7 @@ def containers (lang : String) (d : ByteArray) : Array (Nat × Nat) × Array (Na
   if lang = "Tsx" then jsxContainers d (specOf lang) else (#[], #[])
 
 def Cleaned (lang : String) (d new : ByteArray) : Prop :=
-  ∃ ns cs, Found lang d ns ∧ Picks d (ns.map toRw) (containers lang d).1.toList 0 (ns.map toRw) cs ∧ Tidied d cs new
+  ∃ ns cs, Found lang d ns ∧ Picks d (ns.map toRw) (containers lang d).1.toList 0 (ns.map toRw) cs ∧ Tidied d (Protected lang d) cs new
 
 theorem cleaned_none {lang d} (h : Found lang d []) : Cleaned lang d d := ⟨[], [], h, .done, .inl ⟨rfl, rfl⟩⟩
 
@@ -40,7 +40,7 @@ def judge (lang : String) (hot : Hots (specOf lang)) (dry : Bool) (alter : Optio
   else
     let rw := ns.1.map toRw
     let box := containers lang d
-    let c := stripSrc d rw box.1.toList
+    let c := stripSrc d (Protected lang d) (fun _ => guard lang d) rw box.1.toList
     have hc : Cleaned lang d c.1 := by
       obtain ⟨cs, h⟩ := c.2
       exact ⟨ns.1, cs, ns.2, h⟩

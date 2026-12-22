@@ -32,22 +32,6 @@ def blankIn (d : ByteArray) (a z : Nat) (hz : z ≤ d.size) : {r // r = allBlank
   else ⟨true, by rw [slice_stop (by omega)]; rfl⟩
 termination_by z - a
 
-def trimmed (t : ByteArray) (n : Nat) (hn : n ≤ t.size) : {k // slice t 0 k = trimEnd (slice t 0 n)} :=
-  match n with
-  | 0 => ⟨0, by rw [slice_stop (Nat.le_refl _)]; rfl⟩
-  | n + 1 =>
-    if h : isSp t[n] = true then
-      let r := trimmed t n (by omega)
-      ⟨r.1, by
-        rw [r.2, slice_snoc (Nat.zero_le _) hn, byte_eq hn]
-        simp only [trimEnd, List.reverse_append, List.reverse_cons, List.reverse_nil, List.nil_append, List.singleton_append]
-        rw [List.dropWhile_cons, ite_eq_left h]⟩
-    else ⟨n + 1, by
-      rw [slice_snoc (Nat.zero_le _) hn, byte_eq hn]
-      simp only [trimEnd, List.reverse_append, List.reverse_cons, List.reverse_nil, List.nil_append, List.singleton_append]
-      rw [List.dropWhile_cons, ite_eq_right h]
-      simp⟩
-
 @[inline] def firstEdge (t : ByteArray) : {r // r = edgeSpace t.data.toList.head?} :=
   if h : 0 < t.size then ⟨t[0] == 32 || t[0] == 9, by
     rw [← slice_all, slice_cons h (Nat.le_refl _), byte_eq h]; rfl⟩
@@ -60,17 +44,22 @@ def trimmed (t : ByteArray) (n : Nat) (hn : n ≤ t.size) : {k // slice t 0 k = 
     rw [this, byte_eq (by omega)]; simp [edgeSpace]⟩
   else ⟨false, by rw [slice_stop (by omega)]; rfl⟩
 
+def looseCr (d : ByteArray) (G : Nat → Bool) (p e : Nat) (h : LineEnd d p e) : {c // LooseCr d G p c} :=
+  ⟨decide (e ≠ 0 ∧ byte d (e - 1) = 13 ∧ G (e - 1) = false ∧ (G e = false ∨ p < e)), e, h, rfl⟩
+
 def endsCr (d : ByteArray) (p e : Nat) (h : LineEnd d p e) : {c // EndsCr d p c} := ⟨decide (e ≠ 0 ∧ byte d (e - 1) = 13), e, h, rfl⟩
 
-structure Built (d : ByteArray) (st p : Nat) (cs : List Cut) where
+structure Built (d : ByteArray) (G : Nat → Bool) (st p : Nat) (cs : List Cut) where
   text : ByteArray
   touched : Bool
   cr : Bool
   start : Nat
   next : Nat
   rest : List Cut
+  keep : Nat
+  nl : Bool
   skips : Bool
-  ok : RowOf d st p cs ⟨text.data.toList, touched, cr, start, next, rest⟩
+  ok : RowOf d G st p cs ⟨text.data.toList, touched, cr, start, next, rest, keep, nl⟩
   fits : Fits d next rest
   goes : p < next
 
@@ -88,7 +77,14 @@ theorem spliced {g : Bool} {a t : ByteArray} {left : Bytes}
   cases hh : (allBlank left || allBlank t.data.toList || edgeSpace left.getLast? || edgeSpace t.data.toList.head?) <;>
     rw [hh] at hg <;> simp [hg, ByteArray.data_append]
 
-def row (d : ByteArray) (st p : Nat) (cs : List Cut) (hf : Fits d p cs) (hp : p ≤ d.size) : Built d st p cs :=
+theorem gap_length {g : Bool} {t : ByteArray} {left : Bytes}
+    (hg : g = !(allBlank left || allBlank t.data.toList || edgeSpace left.getLast? || edgeSpace t.data.toList.head?)) :
+    (if g = true then 1 else 0) = (gap left t.data.toList).length := by
+  unfold gap
+  cases hh : (allBlank left || allBlank t.data.toList || edgeSpace left.getLast? || edgeSpace t.data.toList.head?) <;>
+    rw [hh] at hg <;> simp [hg]
+
+def row (d : ByteArray) (G : Nat → Bool) (st p : Nat) (cs : List Cut) (hf : Fits d p cs) (hp : p ≤ d.size) : Built d G st p cs :=
   let e := lineEnd d p
   have he : e.1 ≤ d.size := by
     rcases Nat.lt_or_ge d.size e.1 with h | h
@@ -96,9 +92,10 @@ def row (d : ByteArray) (st p : Nat) (cs : List Cut) (hf : Fits d p cs) (hp : p 
     · exact h
   have hpe : p ≤ e.1 := e.2.1
   let cr := endsCr d p e.1 e.2
-  let stop (h : ∀ c, cs.head? = some c → e.1 < c.s) : Built d st p cs :=
+  let stop (h : ∀ c, cs.head? = some c → e.1 < c.s) : Built d G st p cs :=
+    let cr := looseCr d G p e.1 e.2
     { text := d.extract p e.1, touched := decide (st ≠ p), cr := cr.1, start := e.1 + 1, next := e.1 + 1, rest := cs, skips := false,
-      ok := .stop e.2 h cr.2, fits := fits_later hf h, goes := by omega }
+      keep := firm d G p (e.1 - p), nl := G e.1, ok := .stop e.2 h cr.2, fits := fits_later hf h, goes := by omega }
   match cs, hf, stop with
   | [], _, stop => stop (by simp)
   | c :: cs, hf, stop =>
@@ -110,38 +107,40 @@ def row (d : ByteArray) (st p : Nat) (cs : List Cut) (hf : Fits d p cs) (hp : p 
         have h1 := (noReps c).2.mp h1
         let b := blankIn d st c.s (by omega)
         if h2 : c.e ≤ e.1 ∨ b.1 = true then
-          let w := row d st'.1 c.e cs hf.2.2.2 hce
+          let w := row d G st'.1 c.e cs hf.2.2.2 hce
           let g : {g : Bool // g = !(allBlank (slice d st c.s) || allBlank w.text.data.toList || edgeSpace (slice d st c.s).getLast? ||
               edgeSpace w.text.data.toList.head?)} :=
             ⟨!(b.1 || (blankIn w.text 0 w.text.size (Nat.le_refl _)).1 || (lastEdge d st c.s (by omega)).1 || (firstEdge w.text).1), by
               rw [b.2, (blankIn w.text 0 w.text.size (Nat.le_refl _)).2, slice_all, (lastEdge d st c.s (by omega)).2, (firstEdge w.text).2]⟩
           { text := (if g.1 = true then (d.extract p c.s).push 32 else d.extract p c.s) ++ w.text, touched := true, cr := w.cr, start := w.start,
             next := w.next, rest := w.rest, skips := w.skips, fits := w.fits, goes := by have := w.goes; have := hf.1; omega
+            keep := lead (c.s - p + if g.1 = true then 1 else 0) (firm d G p (c.s - p)) w.keep, nl := w.nl
             ok := by
-              have k := RowOf.remove (d := d) (st := st) (p := p) (c := c) e.2 h h1 (by rw [← b.2]; exact h2) st'.2 w.ok
-              rw [spliced g.2]; exact k }
+              have k := RowOf.remove (d := d) (G := G) (st := st) (p := p) (c := c) e.2 h h1 (by rw [← b.2]; exact h2) st'.2 w.ok
+              rw [spliced g.2, gap_length g.2]; exact k }
         else
           { text := d.extract p c.s, touched := true, cr := cr.1, start := st'.1, next := c.e, rest := cs, skips := decide (e.1 + 1 < st'.1)
-            fits := hf.2.2.2, goes := by have := hf.1; omega
+            keep := firm d G p (c.s - p), nl := false, fits := hf.2.2.2, goes := by have := hf.1; omega
             ok := .split e.2 h h1 (by omega) (by rw [← b.2]; simp only [not_or, Bool.not_eq_true] at h2; exact h2.2) st'.2 cr.2 }
       else
-        let w := row d st'.1 c.e cs hf.2.2.2 hce
-        { text := d.extract p c.s ++ c.rep ++ w.text, touched := true, cr := cr.1, start := w.start, next := w.next, rest := w.rest
+        let w := row d G st'.1 c.e cs hf.2.2.2 hce
+        { text := d.extract p c.s ++ c.rep ++ w.text, touched := true, start := w.start, next := w.next, rest := w.rest
+          cr := if e.1 < c.e ∧ w.nl = false then cr.1 else w.cr, nl := w.nl
+          keep := lead (c.s - p + c.rep.size) (lead (c.s - p) (firm d G p (c.s - p)) (firm c.rep (fun _ => false) 0 c.rep.size)) w.keep
           skips := w.skips || decide (e.1 < c.e), fits := w.fits, goes := by have := w.goes; have := hf.1; omega
           ok := by
-            have k := RowOf.replace (d := d) (st := st) (p := p) (c := c) e.2 h (fun hh => h1 ((noReps c).2.mpr hh)) st'.2 w.ok cr.2
+            have k := RowOf.replace (d := d) (G := G) (st := st) (p := p) (c := c) e.2 h (fun hh => h1 ((noReps c).2.mpr hh)) st'.2 w.ok cr.2
             have t : (d.extract p c.s ++ c.rep ++ w.text).data.toList = slice d p c.s ++ c.rep.data.toList ++ w.text.data.toList := by
               simp [slice, ByteArray.data_append]
             rw [t]; exact k }
     else stop (by simp; omega)
 termination_by cs.length
 
-def shown {d st p cs} (w : Built d st p cs) :
-    {t : ByteArray // t.data.toList = Row.shown ⟨w.text.data.toList, w.touched, w.cr, w.start, w.next, w.rest⟩} :=
+def shown {d G st p cs} (w : Built d G st p cs) :
+    {t : ByteArray // t.data.toList = Row.shown ⟨w.text.data.toList, w.touched, w.cr, w.start, w.next, w.rest, w.keep, w.nl⟩} :=
   if h : w.touched = true then
-    let k := trimmed w.text w.text.size (Nat.le_refl _)
-    let t := w.text.extract 0 k.1
-    have ht : t.data.toList = trimEnd w.text.data.toList := by rw [← slice_all w.text, ← k.2]; rfl
+    let t := w.text.extract 0 w.keep
+    have ht : t.data.toList = w.text.data.toList.take w.keep := by simp [t, ByteArray.data_extract, List.extract_eq_take_drop]
     if h1 : w.cr = true then ⟨t.push 13, by simp [Row.shown, h, h1, ht]⟩
     else ⟨t, by simp [Row.shown, h, h1, ht]⟩
   else ⟨w.text, by simp [Row.shown, h]⟩
@@ -157,31 +156,35 @@ def opensDropped (d : ByteArray) (st p : Nat) : List Cut → Bool × Bool
       else (false, false)
     else (false, false)
 
-def lines (d : ByteArray) (st p : Nat) (cs : List Cut) (hf : Fits d p cs) (dropped lastBlank : Bool) (out : Array ByteArray) :
-    {r : Array ByteArray // ∃ ts, Lines d st p cs ts ∧ r.toList.map (·.data.toList) = out.toList.map (·.data.toList) ++ ts} :=
+def lines (d : ByteArray) (G : Nat → Bool) (st p : Nat) (cs : List Cut) (hf : Fits d p cs) (dropped lastBlank nl : Bool) (out : Array ByteArray) :
+    {r : Array ByteArray // ∃ ts, Lines d G st p cs nl ts ∧
+      r.toList.map (·.data.toList) = out.toList.map (·.data.toList) ++ ts.map (·.1)} :=
   if h : p ≤ d.size then
-    let w := row d st p cs hf h
+    let w := row d G st p cs hf h
     let o := opensDropped d st p cs
     let blank := blankIn w.text 0 w.text.size (Nat.le_refl _)
     have hb : blank.1 = allBlank w.text.data.toList := by rw [blank.2, slice_all]
     let before := dropped || o.2
-    if h1 : blank.1 = true ∧ (o.1 = true ∨ (before = true ∧ lastBlank = true)) then
-      let r := lines d w.start w.next w.rest w.fits (o.1 || w.skips) lastBlank out
+    let extra := blank.1 && (o.1 || (before && lastBlank))
+    let dropped := if extra = true then o.1 || w.skips else (blank.1 && before) || w.skips
+    let lastBlank := if extra = true then lastBlank else blank.1
+    if h1 : extra = true ∧ w.keep = 0 ∧ w.nl = false then
+      let r := lines d G w.start w.next w.rest w.fits dropped lastBlank nl out
       ⟨r.1, by
         obtain ⟨ts, g1, g2⟩ := r.2
-        exact ⟨ts, .dropBlank h w.ok (hb ▸ h1.1) g1, g2⟩⟩
+        exact ⟨ts, .dropBlank h w.ok (hb ▸ (Bool.and_eq_true_iff.mp h1.1).1) (by simp [Row.holds, h1.2]) g1, g2⟩⟩
     else
       let t := shown w
-      let r := lines d w.start w.next w.rest w.fits ((blank.1 && before) || w.skips) blank.1 (out.push t.1)
+      let r := lines d G w.start w.next w.rest w.fits dropped lastBlank w.nl (out.push t.1)
       ⟨r.1, by
         obtain ⟨ts, g1, g2⟩ := r.2
-        exact ⟨_, .keep h w.ok g1, by rw [g2, Array.toList_push, List.map_append, List.map_cons, t.2]; simp⟩⟩
-  else ⟨out, [], by
+        exact ⟨_, .keep h w.ok g1, by rw [g2, Array.toList_push, List.map_append, List.map_cons, List.map_cons, List.map_nil, t.2]; simp⟩⟩
+  else ⟨if nl = true then out.push ByteArray.empty else out, _, by
     cases cs with
     | nil => exact .done (by omega)
-    | cons c cs => have := hf.1; have := hf.2.1; have := hf.2.2.1; omega, by simp⟩
+    | cons c cs => have := hf.1; have := hf.2.1; have := hf.2.2.1; omega, by split <;> simp⟩
 termination_by d.size + 1 - p
-decreasing_by all_goals (have := (row d st p cs hf h).goes; omega)
+decreasing_by all_goals (have := (row d G st p cs hf h).goes; omega)
 
 def joinFrom (ts : List ByteArray) (out : ByteArray) :
     {r : ByteArray // r.data.toList = out.data.toList ++ (ts.map (·.data.toList)).flatMap (10 :: ·)} :=
@@ -203,14 +206,16 @@ def joined (size : Nat) (ts : List ByteArray) : {r : ByteArray // r.data.toList 
     let r := joinFrom ts (ByteArray.emptyWithCapacity size ++ t)
     ⟨r.1, by rw [r.2, List.map_cons, joinLines_cons]; simp only [ByteArray.data_append, Array.toList_append]; rfl⟩
 
-def tidy (d : ByteArray) (cs : List Cut) (hf : Fits d 0 cs) : {new // Tidied d cs new} :=
+def tidy (d : ByteArray) (P : Nat → Prop) (guard : Unit → {G : Nat → Bool // ∀ t, G t = true ↔ P t}) (cs : List Cut) (hf : Fits d 0 cs) :
+    {new // Tidied d P cs new} :=
   match cs with
   | [] => ⟨d, .inl ⟨rfl, rfl⟩⟩
   | c :: rest =>
-    let ls := lines d 0 0 (c :: rest) hf false false #[]
+    let G := guard ()
+    let ls := lines d G.1 0 0 (c :: rest) hf false false false #[]
     let r := joined d.size ls.1.toList
     ⟨r.1, .inr ⟨by simp, by
       obtain ⟨ts, h1, h2⟩ := ls.2
-      exact ⟨ts, h1, by rw [r.2, h2]; simp⟩⟩⟩
+      exact ⟨G.1, ts, G.2, h1, by rw [r.2, h2]; simp⟩⟩⟩
 
 end Cleanker.Read

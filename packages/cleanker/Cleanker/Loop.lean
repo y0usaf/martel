@@ -235,24 +235,73 @@ def pushMany (n : Nat) (b : UInt8) (a : ByteArray) : {r : ByteArray // r.data.to
     let r := pushMany n b (a.push b)
     ⟨r.1, by rw [r.2]; simp [List.replicate_succ]⟩
 
-def codeMarks (ps : List Piece) : Bytes := ps.flatMap fun p => List.replicate (p.stop - p.start) (if p.kind = .code then 1 else 0)
+def marks (k : Kind) (ps : List Piece) : Bytes := ps.flatMap fun p => List.replicate (p.stop - p.start) (if p.kind = k then 1 else 0)
 
-def codeMask (L : Spec) (d : ByteArray) : {a : ByteArray // ∃ ps, Reading L d ps ∧ a.data.toList = codeMarks ps} :=
-  let r := readFrom (fun a p => (pushMany (p.stop - p.start) (if p.kind = .code then 1 else 0) a).1) L (hotTable L) (usesWords L) rfl d 0 {}
+def kindMask (k : Kind) (L : Spec) (d : ByteArray) : {a : ByteArray // ∃ ps, Reading L d ps ∧ a.data.toList = marks k ps} :=
+  let r := readFrom (fun a p => (pushMany (p.stop - p.start) (if p.kind = k then 1 else 0) a).1) L (hotTable L) (usesWords L) rfl d 0 {}
     (ByteArray.emptyWithCapacity d.size)
   ⟨r.1, by
     obtain ⟨ps, h1, h2⟩ := r.2 {} ⟨rfl, rfl, rfl, rfl, fun _ => rfl⟩
     refine ⟨ps, h1, ?_⟩
     rw [h2]
-    suffices ∀ (a : ByteArray), (ps.foldl (fun a p => (pushMany (p.stop - p.start) (if p.kind = .code then 1 else 0) a).1) a).data.toList =
-        a.data.toList ++ codeMarks ps by
+    suffices ∀ (a : ByteArray), (ps.foldl (fun a p => (pushMany (p.stop - p.start) (if p.kind = k then 1 else 0) a).1) a).data.toList =
+        a.data.toList ++ marks k ps by
       rw [this]; rfl
     clear h1 h2
     induction ps with
-    | nil => simp [codeMarks]
+    | nil => simp [marks]
     | cons p ps ih =>
       intro a
-      simp only [List.foldl_cons, ih, codeMarks, List.flatMap_cons]
-      rw [(pushMany (p.stop - p.start) (if p.kind = .code then 1 else 0) a).2, List.append_assoc]⟩
+      simp only [List.foldl_cons, ih, marks, List.flatMap_cons]
+      rw [(pushMany (p.stop - p.start) (if p.kind = k then 1 else 0) a).2, List.append_assoc]⟩
+
+def codeMask (L : Spec) (d : ByteArray) : {a : ByteArray // ∃ ps, Reading L d ps ∧ a.data.toList = marks .code ps} := kindMask .code L d
+
+def InString (L : Spec) (d : ByteArray) (t : Nat) : Prop := ∃ ps, Reading L d ps ∧ ∃ p ∈ ps, p.kind = .lit ∧ p.start ≤ t ∧ t < p.stop
+
+theorem marks_at {L d i m ps} (h : Reads L d i m ps) (k : Kind) (t : Nat) :
+    (marks k ps)[t]? = some 1 ↔ ∃ p ∈ ps, p.kind = k ∧ p.start ≤ i + t ∧ i + t < p.stop := by
+  induction h generalizing t with
+  | done => simp [marks]
+  | @piece i j m u ps h1 _ h3 h4 ih =>
+    have hj : i < j := by omega
+    have starts : ∀ {a n qs}, Reads L d a n qs → ∀ q ∈ qs, a ≤ q.start := by
+      intro a n qs h
+      induction h with
+      | done => intro q h; cases h
+      | piece h1 _ h3 _ ih =>
+        intro q h
+        rcases List.mem_cons.mp h with rfl | h
+        · exact Nat.le_refl _
+        · have := ih q h; omega
+    have e : marks k (⟨u.kind, i, j⟩ :: ps) = List.replicate (j - i) (if u.kind = k then 1 else 0) ++ marks k ps := by simp [marks]
+    rw [e]
+    simp only [List.mem_cons, exists_eq_or_imp]
+    rcases Nat.lt_or_ge t (j - i) with h | h
+    · rw [List.getElem?_append_left (by simpa using h), List.getElem?_replicate, ite_eq_left h]
+      constructor
+      · intro hh
+        split at hh
+        · rename_i hk; exact .inl ⟨hk, by omega, by omega⟩
+        · simp at hh
+      · rintro (⟨hk, -, -⟩ | ⟨q, hq, -, h5, -⟩)
+        · rw [ite_eq_left hk]
+        · have := starts h4 q hq; omega
+    · rw [List.getElem?_append_right (by simpa using h), List.length_replicate, ih, show j + (t - (j - i)) = i + t by omega]
+      exact ⟨.inr, fun hh => hh.resolve_left fun h5 => by omega⟩
+
+def strings (L : Spec) (d : ByteArray) : {a : ByteArray // ∀ t, byte a t = 1 ↔ InString L d t} :=
+  let a := kindMask .lit L d
+  ⟨a.1, fun t => by
+    obtain ⟨ps, h1, h2⟩ := a.2
+    have h3 := marks_at h1 .lit t
+    rw [← h2, Nat.zero_add] at h3
+    have h4 : byte a.1 t = 1 ↔ a.1.data.toList[t]? = some 1 := by
+      unfold byte
+      split
+      · rename_i h; rw [List.getElem?_eq_getElem (by simpa using h)]; simp [ByteArray.getElem_eq_getElem_data]
+      · rename_i h; rw [List.getElem?_eq_none (by simpa using h)]; simp
+    rw [h4, h3]
+    exact ⟨fun h => ⟨ps, h1, h⟩, fun ⟨qs, g1, g2⟩ => reading_unique _ _ _ _ h1 g1 ▸ g2⟩⟩
 
 end Cleanker.Read

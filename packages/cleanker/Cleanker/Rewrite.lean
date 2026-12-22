@@ -179,10 +179,10 @@ def picks (d : ByteArray) (ns : List Node) (cs : List (Nat × Nat)) (p : Nat) (r
         let r := picks d ns cs p rest
         ⟨r.1, .covered hk h r.2.1, r.2.2⟩
 
-def stripSrc (d : ByteArray) (nodes : List Node) (containers : List (Nat × Nat)) :
-    {new // ∃ cs, Picks d nodes containers 0 nodes cs ∧ Tidied d cs new} :=
+def stripSrc (d : ByteArray) (P : Nat → Prop) (guard : Unit → {G : Nat → Bool // ∀ t, G t = true ↔ P t}) (nodes : List Node)
+    (containers : List (Nat × Nat)) : {new // ∃ cs, Picks d nodes containers 0 nodes cs ∧ Tidied d P cs new} :=
   let cs := picks d nodes containers 0 nodes
-  let r := Read.tidy d cs.1 cs.2.2
+  let r := Read.tidy d P guard cs.1 cs.2.2
   ⟨r.1, cs.1, cs.2.1, r.2⟩
 
 end Cleanker.Rewrite

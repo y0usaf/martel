@@ -3,8 +3,8 @@
 **A 100% pure-Lean 4 monorepo containing a self-hosting native x86-64 compiler (tested, not proven correct), a POSIX/Bash 5.3 shell, a formally verified comment/hygiene linter, a verified SIMD grep engine, and compile-time-proved Linux OS laws.**
 
 - **Toolchain:** Lean `4.35.0` / Lake `5.0.0` (`lean-toolchain`), `warningAsError := true` with 28 strict linters enabled identically across all 7 `lakefile.lean`s.
-- **Codebase:** 213 `.lean` files, 70,331 LOC, **0 tracked non-Lean code files**, **0 comments** (`--`/`/-`), **0** `sorry`/`admit`/`native_decide`/`axiom`/`unsafe`/`dbg_trace`.
-- **Verification:** machine-checked declarations per package, audited with `#print axioms` (standard axioms `propext`, `Classical.choice`, `Quot.sound` only): `leash` **412**, `leanos` **120**, `lean-grep` **88**, `cleanker` **64**, `tsp` **12**, `martel` **4** audited. `martel` has 6 small theorems about ELF header sizes and offsets, and 29 behind two sanity checks of its register-assignment statement (below). **No theorem says that code compiled by `martel` behaves like its Lean source**; that rests on the tests below. The proofs in the other packages are about their Lean definitions, not about the binaries `martel` builds from them. 7/7 automated workspace gates (`lake exe leanos-check`).
+- **Codebase:** 213 `.lean` files, 71,193 LOC, **0 tracked non-Lean code files**, **0 comments** (`--`/`/-`), **0** `sorry`/`admit`/`native_decide`/`axiom`/`unsafe`/`dbg_trace`.
+- **Verification:** machine-checked declarations per package, audited with `#print axioms` (standard axioms `propext`, `Classical.choice`, `Quot.sound` only): `leash` **412**, `leanos` **120**, `lean-grep` **88**, `cleanker` **97**, `tsp` **12**, `martel` **4** audited. `martel` has 6 small theorems about ELF header sizes and offsets, and 29 behind two sanity checks of its register-assignment statement (below). **No theorem says that code compiled by `martel` behaves like its Lean source**; that rests on the tests below. The proofs in the other packages are about their Lean definitions, not about the binaries `martel` builds from them. 7/7 automated workspace gates (`lake exe leanos-check`).
 - **License:** [Apache-2.0](LICENSE) (matching `leanprover/lean4`).
 
 ## Modular Workspace Layout
@@ -15,7 +15,7 @@ All six packages under `packages/` are **standalone Lake packages with zero cros
 |---|---|---:|---|---|
 | **martel** | `packages/martel/` | 61 / 22,972 | `martel`, `martel-ir-export`, `martel-core-check`, `martel-x86-selftest`, `martel-semantics` | Self-hosting Lean 4 LIR1 → native static zero-libc x86-64 ELF64 compiler, register allocator, optimizer, runtime, and LIR1 exporter (`MartelExport` + `MartelKernel`). Not verified: its theorems cover only ELF header layout and two example register assignments. Zero references to sibling packages; target hooks are passed via CLI (`--override`, `--pin`, `--shell-jobctl`). |
 | **leash** | `packages/leash/` | 26 / 18,171 | `leash` | Pure-Lean POSIX + Bash 5.3 compatible shell with interactive TTY/plugins, NDJSON `--repl --json` agent protocol, sandboxed file builtins, and **412** proved theorems (0 `partial` defs). |
-| **cleanker** | `packages/cleanker/` | 31 / 5,915 | `cleanker` | Multi-language comment stripper and repository hygiene linter. The functions that read a file, pick the comments and tidy the lines carry their promises in their types; see [what Cleanker promises](#what-cleanker-promises). |
+| **cleanker** | `packages/cleanker/` | 31 / 6,495 | `cleanker` | Multi-language comment stripper and repository hygiene linter. The functions that read a file, pick the comments and tidy the lines carry their promises in their types; see [what Cleanker promises](#what-cleanker-promises). |
 | **lean-grep** | `packages/lean-grep/` | 13 / 2,419 | `lean-grep-ref`, `lean-grep-emit`, `lean-grep-pure` | Formally verified fixed-string / SWAR / AVX-512 grep engine (**88** proved theorems). |
 | **tsp** | `packages/tsp/` | 17 / 2,722 | `tsp-demo` | Typed library for Tern surface apps: a view built only from Tern's standard kinds, props, tones and span tokens, encoded at run time, with a plain-text fallback. Chunking, APC sealing and frame credits are proved. |
 | **leanos** | `packages/leanos/` | 37 / 10,035 | `leanos-plan`, `leanos-emit`, `leanos-x86-emit`, `leanos-build`, `leanos-check` | Compile-time OS configuration laws (mount disjointness, port uniqueness, service DAG topological sort, sealed-cell/persist/mutable containment), direct zero-C x86-64 ELF64 emitter (**120** proved theorems), QEMU/KVM E2E harness, and 7-gate workspace verifier. |
@@ -42,7 +42,7 @@ All timings below are wall-clock medians measured on x86-64 Linux (microseconds 
 ### 3. `cleanker` Compiled Natively by `martel`
 
 - **Binary:** `492,392 B` static zero-libc x86-64 ELF64 compiled by `martel-stage2` in `167,103 µs`.
-- **Formal proofs:** 64 theorems and promised functions audited with `#print axioms` (standard axioms only).
+- **Formal proofs:** 97 theorems and promised functions audited with `#print axioms` (standard axioms only).
 - **Differential parity & speed:** **50/50** differential parity tests pass; full-repository `cleanker dry-run --force` over all 131 `.lean` files (53,298 LOC) completes in `16,118 µs` (`16.1 ms`; up to `1,350×` faster than the Python reference scanner).
 
 ### 4. `leanos` Compile-Time Laws, Zero-C ELF64 & KVM E2E
@@ -137,16 +137,22 @@ lake -d packages/tsp env lean --run packages/tsp/scripts/Oracle.lean /path/to/te
 For every file whose contents it decides to replace:
 
 1. **What a comment is** is written in `Cleanker/Meaning.lean`, separately from the code that finds them. A file is read from the start. At each position a fixed list of rules is tried and the first that fits says whether the next piece is code, protected text (a string, a character, a heredoc, a first `#!` line) or a comment. `Cleanker/Policy.lean` says which markers each language uses. There is proof that every file has exactly one such reading, and the code that runs returns it.
-2. **Only comments go.** Leaving blanks aside, the new text is the old text minus the pieces cut out, in the same order (`only_cuts_change_text`).
+2. **Only comments go, and protected text stays byte for byte.** `Kept` in `Laws.lean` says what may happen between the old file and the new one, reading from the start (`strings_are_kept`):
+   - A piece that is cut is replaced by nothing, or by `pass` for a Python docstring. Blanks may be added there.
+   - A blank outside protected text may go, and a blank may be added in front of a byte outside protected text.
+   - Every other byte is copied, in the same order. So blanks, blank lines and line ends inside a string stay, and nothing is added inside it.
+
+   For every language except HTML, Python and TSX, no cut touches a string, so each string is in the new file whole (`each_string_is_kept`). For those three, see below. Leaving all blanks aside, the new text is the old text minus the cuts (`only_cuts_change_text`).
 3. **Every removable comment goes,** apart from those `Directives.lean` says to keep, for every language except HTML, Python and TSX (`exactly_the_comments`). A Cleanker that changes nothing breaks this (`doing_nothing_fails`).
 4. **No skipping without cause.** A file that needs cleaning is only refused as risky if cleaning it would change its code brackets or empty a JSX container (`Danger` in `Clean.lean`).
-5. **One result.** Any two results the promise allows have the same lines, except for how many blank lines there are (`one_result_up_to_blank_lines`).
+5. **One result.** Any two results the promise allows have the same lines, except for how many blank lines there are outside protected text (`one_result_up_to_loose_blank_lines`).
 
 What it does not promise:
 
 - The marker tables, the pattern matcher behind the keep list, the Python docstring finder and the search for HTML and TSX regions are not proven right. They are on the gap list.
 - A second run can find more. In JavaScript, removing a comment in front of `#!` turns that into a first line, which changes how the rest reads (`second_run_can_find_more`). Removing a Python docstring can make the next string the docstring.
-- Blanks at the end of a line a comment was cut from are removed, even inside a string that continues on the next line (`spaces_inside_a_string_can_be_trimmed`).
+- In HTML, Python and TSX some cuts are found by other means, and nothing proves that those cuts stay out of strings. A Python docstring is itself a string that is cut on purpose. Protected text that no cut touches is kept byte for byte there too.
+- In HTML, protected text inside `<script>` and `<style>` means the strings of JavaScript and CSS. Finding those regions is not proven right. Text in `<pre>` or `<textarea>`, and text between JSX tags, does not count as protected.
 - `--strip-tests`, Markdown removal and formatters are not covered.
 - It is assumed that reading a file gives its real contents, that writing stores what was asked, and that nobody changes the file in between.
 
@@ -190,7 +196,7 @@ LEANOS_KERNEL=/path/to/bzImage lake exe leanos-check
 `lake exe leanos-check` enforces all 7 gates:
 - **Gate 0:** Package boundaries (6/6 standalone builds, 0 cross-package imports, 0 `Leash.`/`LeanOS.` refs in `martel`, 7/7 identical `lean-toolchain` and strict `leanOptions`).
 - **Gate 1:** Hard repo purity (`git ls-files` allowlist, 0 comments, 0 forbidden tokens, 0 `partial` in `leash`).
-- **Gate 2:** Axiom audit across all 7 axiom scripts (696 declarations across `leash`, `leanos`, `lean-grep`, `cleanker` and `tsp`; `martel check` audits the 4 in `martel`; standard axioms only).
+- **Gate 2:** Axiom audit across all 7 axiom scripts (744 declarations across `leash`, `leanos`, `lean-grep`, `cleanker` and `tsp`; `martel check` audits the 4 in `martel`; standard axioms only).
 - **Gate 3:** 7/7 negative compile-time law tests rejected by `decide`.
 - **Gate 4:** 4/4 zero-C static x86-64 ELF64 host execution tests.
 - **Gate 5:** Pure-Lean `leash` CLI, streaming, memory-safety, NDJSON `--json`, and `--sandbox` E2E tests.

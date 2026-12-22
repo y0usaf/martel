@@ -39,7 +39,8 @@ theorem readme_policy (dir : String) : mdPolicy (dir ++ "/README.md") = "keep" :
 
 def found (lang text : String) : Array (Nat × Nat) := (scanWith (specOf lang) (hotTable (specOf lang)) text.toUTF8).1
 
-def cut (text : String) (c : Cut) (h : Fits text.toUTF8 0 [c]) : ByteArray := (tidy text.toUTF8 [c] h).1
+def cut (lang text : String) (s e : Nat) (h : Fits text.toUTF8 0 [⟨s, e, ByteArray.empty⟩]) : ByteArray :=
+  (tidy text.toUTF8 (Scan.Protected lang text.toUTF8) (fun _ => Scan.guard lang text.toUTF8) [⟨s, e, ByteArray.empty⟩] h).1
 
 theorem python_hash_in_string : found "Python" "x = \"# no\" # yes" = #[(11, 16)] := by decide +kernel
 theorem js_url_in_string : found "JavaScript" "u = \"https://x.io\" // c" = #[(19, 23)] := by decide +kernel
@@ -56,7 +57,19 @@ theorem nix_hash_in_string : found "Nix" "{ a = \"# no\"; } # yes" = #[(16, 21)]
 theorem second_run_can_find_more :
     found "JavaScript" "/**/#!`\n//x`" = #[(0, 4)] ∧ found "JavaScript" "#!`\n//x`" = #[(4, 8)] := by decide +kernel
 
-theorem spaces_inside_a_string_can_be_trimmed :
-    cut "f(/* c */ `a  \n`)" ⟨2, 9, ByteArray.empty⟩ (by decide +kernel) = "f( `a\n`)".toUTF8 := by decide +kernel
+theorem spaces_inside_a_string_are_kept :
+    cut "TypeScript" "const t = /* c */ `line one   \n  two`" 10 17 (by decide +kernel) = "const t =  `line one   \n  two`".toUTF8 ∧
+      cut "TypeScript" "f(/* c */ `a  \r\n`)" 2 9 (by decide +kernel) = "f( `a  \r\n`)".toUTF8 ∧
+      cut "Html" "<script>\nf(/* c */ `a  \n`)</script>" 11 18 (by decide +kernel) = "<script>\nf( `a  \n`)</script>".toUTF8 := by
+  decide +kernel
+
+theorem spaces_outside_a_string_still_go :
+    cut "TypeScript" "f(`a  \n`)  // c" 11 15 (by decide +kernel) = "f(`a  \n`)".toUTF8 := by decide +kernel
+
+theorem a_space_character_is_kept :
+    cut "Lisp" "(f #\\  ; c\n)" 7 10 (by decide +kernel) = "(f #\\ \n)".toUTF8 := by decide +kernel
+
+theorem last_line_of_a_string_is_kept :
+    cut "Yaml" "a: |+\n  b\n\n# c\n" 11 14 (by decide +kernel) = "a: |+\n  b\n\n".toUTF8 := by decide +kernel
 
 end Cleanker.Proofs

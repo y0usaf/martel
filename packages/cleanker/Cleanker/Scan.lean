@@ -115,6 +115,44 @@ def scanDataWith (lang : String) (hot : Hots (specOf lang)) (d : ByteArray) : {n
 
 def scanData (lang : String) (d : ByteArray) : {ns // Found lang d ns} := scanDataWith lang (Read.hotTable (specOf lang)) d
 
+def regions (lang : String) (d : ByteArray) : List (Spec × Nat × Nat) :=
+  if lang = "Html" then (embedRegions d "script").toList.map (jsSpec, ·) ++ (embedRegions d "style").toList.map (cssSpec, ·) else []
+
+def Within (r : Spec × Nat × Nat) (t : Nat) : Prop := r.2.1 ≤ t ∧ t < r.2.2
+
+def Protected (lang : String) (d : ByteArray) (t : Nat) : Prop :=
+  (∃ r ∈ regions lang d, Within r t ∧ Read.InString r.1 (d.extract r.2.1 r.2.2) (t - r.2.1)) ∨
+    ((¬ ∃ r ∈ regions lang d, Within r t) ∧ Read.InString (specOf lang) d t)
+
+def inner (d : ByteArray) (rs : List (Spec × Nat × Nat)) :
+    {f : Nat → Option Bool // ∀ t, (f t = none ↔ ¬ ∃ r ∈ rs, Within r t) ∧
+      (f t = some true ↔ ∃ r ∈ rs, Within r t ∧ Read.InString r.1 (d.extract r.2.1 r.2.2) (t - r.2.1))} :=
+  match rs with
+  | [] => ⟨fun _ => none, fun t => by simp⟩
+  | r :: rs =>
+    let m := Read.strings r.1 (d.extract r.2.1 r.2.2)
+    let f := inner d rs
+    ⟨fun t => if r.2.1 ≤ t ∧ t < r.2.2 then some (byte m.1 (t - r.2.1) == 1 || f.1 t == some true) else f.1 t, fun t => by
+      have h1 := m.2 (t - r.2.1)
+      have h2 := f.2 t
+      by_cases h : r.2.1 ≤ t ∧ t < r.2.2
+      · have h3 : Within r t := h
+        simp only [ite_eq_left h, List.mem_cons, exists_eq_or_imp, h3, ← h1, ← h2.2]
+        simp
+      · have h3 : ¬ Within r t := h
+        simp only [ite_eq_right h, List.mem_cons, exists_eq_or_imp, h3, false_or, false_and]
+        exact h2⟩
+
+def guard (lang : String) (d : ByteArray) : {G : Nat → Bool // ∀ t, G t = true ↔ Protected lang d t} :=
+  let m := Read.strings (specOf lang) d
+  let f := inner d (regions lang d)
+  ⟨fun t => (f.1 t).getD (byte m.1 t == 1), fun t => by
+    have h1 := m.2 t
+    have h2 := f.2 t
+    show _ ↔ _ ∨ _
+    rw [← h1, ← h2.2, ← h2.1]
+    cases h : f.1 t <;> simp [h]⟩
+
 def isIdentB (b : UInt8) : Bool := Core.isIdent b || b == 36
 
 def jsxOpenAt (d : ByteArray) (k : Nat) : Bool :=
