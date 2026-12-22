@@ -797,6 +797,13 @@ def rawExecScript (umask : Nat) (maskText cmd : String) (args : List String) (en
   let mask := if umask != 18 then s!"umask {maskText}; " else ""
   mask ++ exports ++ binds ++ "exec " ++ call
 
+def hidesQuit (s : ReplState) : Bool :=
+  s.x.quitOff && getTrap s "QUIT" != some ""
+
+def restoreQuit (s : ReplState) : IO Unit := do
+  if s.x.quitOff then
+    let _ ← Posix.signal 3 0
+
 def spawnExternal (s : ReplState) (cmdEnv : List (String × String))
     (cmd : String) (args : List String) : IO EvalResult := do
   match s.sandboxRoot with
@@ -824,6 +831,7 @@ def spawnExternal (s : ReplState) (cmdEnv : List (String × String))
         return errRes s!"leash: {cmd}: permission denied\n" 126
     if s.x.execTail && s.traps.isEmpty then
       (← IO.getStdout).flush
+      restoreQuit s
       execReplace resolved (cmd :: args) (cmdEnv.map (fun (k, v) => k ++ "=" ++ v)) (workDir s) s.umask
   let (runCmd, runArgs) :=
     if hasRaw cmd || args.any hasRaw || cmdEnv.any (fun (_, v) => hasRaw v) then
@@ -834,6 +842,8 @@ def spawnExternal (s : ReplState) (cmdEnv : List (String × String))
       (cmd, args)
   try
     (← IO.getStdout).flush
+    let hidden := hidesQuit s
+    if hidden then restoreQuit s
     let child ← IO.Process.spawn {
       cmd := runCmd
       args := runArgs.toArray
@@ -843,6 +853,8 @@ def spawnExternal (s : ReplState) (cmdEnv : List (String × String))
       stdout := .inherit
       stderr := .inherit
     }
+    if hidden then
+      let _ ← Posix.signal 3 1
     let exitCode ← child.wait
     if exitCode == 255 then
       if let some resolved ← findInPathExt cmdEnv cmd s.sandboxRoot s.cwd then
@@ -1879,7 +1891,7 @@ def evalExternal (s : ReplState) (cmdEnv : List (String × String))
   if s.x.sigMask == 0 then return (s, ← spawnExternal s cmdEnv cmd args)
   let child := do
     defaultSigpipe
-    let res ← spawnExternal { s with x.sigMask := 0, x.session := .none, x.execTail := true, traps := [] } cmdEnv cmd args
+    let res ← spawnExternal { s with x.sigMask := 0, x.session := .none, x.execTail := true, x.quitOff := hidesQuit s, traps := [] } cmdEnv cmd args
     writeErr (encode res.stderr)
     pure res.exitCode
   if jobControl s then
@@ -2492,7 +2504,8 @@ def syncSignals (old new0 : ReplState) : IO ReplState := do
     | some n => pure n
     | none => ignoredSignals
   let new1 := { new0 with x.ignored := some known }
-  let new := { new1 with x.fatalMask := endingMask new1 }
+  let dropsQuit := (lookupAssoc "QUIT" old.traps).isSome && (lookupAssoc "QUIT" new1.traps).isNone
+  let new := { new1 with x.fatalMask := endingMask new1, x.quitOff := new1.x.quitOff || (dropsQuit && new1.x.inner) }
   if new.x.session != .none then
     let _ ← Posix.signal 2 (if (trapSignals new).lookup 2 == some "" then 1 else 0)
     let held := { new with x.holdTraps := new.x.holdTraps && new.traps == old.traps }
@@ -2501,7 +2514,7 @@ def syncSignals (old new0 : ReplState) : IO ReplState := do
       let _ ← Posix.signal (UInt32.ofNat n) (if cmd.isEmpty then 1 else 0)
     for (n, _) in trapSignals old do
       if ((trapSignals new).lookup n).isNone then
-        let _ ← Posix.signal (UInt32.ofNat n) 0
+        let _ ← Posix.signal (UInt32.ofNat n) (if n == 3 && (new.x.quitOff || known.testBit 2) then 1 else 0)
     let mask := signalMask new ||| signalBit 2
     setSignalMask mask
     return { held with x.sigMask := mask }
@@ -2515,7 +2528,7 @@ def syncSignals (old new0 : ReplState) : IO ReplState := do
     let _ ← Posix.signal (UInt32.ofNat n) (if cmd.isEmpty then 1 else 0)
   for (n, _) in was do
     if (now.lookup n).isNone then
-      let _ ← Posix.signal (UInt32.ofNat n) 0
+      let _ ← Posix.signal (UInt32.ofNat n) (if n == 3 && (new.x.quitOff || known.testBit 2) then 1 else 0)
   setSignalMask mask
   pure { new with x.sigMask := mask, x.holdTraps := false }
 
@@ -2614,7 +2627,8 @@ def ownProcess (s : ReplState) : IO ReplState := do
   if failed pid then throw (IO.userError "fork failed")
   if pid == 0 then
     setSignalMask 0
-    let own := { s with x.openJobs := s.x.session == .nested, x.shared := false, x.jobPid := (← selfPid).toNat, x.sigMask := 0, x.fatalMask := 0, x.session := .none, x.holdTraps := false }
+    if hidesQuit s then restoreQuit s
+    let own := { s with x.openJobs := s.x.session == .nested, x.shared := false, x.quitOff := false, x.jobPid := (← selfPid).toNat, x.sigMask := 0, x.fatalMask := 0, x.session := .none, x.holdTraps := false }
     let own ← if s.x.session == .none then pure own else startSession own .command
     return ← syncSignals { own with traps := [] } own
   let code ← watchChild pid.toNat (watchMask s)
@@ -2657,6 +2671,7 @@ def forkStages (run : ReplState → SCmd → IO (ReplState × EvalResult)) (ente
     let link ← if rest.isEmpty then pure none else pure (some (← pipe))
     let pid ← forkChild do
       defaultSigpipe
+      if hidesQuit s then restoreQuit s
       enter (pids.getLastD 0).toNat
       if let some fd := prev then
         let _ ← Posix.dup2 fd 0
@@ -2667,8 +2682,9 @@ def forkStages (run : ReplState → SCmd → IO (ReplState × EvalResult)) (ente
         closeFd p.rd
       let self ← Posix.syscall6 39 0 0 0 0 0 0
       let start := { subTraps s with
-        x.jobPid := self.toNat, x.sigMask := 0, x.fatalMask := 0, x.session := .none, x.shared := false
+        x.jobPid := self.toNat, x.sigMask := 0, x.fatalMask := 0, x.session := .none, x.shared := false, x.quitOff := false
         x.direct := if opensSubshell stage then 1 else 0
+        x.execTail := stage matches .simple _ _ _
         x.jobStdin := stageStdin s prev.isSome stage }
       let (_, res) ← runExitTrap run (landed (← run start stage))
       pure res.exitCode
@@ -3957,6 +3973,11 @@ def evalMapfileFd (s : ReplState) (args : List String) : IO (ReplState × EvalRe
 def runsOutside (s : ReplState) (name : String) : Bool :=
   (getFunc s name).isNone && ((findBuiltinKind name).isNone || ["env", "expr", "clear", "reset"].contains name)
 
+def splitsShell (s : ReplState) (last : Bool) (argv : List String) : Bool :=
+  let name := argv.headD ""
+  if name == "kill" then true
+  else argv.any namesProcess && (name == "let" || (!last && runsOutside s name))
+
 def runLets (s : ReplState) : Int → List String → ReplState × EvalResult
   | v, [] =>
     let code := Leash.ShellArith.arithExitCode v
@@ -4122,6 +4143,7 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
         let keeper ← openHigh path .readWrite
         let reader ← openHigh path .read
         let child ← forkChild do
+          if hidesQuit s then restoreQuit s
           closeFd keeper
           let _ ← Posix.dup2 reader 0
           closeFd reader
@@ -4131,7 +4153,7 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
             pure 2
           | .ok body =>
             let sub : ReplState := { detachJobs (freshLocals (subTraps s)) false with
-              interactiveTty := false, x.sigMask := 0, x.fatalMask := 0, x.session := .none, x.shared := false, x.direct := 0, x.jobPid := (← selfPid).toNat }
+              interactiveTty := false, x.sigMask := 0, x.fatalMask := 0, x.session := .none, x.shared := false, x.quitOff := false, x.direct := 0, x.jobPid := (← selfPid).toNat }
             let (_, res) ← runExitTrap (fun st c => evalSCmdFuel f st c none true) (← evalSCmdFuel f sub body none)
             pure res.exitCode
         closeFd reader
@@ -5122,7 +5144,7 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
                   | .error e =>
                     pure (fault sArg e)
                   | .ok argv =>
-                    let sArg ← if sArg.x.shared && !whole && !tail && argv.any namesProcess && (argv.head? == some "let" || runsOutside sArg (argv.headD "")) then ownProcess sArg else pure sArg
+                    let sArg ← if sArg.x.shared && splitsShell sArg (whole || tail) argv then ownProcess sArg else pure sArg
                     let locked := if sArg.readonlyVars.isEmpty then [] else assigns.filter (prefixReadonly sArg ·.1)
                     for (k, _) in locked do
                       writeErr (encode s!"{(Leash.ShellParse.appendName k).getD k}: readonly variable\n")

@@ -123,7 +123,7 @@ def fixtures (dir : System.FilePath) : IO Unit := do
   IO.FS.writeFile (dir / "three") "1\n2\n3\n"
 
 def runner : String :=
-  "cd \"$1\" && { timeout -k 1 15 env --default-signal=PIPE LC_ALL=C.UTF-8 \"$2\" -c \"$3\" 2>err </dev/null; echo $? >rc; } | head -c 4000000 >stdout"
+  "cd \"$1\" && { timeout -k 1 15 env --default-signal=INT,QUIT,PIPE LC_ALL=C.UTF-8 \"$2\" -c \"$3\" 2>err </dev/null; echo $? >rc; } | head -c 4000000 >stdout"
 
 def observe (base : System.FilePath) (shell script : String) : IO (ByteArray × String × ByteArray) := do
   let dir := base / "w"
@@ -438,7 +438,21 @@ def processCases : List (String × String) :=
     ("BASHPID: nested in a script and on stdin", "cat > s <<'END_S'\n( (kill $BASHPID; echo no); echo in $?; kill $BASHPID; echo no); echo out $?\nEND_S\nb=$(readlink /proc/$$/exe); $b ./s; echo $?; $b < s; echo $?"),
     ("BASHPID: exit trap in sub in a script and on stdin", "cat > s <<'END_S'\n(trap 'echo bye $?' EXIT; kill $BASHPID; echo no); echo alive $?\nEND_S\nb=$(readlink /proc/$$/exe); $b ./s; echo $?; $b < s; echo $?") ]
 
-def allCases : List (String × String) := cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases ++ appendCases ++ exitTrapCases ++ arithErrorCases ++ modeCases ++ timeCases ++ processCases
+def quitCases : List (String × String) :=
+  [ ("QUIT: subshell", "(kill -QUIT $BASHPID; echo a); echo $?"),
+    ("QUIT: cmdsub", "x=$(kill -QUIT $BASHPID; echo c); echo \"$x\" $?"),
+    ("QUIT: stage", "(kill -QUIT $BASHPID; echo d) | cat; echo ${PIPESTATUS[*]}"),
+    ("QUIT: child mask", "env grep SigIgn /proc/self/status; (env grep SigIgn /proc/self/status); x=$(env grep SigIgn /proc/self/status); echo $x; env grep SigIgn /proc/self/status | cat; exec env grep SigIgn /proc/self/status"),
+    ("QUIT: child mask bg", "env grep SigIgn /proc/self/status & wait"),
+    ("QUIT: child mask with traps", "trap 'echo T' TERM; env grep Sig[IB] /proc/self/status; trap '' QUIT; env grep SigIgn /proc/self/status; (env grep SigIgn /proc/self/status; :); trap - QUIT; env grep SigIgn /proc/self/status; echo x"),
+    ("QUIT: trap sub", "trap 'echo Q' QUIT; (kill -QUIT $BASHPID; echo k); echo $?"),
+    ("QUIT: external dies", "env sleep 5 & kill -QUIT $!; kill $!; wait $!; echo $?"),
+    ("QUIT: return", "f() { (return 5; echo no); echo $?; x=$(return 6); echo $?; (return 7) | cat; echo ${PIPESTATUS[0]}; (return 8) & wait $!; echo $?; (trap 'echo e $?' EXIT; return 9); echo $?; }; f"),
+    ("QUIT: self in a script and on stdin", "cat > s <<'END_S'\nkill -QUIT $$; echo b $?\nEND_S\nb=$(readlink /proc/$$/exe); $b ./s; echo $?; $b < s; echo $?"),
+    ("QUIT: subshell in a script and on stdin", "cat > s <<'END_S'\n(kill -QUIT $BASHPID; echo a); echo $?\nEND_S\nb=$(readlink /proc/$$/exe); $b ./s; echo $?; $b < s; echo $?"),
+    ("QUIT: bg in a script and on stdin", "cat > s <<'END_S'\n{ kill -QUIT $BASHPID; echo e; } & wait $!; echo $?\nEND_S\nb=$(readlink /proc/$$/exe); $b ./s; echo $?; $b < s; echo $?") ]
+
+def allCases : List (String × String) := cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases ++ appendCases ++ exitTrapCases ++ arithErrorCases ++ modeCases ++ timeCases ++ processCases ++ quitCases
 
 def interruptCases : List (String × String × String) :=
   [ ("external command", "sleep @", "130"),

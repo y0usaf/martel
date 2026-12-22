@@ -173,6 +173,10 @@ def ignoredSignals : IO Nat := do
   let digits := ((text.splitOn "SigIgn:\t")[1]?.getD "").toList.takeWhile Char.isAlphanum
   pure (digits.foldl (fun n c => n * 16 + (if c.isDigit then c.toNat - 48 else c.toNat - 87)) 0)
 
+def ignoredAtStart (sig : Nat) : IO Bool := withPage fun page => do
+  let _ ← Posix.syscall6 13 (USize.ofNat sig) 0 page 8 0 0
+  pure ((← Posix.memrchr page 1 1) != 0)
+
 def setSignalMask (mask : Nat) : IO Unit := withWords [mask] fun page => do
   let _ ← Posix.syscall6 14 2 page 0 8 0 0
 

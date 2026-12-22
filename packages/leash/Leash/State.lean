@@ -56,6 +56,7 @@ structure ShellExt where
   jobPid : Nat := 0
   shared : Bool := false
   direct : Nat := 0
+  quitOff : Bool := false
   openJobs : Bool := false
   jobStdin : Nat := 0
   sigMask : Nat := 0

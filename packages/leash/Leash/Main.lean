@@ -796,6 +796,9 @@ def main (argv : List String) : IO UInt32 := do
       return 0
     if opts.validateMode then
       return ← runValidate
+    let quitOff := !(← ignoredAtStart 3)
+    if quitOff then
+      let _ ← Posix.signal 3 1
     match ← makeInitState opts.sandbox with
     | .error e =>
       stderr.putStr s!"leash: {e}\n"
@@ -805,7 +808,8 @@ def main (argv : List String) : IO UInt32 := do
       let initState1 := { initState0 with
         errexit := opts.errexitFlag
         nounset := opts.nounsetFlag
-        posArgs := opts.posArgs }
+        posArgs := opts.posArgs
+        x.quitOff := quitOff }
       let initState ← if isLogin && !opts.jsonMode && !opts.replMode then
           sourceEtcProfile initState1
         else
