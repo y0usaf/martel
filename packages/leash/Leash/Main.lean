@@ -698,6 +698,7 @@ structure CliOpts where
   cmd : Option String := none
   scriptFile : Option String := none
   allexportFlag : Bool := false
+  noclobberFlag : Bool := false
   arg0 : Option String := none
   stdinArgs : Bool := false
   posArgs : List String := []
@@ -717,6 +718,7 @@ def parseShortFlags (cs : List Char) (opts : CliOpts) : Option (CliOpts × Bool)
       | 'i' => some ({ o with forceInteractive := true }, needCmd)
       | 's' => some ({ o with stdinArgs := true }, needCmd)
       | 'a' => some ({ o with allexportFlag := true }, needCmd)
+      | 'C' => some ({ o with noclobberFlag := true }, needCmd)
       | 'e' => some ({ o with errexitFlag := true }, needCmd)
       | 'u' => some ({ o with nounsetFlag := true }, needCmd)
       | 'c' => some (o, true)
@@ -836,6 +838,7 @@ def main (argv : List String) : IO UInt32 := do
         posArgs := opts.posArgs
         x.arg0 := (opts.arg0 <|> opts.scriptFile).getD invoked
         x.allexport := opts.allexportFlag
+        x.noclobber := opts.noclobberFlag
         x.inputFlag := if opts.cmd.isSome then "c" else if opts.scriptFile.isSome then "" else "s"
         x.quitOff := quitOff }
       let initState ← if isLogin && !opts.jsonMode && !opts.replMode then

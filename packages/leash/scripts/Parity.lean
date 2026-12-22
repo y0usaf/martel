@@ -200,6 +200,14 @@ def failedWriteCases : List (String × String) :=
     ("failed write of file tools", "cat lines > /dev/full; echo $?; head -n 1 lines > /dev/full; echo $?; tail -n 1 lines > /dev/full; echo $?; wc -l lines > /dev/full; echo $?; ls lines > /dev/full; echo $?; grep a lines > /dev/full; echo $?; expr 1 + 1 > /dev/full; echo $?; env > /dev/full; echo $?"),
     ("reader gone", "while :; do echo x; done | head -1; echo ${PIPESTATUS[*]}; { sleep 0.2; echo a; echo after >&2; } 2>&1 >&3 3>&- | true; trap '' PIPE; while :; do echo x || break; done | head -1; echo ${PIPESTATUS[*]}; { sleep 0.2; echo a 2>/dev/null; echo $? >&2; } 2>out | true; cat out") ]
 
+def noclobberCases : List (String × String) :=
+  [ ("noclobber keeps an existing file", "printf old > a; set -C; echo new > a; echo $? $(cat a); echo new >| a; echo $? $(cat a); echo more >> a; echo $? $(cat a); echo n > fresh; echo $? $(cat fresh); echo n > fresh; echo $?; echo 'echo x > a' > s; (. ./s; echo $?) 2>&1 | sed 's/.*a: /a: /'"),
+    ("noclobber and the command", "echo old > a; set -C; touch ran > a; echo $? $(ls ran 2>/dev/null); /bin/echo x > a; echo $?; : > a; echo $?; x=1 > a; echo $? $x; > a; echo $?; { echo g; } > a; echo $?; f() { echo f; }; f > a; echo $?; exec > a; echo $? $(cat a)"),
+    ("noclobber on several outputs", "echo old > a; set -C; echo x &> a; echo $?; echo x >& a; echo $?; echo x 2> a; echo $?; echo x 3> a; echo $?; echo x &>> a; echo $?; echo y 2>| a; echo $?; echo z &> new; echo $?; echo z &> new; echo $?; echo w 1<> new; echo $?; cat a new"),
+    ("noclobber on things that are not regular files", "set -C; echo x > /dev/null; echo $?; echo x &> /dev/null; echo $?; mkdir d; echo x > d; echo $?; ln -s none l; echo x > l; echo $?; ls none 2>/dev/null; echo r > r; ln -s r k; echo x > k; echo $? $(cat r); mkfifo p; cat p & echo x > p; echo $?; wait; echo x > /dev/full; echo $?"),
+    ("noclobber option names", "set -C; echo $-; set -o | grep noclobber; set +o | grep noclobber; set +C; echo $-; set -o noclobber; echo $-; echo a > f; echo b > f; echo $?; set +o noclobber; echo b > f; echo $? $(cat f); set -Ce; echo $-; echo c > f; echo unreached"),
+    ("noclobber in a subshell", "echo old > a; (set -C; echo x > a; echo $? $-); echo x > a; echo $? $(cat a); set -C; (echo y > a; echo $?; set +C; echo y > a; echo $? $-); echo z > a; echo $? $(cat a) $-; x=$(set +C; echo c > a; echo $-); echo $x $-; echo q | { echo y > a; echo $?; }") ]
+
 def loopText : String :=
   "i=0; while [ $i -lt 1000000 ]; do i=$((i+1)); done; echo \"while rc=$? i=$i\"\n\
 i=0; while [ $i -lt 150000 ]; do i=$((i+1)); done; echo \"while rc=$? i=$i\"\n\
@@ -761,7 +769,7 @@ def procSubCases : List (String × String) :=
     ("process substitution: exit trap", "trap \"head -n 1 <(yes)\" EXIT; echo a"),
     ("process substitution: exit inside", "while read a; do echo $a; exit 6; done < <(yes x)") ]
 
-def allCases : List (String × String) := cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases ++ appendCases ++ exitTrapCases ++ arithErrorCases ++ modeCases ++ timeCases ++ processCases ++ quitCases ++ nameCases ++ printfCases ++ quoteCases ++ allexportCases ++ subscriptCases ++ smallCases ++ readSignalCases ++ errexitCases ++ failedWriteCases ++ procSubCases.map (fun (name, script) => (name, eachMode script))
+def allCases : List (String × String) := cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases ++ appendCases ++ exitTrapCases ++ arithErrorCases ++ modeCases ++ timeCases ++ processCases ++ quitCases ++ nameCases ++ printfCases ++ quoteCases ++ allexportCases ++ subscriptCases ++ smallCases ++ readSignalCases ++ errexitCases ++ failedWriteCases ++ noclobberCases ++ procSubCases.map (fun (name, script) => (name, eachMode script))
 
 def interruptCases : List (String × String × String) :=
   [ ("external command", "sleep @", "130"),

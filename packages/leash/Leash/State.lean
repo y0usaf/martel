@@ -62,6 +62,7 @@ structure ShellExt where
   openJobs : Bool := false
   arg0 : String := "leash"
   allexport : Bool := false
+  noclobber : Bool := false
   caseVars : List (String × Bool) := []
   callNames : List String := []
   toExport : List String := []
@@ -321,6 +322,7 @@ def lookupFdPath (s : ReplState) (fd : Nat) : Option String :=
   | 'T' => some { s with x.functrace := on }
   | 'E' => some { s with x.errtrace := on }
   | 'a' => some { s with x.allexport := on }
+  | 'C' => some { s with x.noclobber := on }
   | _ => none
 
 def setOptName (s : ReplState) (name : String) (on : Bool) : Option ReplState :=
@@ -333,6 +335,7 @@ def setOptName (s : ReplState) (name : String) (on : Bool) : Option ReplState :=
   | "functrace" => setOptChar s 'T' on
   | "errtrace" => setOptChar s 'E' on
   | "allexport" => setOptChar s 'a' on
+  | "noclobber" => setOptChar s 'C' on
   | _ => none
 
 def applyOptChars (s : ReplState) (on : Bool) : List Char → Option ReplState
@@ -345,7 +348,7 @@ def applyOptChars (s : ReplState) (on : Bool) : List Char → Option ReplState
 def optFlagsStr (s : ReplState) : String :=
   let flag := fun (on : Bool) (text : String) => if on then text else ""
   flag s.x.allexport "a" ++ flag s.errexit "e" ++ flag s.noglob "f" ++ "h" ++ flag s.x.prompting "im" ++
-    flag s.nounset "u" ++ flag s.xtrace "x" ++ "B" ++ flag s.x.errtrace "E" ++ flag s.x.prompting "H" ++
+    flag s.nounset "u" ++ flag s.xtrace "x" ++ "B" ++ flag s.x.noclobber "C" ++ flag s.x.errtrace "E" ++ flag s.x.prompting "H" ++
     flag s.x.functrace "T" ++ s.x.inputFlag
 
 def octalDigitChar (n : Nat) : Char :=
@@ -812,7 +815,7 @@ def resetState (s : ReplState) : ReplState :=
     nullglob := false
     dotglob := false
     x := { s.x with assocs := [], localAssocs := [], namerefs := [], extglob := false, globstar := false, caseVars := [],
-                    functrace := false, errtrace := false, pipeStatus := [0] } }
+                    functrace := false, errtrace := false, noclobber := false, pipeStatus := [0] } }
 
 def transition {α : Type} (s : ReplState) (f : ReplState → Except String (ReplState × α)) :
     ReplState × Except String α :=

@@ -1610,7 +1610,7 @@ def parseRedirAt (st : PSt) : Except SynErr (Option (SRedir × PSt)) := do
     else if pPeekAt s0 1 == some '|' then
       let s1 := pSkipHws (pAdv s0 2)
       let (w, s2) ← readSWord s1
-      return some ({ fd := fdOpt.getD 1, op := .outT, target := w }, s2)
+      return some ({ fd := fdOpt.getD 1, op := .outForce, target := w }, s2)
     else
       let s1 := pSkipHws (pAdv s0 1)
       let (w, s2) ← readSWord s1

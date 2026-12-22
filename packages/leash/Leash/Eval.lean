@@ -267,6 +267,7 @@ def resetShell (s : ReplState) : IO ReplState := do
 
 def ioErrorText : IO.Error → String
   | .noFileOrDirectory .. => "No such file or directory"
+  | .alreadyExists .. => "cannot overwrite existing file"
   | .permissionDenied _ _ text => text.capitalize
   | .inappropriateType _ 20 _ => "Not a directory"
   | .inappropriateType .. => "Is a directory"
@@ -1457,7 +1458,7 @@ def optionStates (s : ReplState) : List (String × Bool) :=
   [("allexport", s.x.allexport), ("braceexpand", true), ("emacs", false), ("errexit", s.errexit),
    ("errtrace", s.x.errtrace), ("functrace", s.x.functrace), ("hashall", true), ("histexpand", s.x.prompting),
    ("history", s.x.prompting), ("ignoreeof", false), ("interactive-comments", true), ("keyword", false),
-   ("monitor", s.x.prompting), ("noclobber", false), ("noexec", false), ("noglob", s.noglob), ("nolog", false),
+   ("monitor", s.x.prompting), ("noclobber", s.x.noclobber), ("noexec", false), ("noglob", s.noglob), ("nolog", false),
    ("notify", false), ("nounset", s.nounset), ("onecmd", false), ("physical", false), ("pipefail", s.pipefail),
    ("posix", false), ("privileged", false), ("verbose", false), ("vi", false), ("xtrace", s.xtrace)]
 
@@ -2595,12 +2596,19 @@ def redirOpen (saved : IO.Ref (List (UInt32 × Option UInt32))) (s : ReplState) 
   | .ok full =>
     try
       let fp := System.FilePath.mk full
-      let handleMode ← match mode with
+      let existing ← match mode with
         | .readWrite =>
           if !(← fp.pathExists) then IO.FS.writeFile fp ""
-          pure mode
-        | _ => pure mode
-      let source ← openHigh full handleMode
+          pure none
+        | .writeNew => try pure (some (← fp.metadata).type) catch _ => pure none
+        | _ => pure none
+      if existing matches some .file then throw (.alreadyExists none 17 "")
+      let source ← openHigh full (if existing.isSome then .append else mode)
+      if existing.isSome then
+        if (← System.FilePath.metadata (fdPath source)).type matches .file then
+          closeFd source
+          throw (.alreadyExists none 17 "")
+        let _ ← Posix.fcntl source 4 0
       redirInstall saved source targets
       pure (.ok ())
     catch e =>
@@ -2661,9 +2669,10 @@ def applyRedirsLoop
     | .dupIn n => duplicate n
     | .inp => openTarget .read [fd]
     | .inout => openTarget .readWrite [fd]
-    | .outT => openTarget .write [fd]
+    | .outT => openTarget (if cur.x.noclobber then .writeNew else .write) [fd]
+    | .outForce => openTarget .write [fd]
     | .outA => openTarget .append [fd]
-    | .bothT => openTarget .write [1, 2]
+    | .bothT => openTarget (if cur.x.noclobber then .writeNew else .write) [1, 2]
     | .bothA => openTarget .append [1, 2]
 
 def emitRes (r : ReplState × EvalResult) (argv : List String := []) : IO (ReplState × EvalResult) := do
@@ -2690,7 +2699,7 @@ def stageStdin (s : ReplState) (piped : Bool) : SCmd → Nat
   | _ => if piped then 2 else s.x.jobStdin
 
 def readsStdin (rs : List SRedir) : Bool :=
-  rs.any (fun r => r.fd == 0 && match r.op with | .outT | .outA | .bothT | .bothA => false | _ => true)
+  rs.any (fun r => r.fd == 0 && match r.op with | .outT | .outForce | .outA | .bothT | .bothA => false | _ => true)
 
 def keptTraps (s : ReplState) : List (String × String) :=
   s.traps.filter (fun (k, cmd) => cmd.isEmpty || (k == "ERR" && s.x.errtrace))

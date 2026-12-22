@@ -63,6 +63,7 @@ abbrev SWord := List SPart
 
 inductive SRedirOp where
   | outT
+  | outForce
   | outA
   | inp
   | dupOut (n : Nat)
