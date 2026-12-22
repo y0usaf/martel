@@ -92,9 +92,14 @@ def makeInitState (sandboxOpt : Option String) : IO (Except String ReplState) :=
   match normSandbox with
   | .error e => pure (.error e)
   | .ok root =>
+    let named := (lookupAssoc "PWD" initEnv).getD ""
+    let same ← if named == normCwd then pure true
+      else if !named.startsWith "/" then pure false
+      else try pure ((← IO.FS.realPath named).toString == normCwd) catch _ => pure false
+    let env := if same || found.isNone then initEnv else setAssoc "PWD" normCwd initEnv
     pure (.ok {
       cwd := normCwd
-      env := initEnv
+      env := env
       vars := []
       history := {}
       sandboxRoot := root

@@ -453,13 +453,66 @@ def quitCases : List (String × String) :=
     ("QUIT: bg in a script and on stdin", "cat > s <<'END_S'\n{ kill -QUIT $BASHPID; echo e; } & wait $!; echo $?\nEND_S\nb=$(readlink /proc/$$/exe); $b ./s; echo $?; $b < s; echo $?") ]
 
 def nameCases : List (String × String) :=
-  [ ("$0: name after the command", "b=$(readlink /proc/$$/exe); $b -c 'echo \"$0|$*|$#\"' name a b; $b -c 'echo \"$0|$#\"' name; $b -c 'echo \"[$0]\"' ''; $b -c 'echo \"$0|$*\"' -- a; $b -uc 'echo \"$0|$*\"' n x"),
+  [ ("$0: plain -c", "ln -s $(readlink /proc/$$/exe) xsh; ./xsh -c 'echo $0; f() { echo $0; }; f; (echo $0); echo $(echo $0) ${0##*/} ${#0} ${@:0:1}'; PATH=$PWD:$PATH; xsh -c 'echo $0'; $PWD/xsh -c '[ $0 = $PWD/xsh ]; echo $?'"),
+    ("$0: name after the command", "b=$(readlink /proc/$$/exe); $b -c 'echo \"$0|$*|$#\"' name a b; $b -c 'echo \"$0|$#\"' name; $b -c 'echo \"[$0]\"' ''; $b -c 'echo \"$0|$*\"' -- a; $b -uc 'echo \"$0|$*\"' n x"),
+    ("$0: script", "b=$(readlink /proc/$$/exe); echo 'echo \"$0|$*\"; f() { echo \"f $0\"; }; f x; . ./l q; echo \"$0|$*\"' > s; echo 'echo \"src $0|$*\"' > l; $b ./s A; $b s; $b $PWD/s | sed \"s#$PWD#D#\"; $b -e s B"),
+    ("$0: shebang", "b=$(readlink /proc/$$/exe); { echo \"#!$b\"; echo 'echo \"$0|$*\"'; } > h.sh; chmod +x h.sh; ./h.sh a; PATH=$PWD:$PATH; h.sh | sed \"s#$PWD#D#\""),
     ("$0: sourced under -c", "echo 'echo \"$0|$*\"' > l; b=$(readlink /proc/$$/exe); $b -c '. ./l q; echo \"$0|$*\"' nm z"),
     ("$0: stdin", "ln -s $(readlink /proc/$$/exe) xsh; echo 'echo \"$0|$*\"' | ./xsh; echo 'echo \"$0|$*\"' | ./xsh -s a b; echo 'echo \"$0|$*\"' | ./xsh -s -- a b"),
     ("$0: login", "ln -s $(readlink /proc/$$/exe) xsh; env -a zed ./xsh -c 'echo $0'"),
     ("$0: trap and eval", "ln -s $(readlink /proc/$$/exe) xsh; ./xsh -c 'trap \"echo \\$0\" EXIT; eval \"echo \\$0\"; echo x | { read z; echo $0; }; echo $0 & wait'") ]
 
-def allCases : List (String × String) := cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases ++ appendCases ++ exitTrapCases ++ arithErrorCases ++ modeCases ++ timeCases ++ processCases ++ quitCases ++ nameCases
+def printfCases : List (String × String) :=
+  [ ("printf -v: basic", "printf -v x 'a%sb\\n' 1 2; echo \"[$x] $?\"; printf -v x plain; echo \"$x\""),
+    ("printf -v: glued", "printf -vx '%s' hi; echo $x; printf -v x -- '%s-' a b; echo $x"),
+    ("printf -v: array elem", "a=(1 2 3); printf -v 'a[1]' '%03d' 7; echo \"${a[*]}\"; i=2; printf -v 'a[i]' z; printf -v \"a[$i+2]\" y; printf -v 'a[-1]' last; echo \"${a[*]} ${!a[*]}\""),
+    ("printf -v: new array", "printf -v 'n[3]' q; echo ${#n[*]} ${!n[*]} ${n[3]}; printf -v b[0] w; echo $b"),
+    ("printf -v: dollar index", "i=2; printf -v 'a[$i]' z; echo ${!a[*]}; printf -v 'a[$((i+1))]' z; echo ${!a[*]}"),
+    ("printf -v: assoc", "declare -A m; printf -v 'm[k one]' v1; printf -v 'm[$x]' v2; k=kk; printf -v \"m[$k]\" v3; echo ${#m[*]} \"${m[k one]}\" \"${m[kk]}\"; for q in \"${!m[@]}\"; do echo \"$q\"; done | sort"),
+    ("printf -v: scalar of array", "a=(1 2 3); printf -v a zero; echo ${a[*]}; declare -A m; printf -v m zero; echo ${m[0]}"),
+    ("printf -v: integer", "declare -i n; printf -v n '3+4'; echo $n; printf -v n '%d' 5; echo $n"),
+    ("printf -v: readonly", "readonly r=1; printf -v r x; echo $? $r; echo after"),
+    ("printf -v: readonly elem", "readonly a=(1); printf -v 'a[0]' x; echo $? ${a[0]}; echo after"),
+    ("printf -v: bad name", "printf -v 1x a; echo $?; printf -v 'a b' x; echo $?; printf -v '' x; echo $?; printf -v 'x[' y; echo $?; printf -v 'x[]' y; echo $?"),
+    ("printf -v: no format", "printf -v x; echo $?; printf; echo $?; printf -v; echo $?"),
+    ("printf -v: bad arith index", "printf -v 'a[1/0]' x; echo same $?\necho next $? ${#a[*]}"),
+    ("printf -v: at index", "printf -v 'a[@]' x; echo $? ${#a[*]}"),
+    ("printf -v: neg index", "printf -v 'a[-1]' x; echo $? ${#a[*]}"),
+    ("printf -v: local", "f() { local v; printf -v v in; echo $v; printf -v g out; }; v=1; f; echo $v $g"),
+    ("printf -v: nameref", "declare -n r=t; printf -v r hey; echo $t"),
+    ("printf -v: export kept", "export e=1; printf -v e 2; sh -c 'echo $e'"),
+    ("printf -v: status", "printf -v x '%d' abc; echo $? \"[$x]\"; printf -v x '%d' 12abc; echo $? \"[$x]\""),
+    ("printf -v: formats", "printf -v x '%5.1f|%x|%-4s|%c|%%|%b' 3.14159 255 ab xyz 'a\\tb'; echo \"$x\""),
+    ("printf -v: newlines kept", "printf -v x 'a\\n\\n'; echo \"[$x]\"; printf -v x '%s\\n' 1 2 3; echo \"[$x]\""),
+    ("printf -v: nul", "printf -v x 'a\\0b'; echo \"[$x]\" ${#x}"),
+    ("printf -v: empty", "x=1; printf -v x ''; echo \"[$x]\"; printf -v x '%s'; echo \"[$x]\""),
+    ("printf -v: q", "printf -v x '%q ' 'a b' \"it's\" $'n\\nl' ''; echo \"$x\"; eval \"set -- $x\"; echo $# \"$1\" \"$2\" \"$3\""),
+    ("printf -v: T", "printf -v y '%(%Y)T' -1; [ $y = $(date +%Y) ]; echo $?; printf -v y '%(%F %T)T|%s' 86400 z; echo \"$y\"; printf -v y '%(%Y)T'; [ $y = $(date +%Y) ]; echo $?"),
+    ("printf -v: special vars", "printf -v IFS ,; set -- a b; echo \"$*\""),
+    ("printf -v: in subshell", "x=0; (printf -v x 1; echo $x); echo $x; printf 5 | { printf -v x 2; echo $x; }; echo $x; y=$(printf -v x 3; echo $x); echo $y $x"),
+    ("printf -v: loop", "for i in 1 2 3; do printf -v \"v$i\" '%s' $((i*i)); done; echo $v1 $v2 $v3"),
+    ("printf -v: redirect", "printf -v x hi > f; echo \"$x\" $(wc -c < f)"),
+    ("printf -v: long", "s=$(printf '%5000s' x); printf -v l '%s%s' \"$s\" \"$s\"; echo ${#l}"),
+    ("printf -v: unicode", "printf -v x '%s\\u00e9' é; echo \"$x\" ${#x}"),
+    ("printf -v: raw bytes", "printf -v x '\\377'; printf %s \"$x\" | od -An -tx1"),
+    ("printf -v: dashdash", "printf -- '-%s\\n' a; printf -x a; echo $?; printf - ; echo; printf -- -v x y; echo"),
+    ("printf -v: nounset idx", "set -u; printf -v 'a[nope]' x; echo $?"),
+    ("printf -v: PWD of a moved start", "b=$(readlink /proc/$$/exe); mkdir d; ln -s d l; env -C d $b -c 'echo ${PWD##*/}; sh -c \"echo \\${PWD##*/}\"; [ $PWD = $(pwd) ]; echo $?'; env -u PWD $b -c '[ $PWD = $(pwd) ]; echo $?; env | grep -c ^PWD='; PWD=/nope $b -c '[ $PWD = $(pwd) ]; echo $?'; cd l; $b -c 'echo ${PWD##*/}'"),
+    ("printf -v: basic in a script and on stdin", "cat > s <<'END_S'\nprintf -v x 'a%sb\\n' 1 2; echo \"[$x] $?\"; printf -v x plain; echo \"$x\"\nEND_S\nb=$(readlink /proc/$$/exe); $b ./s; echo $?; $b < s; echo $?"),
+    ("printf -v: array elem in a script and on stdin", "cat > s <<'END_S'\na=(1 2 3); printf -v 'a[1]' '%03d' 7; echo \"${a[*]}\"; i=2; printf -v 'a[i]' z; printf -v \"a[$i+2]\" y; printf -v 'a[-1]' last; echo \"${a[*]} ${!a[*]}\"\nEND_S\nb=$(readlink /proc/$$/exe); $b ./s; echo $?; $b < s; echo $?"),
+    ("printf -v: bad arith index in a script and on stdin", "cat > s <<'END_S'\nprintf -v 'a[1/0]' x; echo same $?\necho next $? ${#a[*]}\nEND_S\nb=$(readlink /proc/$$/exe); $b ./s; echo $?; $b < s; echo $?") ]
+
+def quoteCases : List (String × String) :=
+  [ ("printf: q", "printf '%q\\n' 'a b' \"it's\" '' 'x$y' 'a~' '~a' 'é' 'a;b' '#a' 'a#' 'a=b' '{a,b}' '!x' 'a%b' 'a,b' 'a:b' 'a@b' 'a^b' 'a+b' '\\'"),
+    ("printf: q ctl", "printf '%q\\n' $'a\\nb' $'a\\tb' $'\\e[0m' $'\\x01'"),
+    ("printf: T", "printf '%(%Y)T\\n' 0; printf '%(%s)T\\n' 5"),
+    ("printf: T now", "[ \"$(printf '%(%Y)T' -1)\" = \"$(date +%Y)\" ]; echo $?"),
+    ("printf: usage", "printf; echo $?; printf -- '%s\\n' a; printf '-x\\n'; echo $?"),
+    ("printf: q more", "printf '%q\\n' 'a=~b' 'a:~b' '~' 'a`b' 'a\"b' 'a|b&c<d>e' 'a*b?c[d]' $'\\177' $'a\\\\\\nb' \"a'\nb\" $'é\\n' $'\\a\\b\\v\\f\\r' 'x-_./y' $'\\xff'"),
+    ("printf: q width", "printf '%10q|%-10q|%.3q|\\n' 'a b' 'a b' 'abcdef'"),
+    ("printf: T more", "printf '%(%d)T %s\\n' 0 a 86400 b; printf '[%10(%Y)T]\\n' 0; printf '%()T\\n' 0 | wc -c; TZ=UTC printf '%(%H)T\\n' 0; export TZ=Asia/Tokyo; printf '%(%H)T\\n' 0; printf '%(%Y)T\\n' abc; echo $?") ]
+
+def allCases : List (String × String) := cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases ++ appendCases ++ exitTrapCases ++ arithErrorCases ++ modeCases ++ timeCases ++ processCases ++ quitCases ++ nameCases ++ printfCases ++ quoteCases
 
 def interruptCases : List (String × String × String) :=
   [ ("external command", "sleep @", "130"),

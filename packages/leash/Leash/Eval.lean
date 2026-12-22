@@ -1304,6 +1304,107 @@ def evalPrintfFast (fmt : String) (args : List String) : Option String :=
         else loop fuel' as' acc'
   loop (args.length + 2) args []
 
+def quoteChar (c : Char) : String :=
+  match c with
+  | '\n' => "\\n" | '\t' => "\\t" | '\r' => "\\r" | '\\' => "\\\\" | '\'' => "\\'"
+  | c =>
+    if c.toNat == 27 then "\\E" else if c.toNat == 7 then "\\a" else if c.toNat == 8 then "\\b"
+    else if c.toNat == 11 then "\\v" else if c.toNat == 12 then "\\f"
+    else if c.toNat < 32 || (127 ≤ c.toNat && c.toNat < 160) || isRaw c then printfOctal (String.singleton c)
+    else String.singleton c
+
+def quoteWord (s : String) : String :=
+  if s.isEmpty then "''"
+  else if s.any (fun c => c.toNat < 32 || (127 ≤ c.toNat && c.toNat < 160) || isRaw c) then
+    "$'" ++ String.join (s.toList.map quoteChar) ++ "'"
+  else
+    let step := fun (acc : List Char × Option Char) (c : Char) =>
+      let special := " !\"$&'()*,;<>?[\\]^`{|}".toList.contains c || (c == '#' && acc.2.isNone) ||
+        (c == '~' && (acc.2.isNone || acc.2 == some '=' || acc.2 == some ':'))
+      ((if special then c :: '\\' :: acc.1 else c :: acc.1), some c)
+    String.ofList (s.toList.foldl step ([], none)).1.reverse
+
+inductive PrintfSpec where
+  | plain (stars : Nat) (text : Bool)
+  | quoted (stars : Nat)
+  | time (stars : Nat) (format : String)
+
+def splitPrintf : Nat → List Char → List Char → List PrintfSpec → List Char × List PrintfSpec
+  | 0, rest, out, specs => (out.reverse ++ rest, specs.reverse)
+  | _, [], out, specs => (out.reverse, specs.reverse)
+  | fuel + 1, '\\' :: c :: rest, out, specs => splitPrintf fuel rest (c :: '\\' :: out) specs
+  | fuel + 1, '%' :: '%' :: rest, out, specs => splitPrintf fuel rest ('%' :: '%' :: out) specs
+  | fuel + 1, '%' :: rest, out, specs =>
+    let flags := rest.takeWhile (fun c => "-+ #0123456789.*'hlLjzt".toList.contains c)
+    let stars := flags.countP (· == '*')
+    let start := flags.reverse ++ '%' :: out
+    match rest.drop flags.length with
+    | [] => (start.reverse, specs.reverse)
+    | 'q' :: more => splitPrintf fuel more ('s' :: start) (.quoted stars :: specs)
+    | '(' :: more =>
+      let format := more.takeWhile (· != ')')
+      match more.drop format.length with
+      | ')' :: 'T' :: after => splitPrintf fuel after ('s' :: start) (.time stars (String.ofList format) :: specs)
+      | _ => splitPrintf fuel more ('(' :: start) specs
+    | c :: more => splitPrintf fuel more (c :: start) (.plain stars ("scb".toList.contains c) :: specs)
+  | fuel + 1, c :: rest, out, specs => splitPrintf fuel rest (c :: out) specs
+
+def formatTime (env : List (String × String)) (format arg : String) : IO (Except String String) := do
+  let now := arg.isEmpty || arg == "-1" || arg == "-2"
+  let bad := !now && arg.toInt?.isNone
+  let stamp := if now then "now" else "@" ++ toString (arg.toInt?.getD 0)
+  let format := if format.isEmpty then "%X" else format
+  let out ← try
+      let r ← IO.Process.output { cmd := "date", args := #["-d", stamp, "+" ++ format], env := #[("TZ", lookupAssoc "TZ" env)] }
+      pure (r.stdout.dropEnd 1).toString
+    catch _ => pure ""
+  pure (if bad then .error out else .ok out)
+
+def fillPrintf (env : List (String × String)) (specs : List PrintfSpec) :
+    Nat → List PrintfSpec → List String → List String → String → IO (List String × String)
+  | 0, _, _, acc, err => pure (acc.reverse, err)
+  | fuel + 1, todo, args, acc, err => do
+    match todo with
+    | [] => if args.isEmpty || specs.isEmpty then pure (acc.reverse, err) else fillPrintf env specs fuel specs args acc err
+    | spec :: rest =>
+      let stars := match spec with | .plain n _ => n | .quoted n => n | .time n _ => n
+      let widths := (args.take stars) ++ List.replicate (stars - args.length) "0"
+      let args := args.drop stars
+      let acc := widths.reverse ++ acc
+      let (value, err) ← match spec with
+        | .plain _ text => pure (args.headD (if text then "" else "0"), err)
+        | .quoted _ => pure (quoteWord (args.headD ""), err)
+        | .time _ format =>
+          match ← formatTime env format (args.headD "") with
+          | .ok text => pure (text, err)
+          | .error text => pure (text, err ++ s!"printf: {args.headD ""}: invalid number\n")
+      fillPrintf env specs fuel rest (args.drop 1) (value :: acc) err
+
+def localPrintf (env : List (String × String)) (fmt : String) (args : List String) : IO (String × List String × String) := do
+  if !fmt.any (fun c => c == 'q' || c == '(') then return (fmt, args, "")
+  let (out, specs) := splitPrintf fmt.length fmt.toList [] []
+  if specs.all (fun s => s matches .plain _ _) then return (fmt, args, "")
+  let (filled, err) ← fillPrintf env specs ((args.length + 1) * (specs.length + 1) + 1) specs args [] ""
+  pure (String.ofList out, filled, err)
+
+structure PrintfCall where
+  target : Option String := none
+  format : String
+  args : List String
+
+def printfUsage : String := "printf: usage: printf [-v var] format [arguments]"
+
+def parsePrintfArgs (target : Option String) : List String → Except String PrintfCall
+  | [] => .error printfUsage
+  | "--" :: fmt :: args => .ok { target := target, format := fmt, args := args }
+  | ["--"] => .error printfUsage
+  | "-v" :: name :: rest => parsePrintfArgs (some name) rest
+  | ["-v"] => .error ("printf: -v: option requires an argument\n" ++ printfUsage)
+  | flag :: args =>
+    if flag.startsWith "-v" then parsePrintfArgs (some (flag.drop 2).toString) args
+    else if flag.startsWith "-" && flag.length > 1 then .error (s!"printf: -{(flag.drop 1).take 1}: invalid option\n" ++ printfUsage)
+    else .ok { target := target, format := flag, args := args }
+
 def findBuiltinKind (name : String) : Option String :=
   match name with
   | "cd" | "pushd" | "popd" | "dirs" | "pwd" | "export" | "set" | "unset" | "env" | "reset"
@@ -2950,6 +3051,14 @@ def sliceParams (s : ReplState) (spec : String) : Except String (ReplState × Li
   let xs := (lookupParamVal s1 "0").getD "" :: s1.posArgs
   .ok (s1, ← sliceIndexed off len xs.length ((List.range xs.length).zip xs))
 
+def splitTarget (name : String) : Option (String × Option String) :=
+  let base := String.ofList (name.toList.takeWhile (· != '['))
+  let rest := (name.drop base.length).toString
+  if !Leash.ShellParse.isValidVarName base then none
+  else if rest.isEmpty then some (base, none)
+  else if rest.length > 2 && rest.endsWith "]" then some (base, some ((rest.drop 1).dropEnd 1).toString)
+  else none
+
 def appendedVal (s : ReplState) (k old v : String) : Except String (ReplState × String) :=
   if isIntVar s k then do
     let (s1, a) ← (evalArithInt s old).mapError tagSubscript
@@ -2977,6 +3086,21 @@ def assignTypedVarChecked (s : ReplState) (k0 v : String) : Except String ReplSt
   else if (!s1.arrays.isEmpty && (getArray s1 k).isSome) || (!s1.x.assocs.isEmpty && isAssocName s1 k) then
     .ok (assignElemZero s1 k val)
   else assignShellVarChecked s1 k val
+
+def assignTarget (s : ReplState) (name : String) (key : Option String) (v : String) : Except String ReplState := do
+  let some key := key | assignTypedVarChecked s name v
+  let target := refName s name
+  if isReadonly s target then .error s!"{name}: readonly variable"
+  if isAssocName s target then
+    if key.isEmpty then .error s!"{name}[{key}]: bad array subscript"
+    let (s1, val) ← intVal s target v
+    return assignAssocElem s1 target key val
+  if key == "@" || key == "*" then .error s!"{name}[{key}]: bad array subscript"
+  let (s1, i) ← (evalArithInt s key).mapError tagSubscript
+  let (s2, val) ← intVal s1 target v
+  match setArrayElem s2 target i val with
+  | some s3 => .ok s3
+  | none => .error s!"{name}[{key}]: bad array subscript"
 
 def appendVar (s : ReplState) (k v : String) : Except String ReplState := do
   let target := refName s k
@@ -5005,11 +5129,43 @@ def evalArgvFuel (fuel : Nat) (s : ReplState) (cmdEnv : List (String × String))
             pure ({ s with aliases := curAl }, okRes "")
         | "clear", [] => pure (s, okRes "")
         | "echo", eargs => pure (s, okRes (evalEchoArgs eargs))
-        | "printf", fmt :: pargs =>
-          match evalPrintfFast fmt pargs with
-          | some out => pure (s, okRes out)
-          | none =>
-            evalExternalState s cmdEnv cmd args stdinOpt
+        | "printf", pargs =>
+          match parsePrintfArgs none pargs with
+          | .error e => pure (s, errRes e 2)
+          | .ok call =>
+            let zone := match getShellVar s "TZ" with
+              | some v => setAssoc "TZ" v cmdEnv
+              | none => cmdEnv
+            let (fmt, pargs, bad) ← localPrintf (if (lookupAssoc "TZ" cmdEnv).isSome then cmdEnv else zone) call.format call.args
+            let noted := fun (r : EvalResult) =>
+              if bad.isEmpty then r else { r with ok := false, exitCode := 1, stderr := bad ++ r.stderr }
+            let outside := (if fmt.startsWith "-" then ["--", fmt] else [fmt]) ++ pargs
+            match call.target with
+            | none =>
+              match evalPrintfFast fmt pargs with
+              | some out => pure (s, noted (okRes out))
+              | none =>
+                let (s1, r) ← evalExternalState s cmdEnv cmd outside stdinOpt
+                pure (s1, noted r)
+            | some name =>
+              let some (base, key) := splitTarget name | return (s, errRes s!"printf: `{name}': not a valid identifier" 2)
+              let (text, r) ← match evalPrintfFast fmt pargs with
+                | some out => pure (out, okRes)
+                | none => do
+                  let quiet := { s with interactiveTty := false, x.session := s.x.session.inner, x.execTail := false }
+                  let ((_, r), raw) ← captureOut 0 (evalExternalState quiet cmdEnv cmd outside none)
+                  pure (decode (raw.extract 0 ((raw.findIdx? (· == 0)).getD raw.size)), r)
+              let (s, key) ← match key with
+                | some k =>
+                  if k.contains '$' || k.contains '`' then
+                    let (s1, k1) ← expandHeredocBodyFuel f s k
+                    pure (s1, some k1)
+                  else pure (s, key)
+                | none => pure (s, key)
+              if s.x.abort.isSome then return (s, errRes "")
+              match assignTarget s base key text with
+              | .ok s1 => pure (s1, noted r)
+              | .error e => pure (if tagged e then fault s e else (s, errRes e))
         | _, _ =>
           evalExternalState s cmdEnv cmd args stdinOpt
 
