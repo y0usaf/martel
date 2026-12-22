@@ -177,6 +177,8 @@ def arithCases : List (String × String) :=
     ("minimum divided by minus one", "x=-9223372036854775808; echo $((x/-1)) $((x%-1)) $((-x))"),
     ("division by zero fails", "((1/0)); echo $?; ((1%0)); echo $?; let 'x=1/0'; echo $?; echo $((0&&1/0)) $((1||1/0))"),
     ("assignment operators wrap", "x=9223372036854775807; ((x++)); echo $x; ((x/=-1)); echo $x; x=-7; ((x%=4)); echo $x; ((x<<=65)); echo $x; ((x>>=1)); echo $x"),
+    ("same precedence groups from the left", "echo $((10-3-2)) $((10-3+2)) $((100/7/2)) $((100/7*2)) $((100%7*3)) $((2-3*4%5))"),
+    ("assignment operators divide", "x=-9223372036854775808; ((x%=-1)); echo $? $x; x=-7; ((x/=2)); echo $x; ((x-=10-3-2)); echo $x; ((x*=1<<62)); echo $x; ((x/=0)); echo $? $x; echo $((0&&(x/=0))) $x"),
     ("let", "let 'x=-7/2' 'y=x*2'; echo $x $y $?; let 0; echo $?; let x+=9223372036854775807; echo $x"),
     ("for header arithmetic", "for ((i=-7;i/3<0;i++)); do echo $i $((i%3)); done; for ((i=1;i!=0;i<<=16)); do echo $i; done"),
     ("array subscripts", "a=(1 2 3 4); echo ${a[-7/2]} ${a[-7%3]} ${a[1<<64]}; a[-9%4]=z; echo ${a[*]}; ((a[-7/3]+=5)); echo ${a[*]}"),
