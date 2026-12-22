@@ -11,7 +11,6 @@ open Leash.Bytes
 @[extern "fork"] opaque _root_.Posix.fork : BaseIO UInt32
 @[extern "pipe2"] opaque _root_.Posix.pipe2 (addr : USize) (flags : UInt32) : BaseIO UInt32
 @[extern "waitpid"] opaque _root_.Posix.waitpid (pid : UInt32) (status : USize) (opts : UInt32) : BaseIO UInt32
-@[extern "syscall"] opaque _root_.Posix.syscall (nr : UInt64) (arg : UInt32) : BaseIO UInt64
 @[extern "syscall"] opaque _root_.Posix.syscall6 (nr a b c d e f : USize) : BaseIO USize
 @[extern "signal"] opaque _root_.Posix.signal (sig : UInt32) (handler : USize) : BaseIO USize
 @[extern "mmap"] opaque _root_.Posix.mmap (addr len : USize) (prot flags fd : UInt32) (off : UInt64) : BaseIO USize
@@ -89,6 +88,30 @@ def dataFd (data : ByteArray) : IO UInt32 := do
     h.write data
     h.flush
   moveHigh m
+
+def pathCall (path : String) (call : USize → BaseIO USize) : IO USize := withPage fun page => do
+  let text ← dataFd (encode path)
+  let _ ← Posix.read text page pageSize
+  closeFd text
+  call page
+
+def pathReachable (path : String) : IO Bool := do
+  pure ((← pathCall path fun p => Posix.syscall6 21 p 0 0 0 0 0) == 0)
+
+def chdir (path : String) : IO Bool := do
+  pure ((← pathCall path fun p => Posix.syscall6 80 p 0 0 0 0 0) == 0)
+
+def getcwd : IO (Option String) := withPage fun page => do
+  let n := (← Posix.syscall6 79 page pageSize 0 0 0 0).toNat
+  if n == 0 || n > pageSize.toNat then pure none
+  else pure (some (decode (← peek page (n - 1))))
+
+def keepDir {α : Type} (act : IO α) : IO α := do
+  let dir ← moveHigh (← pathCall "/proc/self/cwd" fun p => Posix.syscall6 2 p 0o12200000 0 0 0 0).toUInt32
+  try act
+  finally
+    let _ ← Posix.syscall6 81 dir.toUSize 0 0 0 0 0
+    closeFd dir
 
 def writeOut (data : ByteArray) : IO Unit := do
   if data.isEmpty then return ()
@@ -284,7 +307,7 @@ def forkChild (act : IO Int) : IO UInt32 := do
       writeErr (encode s!"leash: {e}\n")
       pure 1
     try (← IO.getStdout).flush catch _ => pure ()
-    let _ ← Posix.syscall 231 (UInt32.ofNat (code % 256).toNat)
+    let _ ← Posix.syscall6 231 (USize.ofNat (code % 256).toNat) 0 0 0 0 0
   pure pid
 
 def withSavedFds {α : Type} (fds : List UInt32) (act : IO α) : IO α := do
@@ -373,7 +396,7 @@ def capture {α : Type} (tails : List Tail) (act : IO α) : IO (α × ByteArray 
     closeFd err
     throw e
 
-def captureOut {α : Type} (act : IO α) : IO (α × ByteArray) := do
+def captureOut {α : Type} (act : IO α) : IO (α × ByteArray) := keepDir do
   (← IO.getStdout).flush
   let out ← captureFd captureMark
   try

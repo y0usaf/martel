@@ -64,8 +64,10 @@ def readProcPidPpid : IO (Nat × Nat) := do
     pure (1, 0)
 
 def makeInitState (sandboxOpt : Option String) : IO (Except String ReplState) := do
-  let cwd ← IO.currentDir
-  let normCwd := normalizePath cwd.toString
+  let found ← Leash.Sys.getcwd
+  if found.isNone then
+    IO.eprint ("shell-init: " ++ lostDirText)
+  let normCwd := normalizePath (found.getD ".")
   let initEnv ← readProcEnviron
   let (pid, ppid) ← readProcPidPpid
   let normSandbox : Except String (Option String) ←

@@ -78,7 +78,16 @@ def cases : List (String × String) :=
     ("large substitution", "x=$(head -c 300000 /dev/zero | tr '\\0' y); echo ${#x}"),
     ("many redirects", "i=0; while [ $i -lt 1500 ]; do echo $i > out; read -r v < out; cat <<< $v >/dev/null; x=$(echo $v); i=$((i+1)); done; echo $x"),
     ("many pipelines", "i=0; while [ $i -lt 200 ]; do echo a | read -r x; i=$((i+1)); done; echo $i"),
-    ("large round trip", "head -c 100000000 /dev/urandom > big; f() { cat; }; { f; } < big | ( cat ) > out; sha256sum < big > a; sha256sum < out > b; diff a b && echo same; rm big out") ]
+    ("large round trip", "head -c 100000000 /dev/urandom > big; f() { cat; }; { f; } < big | ( cat ) > out; sha256sum < big > a; sha256sum < out > b; diff a b && echo same; rm big out"),
+    ("deleted directory commands", "mkdir d; cd d; rm -r ../d; env echo hi; echo p | cat; (env echo s); x=$(env echo c); echo $x; ls"),
+    ("deleted directory writes", "r=$PWD; mkdir d; cd d; rm -r ../d; env echo r > f; echo $?; echo a >> f; echo $?; touch g; echo $?; ls \"$r\""),
+    ("deleted directory exit status", "mkdir d; cd d; rm -r ../d; sh -c 'exit 255'; echo $?; nosuchcmd; echo $?"),
+    ("deleted directory left by parent", "mkdir -p a/b; cd a/b; rm -r ../../a; cd ..; echo $?; cd ..; echo $?; touch t; ls; echo x > out"),
+    ("deleted directory subshells", "mkdir d e; cd d; rm -r ../d; (cd ../e; touch in); x=$(cd ../e; touch sub); cat <(cd ../e; ls); touch here; echo $?; cd ../e; ls; ls .."),
+    ("deleted directory at startup", "s=$(readlink /proc/$$/exe); mkdir d; cd d; rm -r ../d; \"$s\" -c 'env echo hi; touch t; echo $?; cd ..; ls'"),
+    ("recreated directory", "mkdir d; cd d; rm -r ../d; mkdir ../d; echo x > ../d/old; echo y > f; echo $?; touch g; echo $?; ls; cat old; echo *; cd ..; ls d"),
+    ("renamed parent directory", "mkdir -p a/b; cd a/b; mv ../../a ../../z; touch t; echo x > f; (cd ..; ls); env pwd | sed 's|.*/z|z|'; touch g & wait; ls; cd ..; pwd | sed 's|.*/z|z|'; echo k > k; ls"),
+    ("redirect into missing directory", "echo x > nodir/f; echo $?; env echo x >> nodir/a/f; echo $?; { echo y; } > nodir/f; echo $?; echo z > nodir/../f; echo $?; ls") ]
 
 def jobCases : List (String × String) :=
   [ ("job sees variable", "T=ran; echo $T > out & sleep 0.3"),
