@@ -139,7 +139,8 @@ def runJsonLoop (initState : ReplState) : IO UInt32 := do
       stdout.putStr (frameLine resp ++ "\n")
       stdout.flush
     | .ok req =>
-      let (nextState, res) ← evalInput state req.code req.reset true true
+      let (nextState, ran) ← evalInput state req.code req.reset true true
+      let (nextState, res) ← if ran.shouldExit then captureSession nextState (leaveShell (nextState, ran)) else pure (nextState, ran)
       state := nextState
       let t1 ← IO.monoMsNow
       let resp : WireResp := {
@@ -156,6 +157,8 @@ def runJsonLoop (initState : ReplState) : IO UInt32 := do
       if res.shouldExit then
         let code := if res.exitCode < 0 then 1 else res.exitCode.toNat
         return code.toUInt32
+  let (_, res) ← captureSession state (leaveShell (state, { okRes with exitCode := state.lastExit }))
+  writeErr (encode (res.stdout ++ res.stderr))
   pure 0
 
 def emitExit (res : EvalResult) : IO UInt32 := do
@@ -165,17 +168,26 @@ def emitExit (res : EvalResult) : IO UInt32 := do
 
 def runCommand (s : ReplState) (terminal : Bool) (act : ReplState → IO (ReplState × EvalResult)) : IO UInt32 := do
   let (st, res) ← act (← if terminal then startSession s .command else pure s)
+  let _ ← emitExit { res with exitCode := 0 }
+  let (st, res) ← leaveShell (st, { res with stdout := "", stderr := "" })
   let code ← emitExit res
   if terminal && st.x.abort == some 130 then dieInterrupted
+  if st.x.killedBy != 0 then dieOf st.x.killedBy
   pure code
 
 def promptInterrupted (s : ReplState) : IO (ReplState × EvalResult) := do
   let (s', res) ← evalInput s ((getTrap s "INT").getD "") false false true
   pure (setLastExit s' 130, res)
 
+def finishRepl (s : ReplState) (last : EvalResult) : IO UInt32 := do
+  let (st, res) ← leaveShell (s, { last with stdout := "", stderr := "" })
+  let code ← emitExit res
+  if st.x.killedBy != 0 then dieOf st.x.killedBy
+  pure code
+
 def runReplLoop (initState : ReplState) : IO UInt32 := do
   let mut state ← if initState.interactiveTty then startSession initState .nested else pure initState
-  let mut lastCode : UInt32 := 0
+  let mut last : EvalResult := okRes
   let mut buf := ""
   repeat
     state := (← reapZombies).foldl noteStatus state
@@ -190,7 +202,8 @@ def runReplLoop (initState : ReplState) : IO UInt32 := do
       if !buf.trimAscii.toString.isEmpty then
         let (nextState, res) ← evalInputDirect state buf
         state := nextState
-        lastCode ← emitExit res
+        last := res
+        let _ ← emitExit res
       break
     buf := if buf.isEmpty then line else buf ++ line
     if buf.trimAscii.toString.isEmpty then
@@ -202,10 +215,10 @@ def runReplLoop (initState : ReplState) : IO UInt32 := do
     buf := ""
     let (nextState, res) ← evalInputDirect state chunk false true state.interactiveTty
     state := nextState
-    lastCode ← emitExit res
-    if res.shouldExit then
-      return lastCode
-  pure lastCode
+    last := res
+    let _ ← emitExit res
+    if res.shouldExit then break
+  finishRepl state last
 
 def runValidate : IO UInt32 := do
   let stdin ← IO.getStdin
@@ -641,10 +654,10 @@ def runInteractive (init : ReplState) (cliTheme : Option String) (cliSymbols : O
         dur := (t1 - t0) / 1000
         if res.shouldExit then
           out (Leash.Style.osc133Mark osc s!"D;{res.exitCode}")
-          return (if res.exitCode < 0 then 1 else res.exitCode.toNat.toUInt32)
+          return ← finishRepl st res
         out (← Leash.Render.renderResultIO (themeOf cfg.themePreset cfg.themeDark mode (presetOf cfg)) st.cwd expanded res width)
         out (Leash.Style.osc133Mark osc s!"D;{res.exitCode}")
-  pure (if lastExit < 0 then 1 else lastExit.toNat.toUInt32)
+  finishRepl st { okRes with exitCode := lastExit }
 
 structure CliOpts where
   jsonMode : Bool := false

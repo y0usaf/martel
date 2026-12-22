@@ -309,7 +309,36 @@ def appendCases : List (String × String) :=
     ("append look-alikes", "s=a; \"s+=b\"; echo $? $s; echo s+=b; 1s+=b; echo $?; s++=b; echo $?; echo $s"),
     ("append status and tilde", "s=a; s+=$(echo b; exit 3); echo $? $s; s=; s+=~; [ \"$s\" = ~ ] && echo home; (s=q; s+=w; echo $s); for i in 1 2; do t+=\" $i\"; done; echo \"$t\"") ]
 
-def allCases : List (String × String) := cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases ++ appendCases
+def exitTrapCases : List (String × String) :=
+  [ ("exit trap after the last command", "trap 'echo bye' EXIT; echo hi"),
+    ("exit trap with exit", "trap 'echo bye $?' EXIT; exit 3"),
+    ("exit trap after a failure", "trap 'echo bye $?' EXIT; false"),
+    ("exit trap with an unknown command", "trap 'echo bye $?' EXIT; nosuchcmd"),
+    ("exit trap with exit inside", "trap 'echo bye; exit 5' EXIT; exit 3"),
+    ("exit trap with bare exit inside", "trap 'false; exit' EXIT; exit 7"),
+    ("exit trap under errexit", "set -e; trap 'echo bye $?' EXIT; false; echo no"),
+    ("exit trap set in a function", "f() { trap 'echo bye $?' EXIT; echo in; }; f; echo out"),
+    ("exit in a function", "trap 'echo bye $?' EXIT; f() { exit 2; }; f; echo no"),
+    ("exit trap not inherited by a subshell", "trap 'echo bye' EXIT; (echo in; exit 4); echo $?; x=$(echo sub); echo $x; echo p | cat"),
+    ("exit trap of a subshell", "(trap 'echo in $?' EXIT; exit 4); echo $?; x=$(trap 'echo sub' EXIT; echo a; exit 3); echo $? $x"),
+    ("exit trap of a background job", "trap 'echo bye' EXIT; (trap 'echo jb $?' EXIT; exit 5) & wait $!; echo $?"),
+    ("exit trap of a pipeline stage", "trap 'echo bye' EXIT; echo q | { trap 'echo st' EXIT; cat; }; echo $?"),
+    ("exit trap and exec", "trap 'echo bye' EXIT; exec /bin/echo gone"),
+    ("exit trap and a failing exec", "trap 'echo bye $?' EXIT; exec nosuchcmd"),
+    ("exit trap on TERM", "trap 'echo bye $?' EXIT; kill -TERM $$; echo no"),
+    ("exit trap on INT", "trap 'echo bye $?' EXIT; kill -INT $$; echo no"),
+    ("exit trap on HUP", "trap 'echo bye $?' EXIT; kill -HUP $$; echo no"),
+    ("exit trap on TERM during a command", "trap 'echo bye $?' EXIT; (sleep 0.2; kill -TERM $$) & sleep 3; echo no"),
+    ("exit trap on TERM in a loop", "trap 'echo bye $?' EXIT; (sleep 0.2; kill -TERM $$) & while :; do :; done; echo no"),
+    ("exit trap shared with TERM", "c() { r=$?; echo clean $r; exit $r; }; trap c EXIT TERM; kill -TERM $$; echo no"),
+    ("exit trap with TERM ignored", "trap '' TERM; trap 'echo bye' EXIT; kill -TERM $$; echo cont"),
+    ("exit trap removed", "trap 'echo bye' EXIT; trap - EXIT; echo hi"),
+    ("exit trap replaced in the trap", "trap 'trap \"echo two\" EXIT; echo one' EXIT; echo hi"),
+    ("exit trap listing", "trap 'echo bye' EXIT; trap 'echo u' USR1; trap -p EXIT USR1; (trap -p EXIT)"),
+    ("exit in an ERR trap", "trap 'echo err; exit 4' ERR; false; echo no"),
+    ("exit status wraps", "trap 'echo bye $?' EXIT; exit 256") ]
+
+def allCases : List (String × String) := cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases ++ appendCases ++ exitTrapCases
 
 def interruptCases : List (String × String × String) :=
   [ ("external command", "sleep @", "130"),

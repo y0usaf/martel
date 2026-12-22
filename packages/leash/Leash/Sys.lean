@@ -157,6 +157,11 @@ def withWords {α : Type} (words : List Nat) (act : USize → IO α) : IO α := 
 
 def signalBit (sig : Nat) : Nat := 1 <<< (sig - 1)
 
+def ignoredSignals : IO Nat := do
+  let text ← try IO.FS.readFile "/proc/self/status" catch _ => pure ""
+  let digits := ((text.splitOn "SigIgn:\t")[1]?.getD "").toList.takeWhile Char.isAlphanum
+  pure (digits.foldl (fun n c => n * 16 + (if c.isDigit then c.toNat - 48 else c.toNat - 87)) 0)
+
 def setSignalMask (mask : Nat) : IO Unit := withWords [mask] fun page => do
   let _ ← Posix.syscall6 14 2 page 0 8 0 0
 

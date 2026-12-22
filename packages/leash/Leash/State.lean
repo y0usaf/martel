@@ -61,6 +61,13 @@ structure ShellExt where
   session : Session := .none
   looping : Bool := false
   line : String := ""
+  inner : Bool := false
+  shownTraps : List (String × String) := []
+  fatalMask : Nat := 0
+  ignored : Option Nat := none
+  killedBy : Nat := 0
+  trapExit : Option Int := none
+  prior : Option Int := none
 
 structure ReplState where
   cwd : String
@@ -224,6 +231,20 @@ def getFunc (s : ReplState) (name : String) : Option String :=
 def unsetFunc (s : ReplState) (name : String) : ReplState :=
   { s with funcs := unsetAssoc name s.funcs }
 
+def signalNames : List String :=
+  ["HUP", "INT", "QUIT", "ILL", "TRAP", "ABRT", "BUS", "FPE", "KILL", "USR1", "SEGV", "USR2", "PIPE", "ALRM", "TERM",
+   "STKFLT", "CHLD", "CONT", "STOP", "TSTP", "TTIN", "TTOU", "URG", "XCPU", "XFSZ", "VTALRM", "PROF", "WINCH", "IO",
+   "PWR", "SYS", "", "", "RTMIN"] ++ (List.range 15).map (fun n => s!"RTMIN+{n + 1}") ++
+    (List.range 14).map (fun n => s!"RTMAX-{14 - n}") ++ ["RTMAX"]
+
+def signalName (n : Nat) : Option String :=
+  if n == 0 then none else signalNames[n - 1]?.filter (!·.isEmpty)
+
+def signalOf (name : String) : Option (String × Nat) :=
+  match name.toNat? with
+  | some n => (signalName n).map (·, n)
+  | none => if name.isEmpty then none else (signalNames.findIdx? (· == name)).map (fun i => (name, i + 1))
+
 def normTrapSig (sig : String) : String :=
   let up := sig.toUpper
   match up with
@@ -232,7 +253,7 @@ def normTrapSig (sig : String) : String :=
   | "15" | "TERM" | "SIGTERM" => "TERM"
   | "1" | "HUP" | "SIGHUP" => "HUP"
   | "3" | "QUIT" | "SIGQUIT" => "QUIT"
-  | _ => up
+  | _ => ((signalOf (if up.startsWith "SIG" then (up.drop 3).toString else up)).map (·.1)).getD up
 
 def setTrap (s : ReplState) (sig cmd : String) : ReplState :=
   { s with traps := setAssoc (normTrapSig sig) cmd s.traps }
