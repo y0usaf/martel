@@ -270,6 +270,46 @@ def constructs (env : Environment) (d : Def) : List String := Id.run do
     out := s!"implemented_by {label d}" :: out
   return out
 
+structure Shape where
+  branches : Nat := 0
+  depth : Nat := 0
+
+def Shape.beside (a b : Shape) : Shape := ⟨a.branches + b.branches, max a.depth b.depth⟩
+
+def shapeOf (env : Environment) : Expr → StateM (Std.HashMap Expr Shape) Shape
+  | e@(.app f a) => do
+    if let some s := (← get).get? e then return s
+    let head := f.getAppFn.constName?.getD .anonymous
+    let i := f.getAppNumArgs
+    let erased := ((env.find? head).map fun (c : ConstantInfo) => erasedArgs env c.type).getD #[]
+    let s ← shapeOf env f
+    let out ← if erased[i]?.getD false then pure s else do
+      let inner ← shapeOf env a
+      let isMatch := head matches .str _ _ && (head.getString!.startsWith "match_" || head.getString! == "casesOn")
+      let isIf := [``ite, ``dite, ``cond].contains head
+      let last := if head == ``cond then 3 else 4
+      if isMatch && a.isLambda then pure (s.beside ⟨inner.branches + 1, inner.depth + 1⟩)
+      else if isIf && i + 1 == last then pure (s.beside ⟨inner.branches + 1, inner.depth + 1⟩)
+      else pure (s.beside inner)
+    modify (·.insert e out)
+    return out
+  | .lam _ _ b _ | .mdata _ b | .proj _ _ b => shapeOf env b
+  | .letE _ t v b _ => do
+    let inner ← shapeOf env b
+    if isStatement env 64 [] t then return inner else return (← shapeOf env v).beside inner
+  | _ => return {}
+
+def maxFileLines : Nat := 2000
+def maxLines : Nat := 200
+def maxBranches : Nat := 80
+def maxDepth : Nat := 12
+
+def oversize (env : Environment) (d : Def) : List String :=
+  let lines := ((rangeOf env d.name).map fun r => r.endPos.line - r.pos.line + 1).getD 0
+  let s := ((bodyOf env d.name).map fun b => ((shapeOf env b).run {}).1).getD {}
+  let over (kind : String) (n limit : Nat) := if n > limit then [s!"{kind} {label d}"] else []
+  over "long" lines maxLines ++ over "branchy" s.branches maxBranches ++ over "deep" s.depth maxDepth
+
 def assumptions (env : Environment) (t : Target) (starts : List Name) : List String := Id.run do
   let mut out : List String := []
   let mut seen : NameSet := {}
@@ -302,13 +342,46 @@ def grownInHistory (dir file : String) : IO (List String) := do
   let commits := ((← git #["log", "--reverse", "--format=%x00", "--unified=0", "-p", "--", file]).splitOn "\x00").drop 2
   return ((commits.flatMap added) ++ added (← git #["diff", "HEAD", "--unified=0", "--", file])).map fun l => (l.drop 1).toString
 
+structure Layer where
+  name : String
+  members : List String
+
+def Layer.has (l : Layer) (m : Name) : Bool := l.members.any fun p =>
+  if p.endsWith ".*" then m.toString.startsWith (p.dropEnd 1).toString else p == m.toString
+
+def layerOf (layers : List Layer) (m : Name) : Option Nat := layers.findIdx? (·.has m)
+
+def moduleRules (env : Environment) (t : Target) (layers : List Layer) : IO (List String × List String) := do
+  let mut keys := []
+  let mut errs := []
+  for (m, data) in env.header.moduleNames.zip env.header.moduleData do
+    unless t.roots.contains m.getRoot do continue
+    let text ← IO.FS.readFile (System.FilePath.mk t.dir / (m.toString.replace "." "/" ++ ".lean"))
+    if (text.splitOn "\n").length - 1 > maxFileLines then keys := s!"big {m}" :: keys
+    let some mine := layerOf layers m
+      | errs := s!"{m}: not listed in scripts/Layers.lean" :: errs
+    for i in data.imports do
+      if let some other := layerOf layers i.module then
+        if other > mine then keys := s!"imports {m} {i.module}" :: keys
+  return (keys, errs)
+
+def problem (key : String) : String :=
+  match key.splitOn " " with
+  | "long" :: _ => s!"longer than {maxLines} lines"
+  | "branchy" :: _ => s!"more than {maxBranches} branches"
+  | "deep" :: _ => s!"choices nested more than {maxDepth} deep"
+  | "big" :: _ => s!"file longer than {maxFileLines} lines"
+  | "imports" :: _ => "imports a module from a higher layer"
+  | _ => "no promise"
+
 structure Seen where
   def_ : Def
   id : Name
   state : String
   keys : List String
+  shape : List String
 
-def lookAt (t : Target) (mains : List Name) : IO (List Seen × List String) := do
+def lookAt (t : Target) (layers : List Layer) (mains : List Name) : IO (List Seen × List String × List String) := do
   let env ← importModules (mains.toArray.map ({ module := · })) {}
   let defs := spreadRisk (reach env t)
   let thms := theoremPromises env t
@@ -316,24 +389,29 @@ def lookAt (t : Target) (mains : List Name) : IO (List Seen × List String) := d
     if thms.contains n || ((env.find? n).map (typePromise env ·.type)).getD false then s.insert n else s) ({} : NameSet)
   let ok := covered defs promised
   let seen := defs.toList.map fun (n, d) =>
-    { def_ := d, id := if n == `main then .str d.module "main" else n, keys := constructs env d,
+    { def_ := d, id := if n == `main then .str d.module "main" else n, keys := constructs env d, shape := oversize env d,
       state := if promised.contains n then "promise" else if ok.contains n then "helper" else "none" }
-  return (seen, assumptions env t (defs.foldl (fun l n _ => n :: ((thms.find? n).getD [] ++ l)) []))
+  let (shape, errs) ← moduleRules env t layers
+  return (seen, assumptions env t (defs.foldl (fun l n _ => n :: ((thms.find? n).getD [] ++ l)) []) ++ shape, errs)
 
 def checkPackage (t : Target) : IO (List String × String) := do
+  let file (n : String) : System.FilePath := System.FilePath.mk t.dir / "scripts" / n
+  let layers := (← readEntries (file "Layers.lean")).map fun e => { name := e.key, members := e.why.splitOn " " : Layer }
+  let mut errs : List String := []
   let mut found : NameSet := {}
   let mut keys : Std.HashSet String := {}
   let mut risky : Std.HashSet String := {}
   let mut modOf : Std.HashMap String String := {}
   let mut proven := 0
   let mut helped := 0
-  for task in ← t.mains.mapM (fun ms => IO.asTask (lookAt t ms) .dedicated) do
-    let (seen, assumed) ← IO.ofExcept task.get
+  for task in ← t.mains.mapM (fun ms => IO.asTask (lookAt t layers ms) .dedicated) do
+    let (seen, assumed, unlisted) ← IO.ofExcept task.get
+    errs := unlisted.filter (!errs.contains ·) ++ errs
     keys := keys.insertMany assumed
     for s in seen do
       if found.contains s.id then continue
       found := found.insert s.id
-      keys := keys.insertMany s.keys
+      keys := keys.insertMany (s.keys ++ s.shape)
       if s.state == "promise" then proven := proven + 1
       else if s.state == "helper" then helped := helped + 1
       else
@@ -341,12 +419,12 @@ def checkPackage (t : Target) : IO (List String × String) := do
         keys := keys.insert k
         modOf := modOf.insert k s.def_.module.toString
         if s.def_.risky then risky := risky.insert k
-  let file (n : String) : System.FilePath := System.FilePath.mk t.dir / "scripts" / n
-  let gaps ← readEntries (file "Gaps.lean")
+  let proofGaps ← readEntries (file "Gaps.lean")
+  let shapeGaps ← readEntries (file "ShapeGaps.lean")
+  let gaps := proofGaps ++ shapeGaps
   let reasons ← readEntries (file "Reasons.lean")
   let gapKeys := Std.HashSet.ofList (gaps.map (·.key))
   let reasonKeys := Std.HashSet.ofList (reasons.map (·.key))
-  let mut errs : List String := []
   let mut excused := 0
   let mut usedMods : Std.HashSet String := {}
   for k in keys do
@@ -357,16 +435,16 @@ def checkPackage (t : Target) : IO (List String × String) := do
       excused := excused + 1
       if let some b := byMod then usedMods := usedMods.insert b
       if risky.contains k then errs := s!"{k}: can write, delete, send or run commands, so a reason is not enough" :: errs
-    else errs := s!"{k}: no promise, no written reason, and not on the gap list" :: errs
+    else errs := s!"{k}: {problem k}, no written reason, and not on the gap list" :: errs
   for g in gaps do
     unless keys.contains g.key do errs := s!"{g.key}: no longer needed on the gap list, remove it" :: errs
   for r in reasons do
     if r.why.length < 12 then errs := s!"{r.key}: the reason is missing" :: errs
     unless keys.contains r.key || usedMods.contains r.key do errs := s!"{r.key}: no longer needs a reason, remove it" :: errs
-  for g in ← grownInHistory t.dir "scripts/Gaps.lean" do
+  for g in (← grownInHistory t.dir "scripts/Gaps.lean") ++ (← grownInHistory t.dir "scripts/ShapeGaps.lean") do
     errs := s!"{g}: was added to the gap list after it was first committed; the list can only shrink" :: errs
   return (errs.toArray.qsort (· < ·) |>.toList,
-    s!"{t.pkg}: {found.toList.length} definitions reached, {proven} with a promise, {helped} helpers of those, {excused} excused with a reason, {gaps.length} gaps")
+    s!"{t.pkg}: {found.toList.length} definitions reached, {proven} with a promise, {helped} helpers of those, {excused} excused with a reason, {proofGaps.length} gaps; {shapeGaps.length} size or import gaps")
 
 def names (sep s : String) : List Name := (s.splitOn sep).map String.toName
 
@@ -376,4 +454,4 @@ run_cmd do
   let (errs, line) ← checkPackage { pkg, dir, roots := names "," roots, mains := (mains.splitOn ",").map (names "+") }
   for e in errs do IO.println s!"    {e}"
   IO.println line
-  unless errs.isEmpty do throwError "{errs.length} definitions break the promise rule in {pkg}"
+  unless errs.isEmpty do throwError "{errs.length} problems with the promises, sizes or imports of {pkg}"

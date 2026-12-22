@@ -3,7 +3,7 @@
 **A 100% pure-Lean 4 monorepo containing a self-hosting native x86-64 compiler (tested, not proven correct), a POSIX/Bash 5.3 shell, a formally verified comment/hygiene linter, a verified SIMD grep engine, and compile-time-proved Linux OS laws.**
 
 - **Toolchain:** Lean `4.35.0` / Lake `5.0.0` (`lean-toolchain`), `warningAsError := true` with 28 strict linters enabled identically across all 7 `lakefile.lean`s.
-- **Codebase:** 201 `.lean` files, 70,166 LOC, **0 tracked non-Lean code files**, **0 comments** (`--`/`/-`), **0** `sorry`/`admit`/`native_decide`/`axiom`/`unsafe`/`dbg_trace`.
+- **Codebase:** 213 `.lean` files, 70,331 LOC, **0 tracked non-Lean code files**, **0 comments** (`--`/`/-`), **0** `sorry`/`admit`/`native_decide`/`axiom`/`unsafe`/`dbg_trace`.
 - **Verification:** machine-checked declarations per package, audited with `#print axioms` (standard axioms `propext`, `Classical.choice`, `Quot.sound` only): `leash` **412**, `leanos` **120**, `lean-grep` **88**, `cleanker` **64**, `tsp` **12**, `martel` **4** audited. `martel` has 6 small theorems about ELF header sizes and offsets, and 29 behind two sanity checks of its register-assignment statement (below). **No theorem says that code compiled by `martel` behaves like its Lean source**; that rests on the tests below. The proofs in the other packages are about their Lean definitions, not about the binaries `martel` builds from them. 7/7 automated workspace gates (`lake exe leanos-check`).
 - **License:** [Apache-2.0](LICENSE) (matching `leanprover/lean4`).
 
@@ -15,7 +15,7 @@ All six packages under `packages/` are **standalone Lake packages with zero cros
 |---|---|---:|---|---|
 | **martel** | `packages/martel/` | 61 / 22,972 | `martel`, `martel-ir-export`, `martel-core-check`, `martel-x86-selftest`, `martel-semantics` | Self-hosting Lean 4 LIR1 → native static zero-libc x86-64 ELF64 compiler, register allocator, optimizer, runtime, and LIR1 exporter (`MartelExport` + `MartelKernel`). Not verified: its theorems cover only ELF header layout and two example register assignments. Zero references to sibling packages; target hooks are passed via CLI (`--override`, `--pin`, `--shell-jobctl`). |
 | **leash** | `packages/leash/` | 26 / 18,171 | `leash` | Pure-Lean POSIX + Bash 5.3 compatible shell with interactive TTY/plugins, NDJSON `--repl --json` agent protocol, sandboxed file builtins, and **412** proved theorems (0 `partial` defs). |
-| **cleanker** | `packages/cleanker/` | 29 / 5,902 | `cleanker` | Multi-language comment stripper and repository hygiene linter. The functions that read a file, pick the comments and tidy the lines carry their promises in their types; see [what Cleanker promises](#what-cleanker-promises). |
+| **cleanker** | `packages/cleanker/` | 31 / 5,915 | `cleanker` | Multi-language comment stripper and repository hygiene linter. The functions that read a file, pick the comments and tidy the lines carry their promises in their types; see [what Cleanker promises](#what-cleanker-promises). |
 | **lean-grep** | `packages/lean-grep/` | 13 / 2,419 | `lean-grep-ref`, `lean-grep-emit`, `lean-grep-pure` | Formally verified fixed-string / SWAR / AVX-512 grep engine (**88** proved theorems). |
 | **tsp** | `packages/tsp/` | 17 / 2,722 | `tsp-demo` | Typed library for Tern surface apps: a view built only from Tern's standard kinds, props, tones and span tokens, encoded at run time, with a plain-text fallback. Chunking, APC sealing and frame credits are proved. |
 | **leanos** | `packages/leanos/` | 37 / 10,035 | `leanos-plan`, `leanos-emit`, `leanos-x86-emit`, `leanos-build`, `leanos-check` | Compile-time OS configuration laws (mount disjointness, port uniqueness, service DAG topological sort, sealed-cell/persist/mutable containment), direct zero-C x86-64 ELF64 emitter (**120** proved theorems), QEMU/KVM E2E harness, and 7-gate workspace verifier. |
@@ -161,6 +161,13 @@ What it does not promise:
 
 `sorry`, a new axiom, `partial`, `unsafe`, `implemented_by` and `extern` each need their own line, for example `extern Posix.read | why`.
 
+The same check keeps a few loose limits:
+
+- **Imports:** `scripts/Layers.lean` lists the package's modules from the bottom layer to the top. A module may import only from its own layer or a lower one, and every module a program loads must be listed.
+- **Size:** a function over 200 lines, over 80 branches or nested over 12 deep, or a file over 2,000 lines, needs a written reason, for example `long Some.name | why`.
+
+What broke these rules when they were introduced is in `scripts/ShapeGaps.lean`, which can also only shrink.
+
 What it cannot catch:
 
 - A promise that is true but says little, or that only repeats the code. A person has to read the promises.
@@ -168,6 +175,7 @@ What it cannot catch:
 - A listed gap whose code changed. The list holds names, not contents.
 - Which parsers and core logic other tools rely on, and which code handles secrets. It only recognises writing, deleting, starting programs and direct system calls.
 - Code no program reaches, bugs in Lean itself, in `martel` or in the operating system.
+- A module moved to another layer to let an import through. A person has to read changes to the layer list.
 - Growth of a gap list when the Git history is missing, or when it happens inside a merge commit.
 
 ### Build OS images & run all 7 verification gates
