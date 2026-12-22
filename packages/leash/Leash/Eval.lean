@@ -207,7 +207,10 @@ def lostDirText : String :=
 
 def enterDir (s : ReplState) (raw : String) : IO (Option (String × String)) := do
   let logical := resolvePath s.cwd raw
-  let anchored ← if isAbs raw then pure true else if isAbs s.cwd then pathReachable s.cwd else pure false
+  let anchored ←
+    if s.sandboxRoot.isSome || isAbs raw then pure true
+    else if isAbs s.cwd then pathReachable s.cwd
+    else pure false
   if anchored then
     if ← chdir logical then return some (logical, "")
   if s.sandboxRoot.isSome then return none
