@@ -57,6 +57,7 @@ inductive SPart where
   | arith (ps : List SPart)
   | tilde (user : String)
   | keyed (idx : List SPart) (val : List SPart) (append : Bool := false)
+  | through (p : SPart)
   deriving Inhabited
 
 abbrev SWord := List SPart

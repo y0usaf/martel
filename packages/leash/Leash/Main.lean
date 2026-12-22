@@ -464,6 +464,7 @@ def editHooksFor (stRef : IO.Ref ReplState) (st : ReplState) (top : Nat → Stri
       match assocGet cmd s0.x.compSpecs with
       | none => pure []
       | some fn =>
+        if fn.startsWith "\x01" then return evalCompleteArgs.matching (fn.drop 1).toString ((words[cword]?).getD "")
         let s1 := unsetArray (setArrayList s0 "COMP_WORDS" words) "COMPREPLY"
         let s2 := assignShellVar (assignShellVar (assignShellVar s1 "COMP_CWORD" (toString cword)) "COMP_LINE" line) "COMP_POINT" (toString point)
         let curW := (words[cword]?).getD ""

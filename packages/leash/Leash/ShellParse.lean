@@ -1236,18 +1236,17 @@ def scanParamBraceF : Nat → Bool → PSt → Except SynErr (SPart × PSt)
     match idxOpt, pPeek s2b with
     | some [.lit "@"], some '}' => return (.arrKeys name "@", pAdv s2b)
     | some [.lit "*"], some '}' => return (.arrKeys name "*", pAdv s2b)
-    | none, some '}' => return (.param name "!" [], pAdv s2b)
     | none, some c@'@' | none, some c@'*' =>
       if pPeekAt s2b 1 == some '}' then return (.arrKeys (name ++ "*") (String.singleton c), pAdv s2b 2)
-      throw { pos := s2b.pos, msg := "bad substitution", incomplete := false }
     | _, none => throw { pos := st.pos, msg := "unterminated ${!...}", incomplete := true }
-    | _, _ => throw { pos := s2b.pos, msg := "bad substitution", incomplete := false }
+    | _, _ => pure ()
+  let through := fun (p : SPart) => if isIndirect then SPart.through p else p
   let whole := fun (op : String) (arg : List SPart) =>
     match idxOpt with
     | some idxPs => SPart.arrElem name idxPs op arg
     | none => .param name op arg
   let close := fun (p : SPart) (s3 : PSt) =>
-    if pPeek s3 == some '}' then Except.ok (p, pAdv s3)
+    if pPeek s3 == some '}' then Except.ok (through p, pAdv s3)
     else .error { pos := st.pos, msg := "unterminated ${...}", incomplete := true }
   let orElse := fun (op : String) (s3 : PSt) => do
     let inDq := inDq && !op.endsWith "?"
@@ -1255,7 +1254,7 @@ def scanParamBraceF : Nat → Bool → PSt → Except SynErr (SPart × PSt)
     close (whole op (if inDq then arg else expandAssignTilde false arg)) s4
   match pPeek s2b with
   | none => throw { pos := st.pos, msg := "unterminated ${...}", incomplete := true }
-  | some '}' => return (whole "" [], pAdv s2b)
+  | some '}' => return (through (whole "" []), pAdv s2b)
   | some ':' =>
     match pPeekAt s2b 1 with
     | some c@'-' | some c@'=' | some c@'+' | some c@'?' => orElse (":" ++ String.singleton c) (pAdv s2b 2)
