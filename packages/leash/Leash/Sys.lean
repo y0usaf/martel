@@ -69,7 +69,8 @@ def isOpen (fd : UInt32) : IO Bool := do
   pure !(failed (← Posix.fcntl fd 1 0))
 
 def nextFreeFd : IO UInt32 := do
-  let probe ← memfd
+  let copy ← Posix.fcntl 0 1030 0
+  let probe ← if failed copy then memfd else pure copy
   closeFd probe
   pure probe
 
