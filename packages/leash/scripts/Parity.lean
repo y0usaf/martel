@@ -512,7 +512,36 @@ def quoteCases : List (String × String) :=
     ("printf: q width", "printf '%10q|%-10q|%.3q|\\n' 'a b' 'a b' 'abcdef'"),
     ("printf: T more", "printf '%(%d)T %s\\n' 0 a 86400 b; printf '[%10(%Y)T]\\n' 0; printf '%()T\\n' 0 | wc -c; TZ=UTC printf '%(%H)T\\n' 0; export TZ=Asia/Tokyo; printf '%(%H)T\\n' 0; printf '%(%Y)T\\n' abc; echo $?") ]
 
-def allCases : List (String × String) := cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases ++ appendCases ++ exitTrapCases ++ arithErrorCases ++ modeCases ++ timeCases ++ processCases ++ quitCases ++ nameCases ++ printfCases ++ quoteCases
+def allexportCases : List (String × String) :=
+  [ ("allexport: basic", "set -a; x=1; sh -c 'echo \"[$x]\"'; set +a; y=2; x=3; sh -c 'echo \"[$x][$y]\"'"),
+    ("allexport: flags", "echo $-; set -a; echo $-; set +a; echo $-; set -eu; set -a; echo $-; set -f -x; echo $- 2>/dev/null; set +x +f; echo $-; set -T -E; echo $-"),
+    ("allexport: o name", "set -o allexport; x=1; sh -c 'echo \"[$x]\"'; case $- in *a*) echo on;; esac; set +o allexport; y=1; sh -c 'echo \"[$y]\"'; case $- in *a*) ;; *) echo off;; esac"),
+    ("allexport: prior vars", "x=1; set -a; sh -c 'echo \"[$x]\"'; x=2; sh -c 'echo \"[$x]\"'; y+=q; sh -c 'echo \"[$y]\"'"),
+    ("allexport: after off keeps", "set -a; x=1; set +a; x=2; sh -c 'echo \"[$x]\"'; unset x; x=5; sh -c 'echo \"[$x]\"'"),
+    ("allexport: subshell", "set -a; (x=1; sh -c 'echo \"[$x]\"'; echo $- ; set +a; y=1; sh -c 'echo \"[$y]\"'); z=1; sh -c 'echo \"[$z][$x]\"'; v=$(w=2; sh -c 'echo $w'); echo $v; (q=1; echo x | sh -c 'echo $q')"),
+    ("allexport: subshell on only", "(set -a; x=1; sh -c 'echo \"[$x]\"'); x=2; sh -c 'echo \"[$x]\"'; case $- in *a*) echo leaked;; esac"),
+    ("allexport: function", "f() { x=1; local l=2; sh -c 'echo \"[$x][$l]\"'; }; set -a; f; sh -c 'echo \"[$x][$l]\"'; g() { set +a; }; g; y=1; sh -c 'echo \"[$y]\"'"),
+    ("allexport: function turns on", "f() { set -a; }; f; x=1; sh -c 'echo \"[$x]\"'"),
+    ("allexport: function defs", "set -a; f() { echo hi; }; env | grep -c 'BASH_FUNC_f'; bash -c 'f'"),
+    ("allexport: for read getopts", "set -a; for i in 1; do sh -c 'echo \"[$i]\"'; done; read r <<< rr; sh -c 'echo \"[$r]\"'; : ${d:=dd}; sh -c 'echo \"[$d]\"'; ((n=5)); sh -c 'echo \"[$n]\"'; printf -v p pp; sh -c 'echo \"[$p]\"'; getopts ab o -a; sh -c 'echo \"[$o][$OPTIND]\"'; let m=3; sh -c 'echo \"[$m]\"'; declare k=1; sh -c 'echo \"[$k]\"'"),
+    ("allexport: declare readonly", "set -a; readonly r=1; sh -c 'echo \"[$r]\"'; declare -i n=1+1; sh -c 'echo \"[$n]\"'; a=(1 2); sh -c 'echo \"[$a]\"'"),
+    ("allexport: source env", "printf 'A=1\\nB=\"two words\"\\n# c\\nC=$A$B\\n' > e; set -a; . ./e; set +a; sh -c 'echo \"[$A][$B][$C]\"'"),
+    ("allexport: source env oneline", "printf 'A=1\\n' > e; set -o allexport; source e; set +o allexport; env | grep ^A="),
+    ("allexport: eval", "set -a; eval 'x=1'; sh -c 'echo \"[$x]\"'"),
+    ("allexport: local restore", "x=0; f() { local x=1; sh -c 'echo \"[$x]\"'; }; set -a; f; echo $x; sh -c 'echo \"[$x]\"'"),
+    ("allexport: declare -p", "set -a; x=1; declare -p x; export -p | grep -c ' x='"),
+    ("allexport: minus", "set -a; set -- a b; echo $# $-; set - c; echo $#"),
+    ("allexport: combined", "set -ae; x=1; sh -c 'echo \"[$x]\"'; false; echo no"),
+    ("allexport: nested leash flags", "set -a; x=1; $SELF -c 'echo \"[$x]\"; case $- in *a*) echo a;; esac'"),
+    ("allexport: invocation", "$SELF -a -c 'x=1; sh -c \"echo [\\$x]\"; echo $-'; $SELF -ac 'echo $-'; $SELF -ec 'echo $-'; $SELF -uc 'echo $-'"),
+    ("allexport: set o list", "set -a; set -o | grep allexport; set +a; set -o | grep allexport; set +o | grep allexport"),
+    ("allexport: pipeline", "set -a; x=1 | true; { y=2; sh -c 'echo \"[$y]\"'; } | cat; echo a | { read z; sh -c 'echo \"[$z]\"'; }"),
+    ("allexport: arith forms", "set -a; for ((i=0;i<1;i++)); do sh -c 'echo \"[$i]\"'; done; x=1; ((x++)); sh -c 'echo \"[$x]\"'; echo $((q=4)); sh -c 'echo \"[$q]\"'"),
+    ("allexport: trap", "set -a; trap 'x=9; sh -c \"echo [\\$x]\"' EXIT; :"),
+    ("allexport: export forms", "export x=1; export -p | grep 'x='; f() { echo ff; }; export -f f; echo $?; bash -c 'f'; export -n x; echo $?; sh -c 'echo \"[$x]\"'; echo $x"),
+    ("allexport: basic in a script and on stdin", "cat > s <<'END_S'\nset -a; x=1; sh -c 'echo \"[$x]\"'; set +a; y=2; x=3; sh -c 'echo \"[$x][$y]\"'\nEND_S\nb=$(readlink /proc/$$/exe); $b ./s; echo $?; $b < s; echo $?") ]
+
+def allCases : List (String × String) := cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases ++ appendCases ++ exitTrapCases ++ arithErrorCases ++ modeCases ++ timeCases ++ processCases ++ quitCases ++ nameCases ++ printfCases ++ quoteCases ++ allexportCases
 
 def interruptCases : List (String × String × String) :=
   [ ("external command", "sleep @", "130"),

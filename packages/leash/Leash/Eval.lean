@@ -1098,7 +1098,7 @@ def applyPatOp (op v pat : String) (ext : Bool) : String :=
   | _ => Leash.ShellGlob.caseModStr op v pat
 
 def mergedVarEnv (s : ReplState) : List (String × String) :=
-  s.vars ++ s.env.filter (fun (k, _) => (lookupAssoc k s.vars).isNone)
+  s.vars ++ s.env.filter (fun (k, _) => (lookupAssoc k s.vars).isNone && !k.endsWith "%%")
 
 def arithIdents (cs : List Char) : List String :=
   let flush := fun (cur : List Char) (acc : List String) =>
@@ -1243,7 +1243,8 @@ def saveLocalBinding (s : ReplState) (k : String) : ReplState :=
     if frame.any (fun (n, _) => n == k) then s
     else
       let prev := getShellVar s k
-      { s with locals := ((k, prev) :: frame) :: rest }
+      let plain := (lookupAssoc k s.vars).isSome || (prev.isNone && !s.x.toExport.contains k)
+      { s with locals := ((k, prev) :: (if plain then ("\x01" ++ k, none) :: frame else frame)) :: rest }
 
 def saveLocalArrayBinding (s : ReplState) (k : String) : ReplState :=
   match s.localArrays with
@@ -1256,6 +1257,7 @@ def saveLocalArrayBinding (s : ReplState) (k : String) : ReplState :=
 
 def restoreLocals (s : ReplState) (frame : List (String × Option String)) : ReplState :=
   frame.foldl (fun st (k, prev) =>
+    if k.startsWith "\x01" then unexportVar st (k.drop 1).toString else
     match prev with
     | some v => assignShellVar st k v
     | none => unsetVar st k) s
@@ -1446,6 +1448,19 @@ def opAllowsUnset (op : String) : Bool :=
   match op with
   | ":-" | "-" | ":=" | "=" | ":+" | "+" | ":?" | "?" => true
   | _ => false
+
+def optionStates (s : ReplState) : List (String × Bool) :=
+  [("allexport", s.x.allexport), ("braceexpand", true), ("emacs", false), ("errexit", s.errexit),
+   ("errtrace", s.x.errtrace), ("functrace", s.x.functrace), ("hashall", true), ("histexpand", s.x.prompting),
+   ("history", s.x.prompting), ("ignoreeof", false), ("interactive-comments", true), ("keyword", false),
+   ("monitor", s.x.prompting), ("noclobber", false), ("noexec", false), ("noglob", s.noglob), ("nolog", false),
+   ("notify", false), ("nounset", s.nounset), ("onecmd", false), ("physical", false), ("pipefail", s.pipefail),
+   ("posix", false), ("privileged", false), ("verbose", false), ("vi", false), ("xtrace", s.xtrace)]
+
+def listOptions (s : ReplState) (asCommands : Bool) : String :=
+  unlines ((optionStates s).map (fun (name, on) =>
+    if asCommands then s!"set {if on then "-" else "+"}o {name}"
+    else s!"{name}{String.ofList (List.replicate (15 - name.length) ' ')}\t{if on then "on" else "off"}"))
 
 def parseSetArgs (s : ReplState) : List String → Except String (ReplState × Option (List String))
   | [] => .ok (s, none)
@@ -3233,6 +3248,52 @@ def formatDeclareVar (s : ReplState) (name : String) : Option String :=
       let flags := if fl.isEmpty then "-" else fl
       some s!"declare -{flags} {name}=\"{escapeDeclVal v}\""
 
+def isFuncKey (k : String) : Bool := k.startsWith "BASH_FUNC_" && k.endsWith "%%"
+
+def exportListing (s : ReplState) : String :=
+  let names := s.env.map (·.1) ++ s.x.toExport.filter (fun k => (lookupAssoc k s.env).isNone)
+  let known := names.filter Leash.ShellParse.isValidVarName
+  unlines ((sortStrings known).map (fun k => (formatDeclareVar s k).getD s!"declare -x {k}"))
+
+structure ExportOpts where
+  drop : Bool := false
+  funcs : Bool := false
+  print : Bool := false
+
+def parseExportFlags (o : ExportOpts) : List String → Except String (ExportOpts × List String)
+  | [] => .ok (o, [])
+  | "--" :: rest => .ok (o, rest)
+  | arg :: rest =>
+    if !arg.startsWith "-" || arg.length < 2 then .ok (o, arg :: rest)
+    else match (arg.drop 1).toString.toList.find? (fun c => !"nfp".toList.contains c) with
+      | some c => .error s!"export: -{c}: invalid option"
+      | none => parseExportFlags { drop := o.drop || arg.contains 'n', funcs := o.funcs || arg.contains 'f', print := o.print || arg.contains 'p' } rest
+
+def exportFuncs (s : ReplState) (drop : Bool) (names : List String) : ReplState × EvalResult :=
+  names.foldl (fun (st, r) name =>
+    if (getFunc st name).isNone then (st, { ok := false, exitCode := 1, stdout := "", stderr := r.stderr ++ s!"export: {name}: not a function\n" })
+    else if drop then ({ st with env := unsetAssoc (funcKey name) st.env }, r)
+    else (exportFunc st name, r)) (s, okRes)
+
+def evalExportCmd (s : ReplState) (args : List String) : ReplState × EvalResult :=
+  match parseExportFlags {} args with
+  | .error e => (s, errRes e 2)
+  | .ok (o, names) =>
+    if o.funcs then
+      if names.isEmpty then
+        let shown := s.env.filter (isFuncKey ·.1)
+        (s, okRes (String.join (shown.map (fun (k, v) => let name := ((k.drop 10).dropEnd 2).toString; s!"{name} {v}\ndeclare -fx {name}\n"))))
+      else exportFuncs s o.drop names
+    else if names.isEmpty then (s, okRes (exportListing s))
+    else
+      match evalExportArgs s names with
+      | .error e => (s, errRes e)
+      | .ok s' =>
+        if !o.drop then (s', okRes)
+        else (names.foldl (fun st arg =>
+          let k := (splitEq arg).elim arg (·.1)
+          unexportVar st ((Leash.ShellParse.appendName k).getD k)) s', okRes)
+
 def evalShoptArgs (s : ReplState) (args : List String) : ReplState × EvalResult :=
   match args with
   | [] | ["-p"] =>
@@ -4707,19 +4768,14 @@ def evalArgvFuel (fuel : Nat) (s : ReplState) (cmdEnv : List (String × String))
         | "bind", bargs => pure (evalBindArgs s bargs)
         | "shopt", sargs =>
           pure (evalShoptCmd s sargs)
-        | "export", [] =>
-          let lines := sortStrings (s.env.map (fun (k, v) => s!"{k}={v}"))
-          let out := unlines lines
-          pure (s, okRes out)
-        | "export", eargs =>
-          match evalExportArgs s eargs with
-          | .ok s' => pure (s', okRes)
-          | .error e => pure (s, errRes e)
+        | "export", eargs => pure (evalExportCmd s eargs)
         | "set", [] =>
           let all := mergedVarEnv s
           let lines := sortStrings (all.map (fun (k, v) => s!"{k}={v}"))
           let out := unlines lines
           pure (s, okRes out)
+        | "set", ["-o"] => pure (s, okRes (listOptions s false))
+        | "set", ["+o"] => pure (s, okRes (listOptions s true))
         | "set", sargs =>
           match parseSetArgs s sargs with
           | .ok (s', _) => pure (s', okRes)
@@ -5592,7 +5648,7 @@ def evalInputStream (s : ReplState) (input : String) (forceReset : Bool := false
     (recordHist : Bool := true) (keepAlive : Bool := false) : IO (ReplState × EvalResult) := do
   if s.x.session == .none then return ← emitRes (← evalInputBody s input forceReset recordHist keepAlive)
   let start := if (← takeSignal (signalBit 2)).isSome then setLastExit s 130 else s
-  let (s', res) ← evalInputBody { start with x.session := if keepAlive then .prompt else s.x.session, x.line := input.trimAscii.toString } input forceReset recordHist keepAlive
+  let (s', res) ← evalInputBody { start with x.session := if keepAlive then .prompt else s.x.session, x.line := input.trimAscii.toString, x.prompting := keepAlive } input forceReset recordHist keepAlive
   let _ ← takeSignal (signalBit 2)
   emitRes ({ s' with x.session := s.x.session }, res)
 
@@ -5872,7 +5928,9 @@ theorem assignShellVar_updates_var (s : ReplState) (k v : String) :
   have hr : refName (assignShellVar s k v) k = refName s k := by
     have hn : (assignShellVar s k v).x.namerefs = s.x.namerefs := by
       unfold assignShellVar assignShellVarRaw
-      split <;> rfl
+      split
+      · rfl
+      · split <;> rfl
     simp only [refName, hn]
   unfold getShellVar
   rw [hr]
@@ -5881,7 +5939,8 @@ theorem assignShellVar_updates_var (s : ReplState) (k v : String) :
   | some _ =>
     simp [lookupAssoc_unsetAssoc_self, lookupAssoc_setAssoc_self]
   | none =>
-    simp [lookupAssoc_setAssoc_self]
+    cases (s.x.allexport || s.x.toExport.contains (refName s k)) <;>
+      simp [lookupAssoc_unsetAssoc_self, lookupAssoc_setAssoc_self]
 
 theorem evalSubshell_preserves_outer (evalOne : ReplState → SCmd → Id (ReplState × EvalResult))
     (outer : ReplState) (body : SCmd) :

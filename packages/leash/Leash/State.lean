@@ -59,6 +59,10 @@ structure ShellExt where
   quitOff : Bool := false
   openJobs : Bool := false
   arg0 : String := "leash"
+  allexport : Bool := false
+  toExport : List String := []
+  prompting : Bool := false
+  inputFlag : String := ""
   jobStdin : Nat := 0
   sigMask : Nat := 0
   holdTraps : Bool := false
@@ -199,7 +203,9 @@ def getShellVar (s : ReplState) (k : String) : Option String :=
 def assignShellVarRaw (s : ReplState) (k v : String) : ReplState :=
   match lookupAssoc k s.env with
   | some _ => { s with env := setAssoc k v s.env, vars := unsetAssoc k s.vars }
-  | none => { s with vars := setAssoc k v s.vars }
+  | none =>
+    if s.x.allexport || s.x.toExport.contains k then { s with env := setAssoc k v s.env, vars := unsetAssoc k s.vars }
+    else { s with vars := setAssoc k v s.vars }
 
 def assignShellVar (s : ReplState) (k v : String) : ReplState :=
   assignShellVarRaw s (refName s k) v
@@ -228,16 +234,36 @@ def unsetVarChecked (s : ReplState) (k : String) : Except String ReplState :=
 def exportShellVar (s : ReplState) (k : String) : ReplState :=
   match lookupAssoc k s.vars with
   | some v => { s with env := setAssoc k v s.env, vars := unsetAssoc k s.vars }
+  | none =>
+    if (lookupAssoc k s.env).isSome || s.x.toExport.contains k then s
+    else { s with x.toExport := k :: s.x.toExport }
+
+def unexportVar (s : ReplState) (k : String) : ReplState :=
+  let s := if s.x.toExport.isEmpty then s else { s with x.toExport := s.x.toExport.filter (· != k) }
+  match lookupAssoc k s.env with
+  | some v => { s with vars := setAssoc k v s.vars, env := unsetAssoc k s.env }
+  | none => s
+
+def funcKey (name : String) : String := "BASH_FUNC_" ++ name ++ "%%"
+
+def funcText (src : String) : String :=
+  let body := src.trimAscii.toString
+  if body.startsWith "{" then "() " ++ body else "() { " ++ body ++ "\n}"
+
+def exportFunc (s : ReplState) (name : String) : ReplState :=
+  match lookupAssoc name s.funcs with
+  | some src => { s with env := setAssoc (funcKey name) (funcText src) s.env }
   | none => s
 
 def setFunc (s : ReplState) (name src : String) : ReplState :=
-  { s with funcs := setAssoc name src s.funcs }
+  let next := { s with funcs := setAssoc name src s.funcs }
+  if s.x.allexport || (lookupAssoc (funcKey name) s.env).isSome then exportFunc next name else next
 
 def getFunc (s : ReplState) (name : String) : Option String :=
   lookupAssoc name s.funcs
 
 def unsetFunc (s : ReplState) (name : String) : ReplState :=
-  { s with funcs := unsetAssoc name s.funcs }
+  { s with funcs := unsetAssoc name s.funcs, env := unsetAssoc (funcKey name) s.env }
 
 def signalNames : List String :=
   ["HUP", "INT", "QUIT", "ILL", "TRAP", "ABRT", "BUS", "FPE", "KILL", "USR1", "SEGV", "USR2", "PIPE", "ALRM", "TERM",
@@ -289,6 +315,7 @@ def lookupFdPath (s : ReplState) (fd : Nat) : Option String :=
   | 'x' => some { s with xtrace := on }
   | 'T' => some { s with x.functrace := on }
   | 'E' => some { s with x.errtrace := on }
+  | 'a' => some { s with x.allexport := on }
   | _ => none
 
 def setOptName (s : ReplState) (name : String) (on : Bool) : Option ReplState :=
@@ -300,6 +327,7 @@ def setOptName (s : ReplState) (name : String) (on : Bool) : Option ReplState :=
   | "xtrace" => setOptChar s 'x' on
   | "functrace" => setOptChar s 'T' on
   | "errtrace" => setOptChar s 'E' on
+  | "allexport" => setOptChar s 'a' on
   | _ => none
 
 def applyOptChars (s : ReplState) (on : Bool) : List Char → Option ReplState
@@ -310,10 +338,10 @@ def applyOptChars (s : ReplState) (on : Bool) : List Char → Option ReplState
     | none => none
 
 def optFlagsStr (s : ReplState) : String :=
-  (if s.errexit then "e" else "") ++
-  (if s.noglob then "f" else "") ++
-  (if s.nounset then "u" else "") ++
-  (if s.xtrace then "x" else "")
+  let flag := fun (on : Bool) (text : String) => if on then text else ""
+  flag s.x.allexport "a" ++ flag s.errexit "e" ++ flag s.noglob "f" ++ "h" ++ flag s.x.prompting "im" ++
+    flag s.nounset "u" ++ flag s.xtrace "x" ++ "B" ++ flag s.x.errtrace "E" ++ flag s.x.prompting "H" ++
+    flag s.x.functrace "T" ++ s.x.inputFlag
 
 def octalDigitChar (n : Nat) : Char :=
   Char.ofNat ('0'.toNat + (n % 8))
