@@ -93,13 +93,13 @@ def reporter : Reporter := fun saves code => ⟨(saves.flatMap linesFor, if ∀ 
 theorem cleanker_saves_batches_safely : CleankerSavesBatchesSafely := ⟨⟨saver⟩, ⟨cutter⟩, ⟨reporter⟩⟩
 
 def saveEach (hands : Hands) {all : List Edit} : (batches : List (List Edit)) →
-    { r : List (Job × Outcome) // r.map (·.1.edit) ++ batches.flatten = all } → BaseIO (Answered all)
+    { r : List (Job × Outcome) // r.map (·.1.edit) ++ batches.flatten = all } → BaseIO { r : List (Job × Outcome) // r.map (·.1.edit) = all }
   | [], done => pure ⟨done.1, by simpa using done.2⟩
   | b :: rest, done => do
     let r ← saveBatch saver hands b
     saveEach hands rest ⟨done.1 ++ r.1, by rw [List.map_append, r.2, List.append_assoc]; exact done.2⟩
 
-def saveAll (hands : Hands) (l : Limit) (edits : List Edit) : BaseIO (Answered edits) :=
+def saveAll (hands : Hands) (l : Limit) (edits : List Edit) : BaseIO { r : List (Job × Outcome) // r.map (·.1.edit) = edits } :=
   let cut := cutter l edits
   saveEach hands cut.1 ⟨[], cut.2.all⟩
 

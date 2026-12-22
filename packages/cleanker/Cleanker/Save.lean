@@ -400,7 +400,8 @@ def Job.edit (j : Job) : Edit := ⟨j.folder, j.name, j.old, j.new⟩
 def Tries (edits : List Edit) : Type := { t : List (Job × Option Nat) // t.map (·.1.edit) = edits }
 
 def enterAll (hands : Hands) {all : List Edit} (es : List Edit)
-    (done : { t : List (Job × Option Nat) // (t.map (·.1.edit)).reverse ++ es = all }) : BaseIO (Tries all) := match es with
+    (done : { t : List (Job × Option Nat) // (t.map (·.1.edit)).reverse ++ es = all }) :
+    BaseIO { t : List (Job × Option Nat) // t.map (·.1.edit) = all } := match es with
   | [] => pure ⟨done.1.reverse, by simpa using done.2⟩
   | e :: es => do
     let temp ← hands.fresh
@@ -411,7 +412,7 @@ def enterAll (hands : Hands) {all : List Edit} (es : List Edit)
 
 def Answered (edits : List Edit) : Type := { r : List (Job × Outcome) // r.map (·.1.edit) = edits }
 
-def saveBatch (save : Saver) (hands : Hands) (edits : List Edit) : BaseIO (Answered edits) := do
+def saveBatch (save : Saver) (hands : Hands) (edits : List Edit) : BaseIO { r : List (Job × Outcome) // r.map (·.1.edit) = edits } := do
   let tries ← enterAll hands edits ⟨[], rfl⟩
   let outcomes ← run hands.call (save (opened tries.1)).1
   hands.letGo
@@ -645,5 +646,53 @@ theorem distinct_places {jobs : List Job} (h : Distinct jobs) : jobs.Nodup ∧ �
     · exact ⟨(h2 b hb).2, fun e => absurd e (h2 b hb).1, fun e => absurd e (h3 b hb).2⟩
     · exact ⟨fun e => (h3 a ha).1 e.symm, fun e => absurd e.symm (h2 a ha).1, fun e => absurd e.symm (h3 a ha).2⟩
     · exact (ih h4).2 a ha b hb
+
+abbrev Moment := Void IO.RealWorld
+
+def Traced (perform : (c : Call) → BaseIO (Answer c)) : Moment → List Step → Moment → Prop
+  | s, [], e => e = s
+  | s, t :: rest, e => ∃ m, perform t.call s = .mk t.answer m ∧ Traced perform m rest e
+
+def Obeys (jobs : List Job) (Sees : Moment → Disk → Prop) (c : Call) (act_ : BaseIO (Answer c)) : Prop :=
+  ∀ s d, Sees s d → ∃ w : World jobs, ∃ m, act_ s = .mk (act w 0 (w.others 0 d) c).1 m ∧ Sees m (act w 0 (w.others 0 d) c).2
+
+def World.after {jobs : List Job} (w later : World jobs) : World jobs where
+  fails := fun | 0 => w.fails 0 | k + 1 => later.fails k
+  takes := fun | 0 => w.takes 0 | k + 1 => later.takes k
+  born := fun | 0 => w.born 0 | k + 1 => later.born k
+  others := fun | 0 => w.others 0 | k + 1 => later.others k
+  law := fun | 0 => w.law 0 | k + 1 => later.law k
+
+theorem play_after {α : Type} {jobs : List Job} (w later : World jobs) (p : Prog α) :
+    ∀ k d, p.play (w.after later) (k + 1) d = p.play later k d := by
+  induction p with
+  | done a => intro k d; rfl
+  | ask c next ih =>
+    intro k d
+    have same : act (w.after later) (k + 1) (later.others k d) c = act later k (later.others k d) c := rfl
+    simp only [Prog.play]
+    rw [show (w.after later).others (k + 1) d = later.others k d from rfl, same, ih]
+
+def World.still (jobs : List Job) : World jobs :=
+  ⟨fun _ => none, fun _ => 0, fun _ => (⟨0, 0, 0⟩, false), fun _ d => d, fun _ _ => ⟨fun _ _ => rfl, rfl, rfl, fun _ _ => ⟨rfl, fun _ h => h⟩, Nat.le_refl _, id⟩⟩
+
+theorem run_is_play {α : Type} {jobs : List Job} {perform : (c : Call) → BaseIO (Answer c)} {Sees : Moment → Disk → Prop}
+    (obeys : ∀ c, Obeys jobs Sees c (perform c)) (p : Prog α) : ∀ s d, Sees s d →
+    ∃ w : World jobs, ∃ e, run perform p s = .mk (p.play w 0 d).result e ∧ Traced perform s (p.play w 0 d).steps e ∧ Sees e (p.play w 0 d).last := by
+  induction p with
+  | done a => exact fun s d h => ⟨.still jobs, s, rfl, rfl, h⟩
+  | ask c next ih =>
+    intro s d h
+    obtain ⟨w, m, did, sees⟩ := obeys c s d h
+    obtain ⟨later, e, result, traced, last⟩ := ih _ m _ sees
+    refine ⟨w.after later, e, ?_, ⟨m, did, ?_⟩, ?_⟩
+    · show (match perform c s with | .mk a t => run perform (next a) t) = _
+      rw [did]
+      simp only [Prog.play, play_after]
+      exact result
+    · simp only [play_after]
+      exact traced
+    · simp only [Prog.play, play_after]
+      exact last
 
 end Cleanker.Save

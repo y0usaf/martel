@@ -3,6 +3,7 @@ import Cleanker.Tests
 import Cleanker.Clean
 import Cleanker.Arr
 import Cleanker.Kernel
+import Cleanker.Sweep
 
 namespace Cleanker.Main
 
@@ -112,7 +113,7 @@ def apply (repo : String) (o : Opts) (desk : Option Kernel.Desk) (code0 : UInt32
       | ⟨.risky n, _⟩ => rejects := rejects.push (f, "REJECT_SYNTAX", n)
       | ⟨.write new n, ok⟩ =>
         if !o.dry then
-          let some s := Kernel.editOf f d new | throw (.userError ("not a file name: " ++ f))
+          let some s := (Kernel.editOf f d new).1 | throw (.userError ("not a file name: " ++ f))
           todo := todo.push s
         edited := edited.push { lang, path := f, old := d, new, found := n, alter, fair := ok }
         if wired then
@@ -124,7 +125,7 @@ def apply (repo : String) (o : Opts) (desk : Option Kernel.Desk) (code0 : UInt32
       if edited.any (·.path == f) || (← isLink f) then continue
       let some d ← readBytes f | continue
       if (String.fromUTF8? d).isNone || (Arr.bytesEq (trim d) d).1 then continue
-      let some s := Kernel.editOf f d (trim d) | throw (.userError ("not a file name: " ++ f))
+      let some s := (Kernel.editOf f d (trim d)).1 | throw (.userError ("not a file name: " ++ f))
       todo := todo.push s
     let edits := todo.toList
     let mut saved : Array Bool := #[]
@@ -486,7 +487,7 @@ def runMain (argv : List String) : IO UInt32 := do
     let desk ← if dry || a.check then pure none else some <$> Kernel.openDesk
     let kit := desk.bind (·.kit)
     if let some k := kit then
-      let gone ← try Kernel.sweep k catch _ => pure 0
+      let gone ← try Sweep.sweep k catch _ => pure 0
       if gone > 0 then eprint ("cleanker: removed " ++ toString gone ++ " temporary file(s) that a stopped run left behind")
     let mut code : UInt32 := 0
     let mut total : Array (String × Nat) := #[]

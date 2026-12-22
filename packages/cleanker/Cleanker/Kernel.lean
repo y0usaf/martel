@@ -12,9 +12,130 @@ def failed (r : USize) : Bool := r.toUInt64 > 0xFFFFFFFFFFFFF000
 
 def errno (r : USize) : Nat := (0 - r).toNat
 
-def sys (nr : USize) (a b c d e : USize := 0) : BaseIO USize := Posix.syscall6 nr a b c d e 0
-
 def plain (r : USize) : Except Nat Unit := if failed r then .error (errno r) else .ok ()
+
+def extrasOf (r : USize) : Except Nat Bool := if failed r then (if errno r = 95 then .ok false else .error (errno r)) else .ok (r != 0)
+
+theorem failed_iff (r : USize) : failed r = true ↔ 2 ^ 64 - 4095 ≤ r.toUInt64.toNat := by
+  simp only [failed, gt_iff_lt, decide_eq_true_eq, UInt64.lt_iff_toNat_lt]
+  exact Iff.rfl
+
+theorem errno_is_the_negative (r : USize) (h : r ≠ 0) : r.toNat + errno r = 2 ^ System.Platform.numBits := by
+  have pos : 0 < r.toNat := Nat.pos_of_ne_zero fun e => h (USize.toNat_inj.1 (by simpa using e))
+  have small := r.toNat_lt_two_pow_numBits
+  simp only [errno, USize.toNat_sub, USize.toNat_zero, Nat.add_zero]
+  rw [Nat.mod_eq_of_lt (by omega)]
+  omega
+
+theorem plain_iff (r : USize) : (plain r = .ok () ↔ failed r = false) ∧ ∀ e, plain r = .error e ↔ failed r = true ∧ errno r = e := by
+  unfold plain
+  cases failed r <;> simp
+
+theorem extrasOf_iff (r : USize) : (extrasOf r = .ok false ↔ r = 0 ∧ failed r = false ∨ failed r = true ∧ errno r = 95) ∧
+    ∀ e, extrasOf r = .error e ↔ failed r = true ∧ errno r = e ∧ e ≠ 95 := by
+  unfold extrasOf
+  cases failed r
+  · simp
+  · by_cases h : errno r = 95 <;> simp [h]
+
+def littleEndian : List UInt8 → Nat
+  | [] => 0
+  | b :: bs => b.toNat + 256 * littleEndian bs
+
+def number (b : ByteArray) (start : Nat) : Nat → Nat
+  | 0 => 0
+  | n + 1 => (b.get! start).toNat + 256 * number b (start + 1) n
+
+theorem number_is_little_endian (b : ByteArray) (n : Nat) : ∀ start, start + n ≤ b.size →
+    number b start n = littleEndian ((b.data.toList.drop start).take n) := by
+  induction n with
+  | zero => intro start _; simp [number, littleEndian]
+  | succ n ih =>
+    intro start h
+    have lt : start < b.data.toList.length := by simp; exact (by omega : start < b.size)
+    rw [number, ih (start + 1) (by omega), List.drop_eq_getElem_cons lt, List.take_succ_cons, littleEndian]
+    have lt' : start < b.data.size := by simpa using lt
+    have : b.get! start = b.data.toList[start] := by
+      simp only [ByteArray.get!, Array.getElem_toList]
+      exact getElem!_pos b.data start lt'
+    rw [this]
+
+def kindOf (mode : Nat) : Kind :=
+  if mode &&& 0o170000 = 0o100000 then .regular else if mode &&& 0o170000 = 0o120000 then .link else .other
+
+theorem kindOf_iff (mode : Nat) : (kindOf mode = .regular ↔ mode &&& 0o170000 = 0o100000) ∧ (kindOf mode = .link ↔ mode &&& 0o170000 = 0o120000) := by
+  unfold kindOf
+  split
+  · simp_all
+  · split <;> simp_all
+
+def statRights (b : ByteArray) : Rights := ⟨number b 28 4, number b 32 4, number b 24 4 % 4096⟩
+
+def factsOf (stat : ByteArray) (extras : Bool) : Facts := ⟨kindOf (number stat 24 4), statRights stat, extras, number stat 16 8⟩
+
+def field (stat : ByteArray) (start size : Nat) : Nat := littleEndian ((stat.data.toList.drop start).take size)
+
+theorem statRights_fields (b : ByteArray) (h : 56 ≤ b.size) : statRights b = ⟨field b 28 4, field b 32 4, field b 24 4 % 4096⟩ := by
+  simp only [statRights, field, number_is_little_endian b 4 _ (by omega : 28 + 4 ≤ b.size), number_is_little_endian b 4 _ (by omega : 32 + 4 ≤ b.size),
+    number_is_little_endian b 4 _ (by omega : 24 + 4 ≤ b.size)]
+
+theorem factsOf_fields (b : ByteArray) (extras : Bool) (h : 56 ≤ b.size) :
+    factsOf b extras = ⟨kindOf (field b 24 4), ⟨field b 28 4, field b 32 4, field b 24 4 % 4096⟩, extras, field b 16 8⟩ := by
+  simp only [factsOf, statRights_fields b h, field, number_is_little_endian b 4 _ (by omega : 24 + 4 ≤ b.size), number_is_little_endian b 8 _ (by omega : 16 + 8 ≤ b.size)]
+
+def nameText (n : Name) : ByteArray := n.1.toUTF8.push 0
+
+theorem encoded_not_zero (c : Char) (h : c.toNat ≠ 0) : 0 ∉ String.utf8EncodeChar c := by
+  have h : c.val.toNat ≠ 0 := h
+  have big : c.val.toNat < 0x110000 := by
+    have := c.valid
+    simp only [UInt32.isValidChar, Nat.isValidChar] at this
+    omega
+  have nz : ∀ n, n % 256 ≠ 0 → (0 : UInt8) ≠ UInt8.ofNat n := fun n p e => p (by simpa using (congrArg UInt8.toNat e).symm)
+  unfold String.utf8EncodeChar
+  simp only
+  repeat' split
+  all_goals
+    simp only [List.mem_cons, List.not_mem_nil, or_false, not_or]
+    repeat' apply And.intro
+    all_goals exact nz _ (by omega)
+
+theorem nameText_ends_once (n : Name) : (nameText n).data.toList = n.1.toUTF8.data.toList ++ [0] ∧ 0 ∉ n.1.toUTF8.data.toList := by
+  refine ⟨by simp [nameText, ByteArray.push], fun h => ?_⟩
+  rw [String.toUTF8_eq_toByteArray, ← String.utf8Encode_toList, List.utf8Encode, List.data_toByteArray, List.mem_flatMap] at h
+  obtain ⟨c, hc, z⟩ := h
+  exact encoded_not_zero c (n.2.2.2.2 c hc).2 z
+
+def nameOf (s : String) : { o : Option Name // ∀ n, o = some n ↔ n.1 = s } :=
+  if h : s ≠ "" ∧ s ≠ "." ∧ s ≠ ".." ∧ ∀ c ∈ s.toList, c ≠ '/' ∧ c.toNat ≠ 0 then ⟨some ⟨s, h⟩, fun n => by simp [Subtype.ext_iff, eq_comm]⟩
+  else ⟨none, fun n => ⟨fun g => (nomatch g), fun e => absurd (e ▸ n.2) h⟩⟩
+
+def editOf (path : String) (old new : ByteArray) :
+    { o : Option Edit // ∀ e, o = some e → e.folder = Sys.dirName path ∧ e.name.1 = Policy.baseName path ∧ e.old = old ∧ e.new = new } :=
+  match nameOf (Policy.baseName path) with
+  | ⟨some name, h⟩ => ⟨some ⟨Sys.dirName path, name, old, new⟩, fun e g => by cases g; exact ⟨rfl, (h name).1 rfl, rfl, rfl⟩⟩
+  | ⟨none, _⟩ => ⟨none, fun _ g => nomatch g⟩
+
+def hexDigit (c : Char) : Bool := c.isDigit || ('a' ≤ c && c ≤ 'f')
+
+def hex (b : ByteArray) : String := String.ofList (b.data.toList.flatMap fun x => [Nat.digitChar (x.toNat / 16), Nat.digitChar (x.toNat % 16)])
+
+theorem hex_digits (b : ByteArray) : (hex b).toList.length = 2 * b.size ∧ ∀ c ∈ (hex b).toList, hexDigit c = true := by
+  constructor
+  · have twice : ∀ (f g : UInt8 → Char) (l : List UInt8), (l.flatMap fun x => [f x, g x]).length = 2 * l.length := fun f g l => by
+      induction l with
+      | nil => rfl
+      | cons a l ih => simp only [List.flatMap_cons, List.length_append, List.length_cons, List.length_nil, ih]; omega
+    rw [hex, String.toList_ofList, twice]
+    rfl
+  · intro c hc
+    simp only [hex, String.toList_ofList, List.mem_flatMap, List.mem_cons, List.not_mem_nil, or_false] at hc
+    obtain ⟨x, _, hc⟩ := hc
+    have all : ∀ n : Fin 16, hexDigit (Nat.digitChar n) = true := by decide
+    have := x.toNat_lt
+    rcases hc with rfl | rfl
+    · exact all ⟨x.toNat / 16, by omega⟩
+    · exact all ⟨x.toNat % 16, by omega⟩
 
 structure Kit where
   page : USize
@@ -33,87 +154,173 @@ structure Kit where
   list : IO.Ref (Option USize)
   left : IO.Ref Bool
 
-def room : Nat := 65536
-
-def half : USize := 32768
-
-def stuck : IO.Error := .userError "the pipe to the kernel's memory failed"
-
-def fillPage (k : Kit) (size got : Nat) : Nat → IO Unit
-  | 0 => throw stuck
-  | fuel + 1 => if got ≥ size then pure () else do
-    let n ← sys 0 k.source (k.page + USize.ofNat got) (USize.ofNat (size - got))
-    if failed n || n == 0 then throw stuck
-    fillPage k size (got + n.toNat) fuel
-
 def put (k : Kit) (text : ByteArray) : IO Unit := do
-  k.writer.write text
-  k.writer.flush
-  fillPage k text.size 0 64
+  if text.size > 65536 then throw (.userError "too long for one page")
+  try
+    k.writer.write text
+    k.writer.flush
+    fill text.size 0 64
+  catch e =>
+    k.broken.set true
+    throw e
+where
+  fill (size got : Nat) : Nat → IO Unit
+    | 0 => throw (.userError "the pipe broke")
+    | fuel + 1 => if got ≥ size then pure () else do
+      let n ← Posix.syscall6 0 k.source (k.page + USize.ofNat got) (USize.ofNat (size - got)) 0 0 0
+      if failed n || n == 0 then throw (.userError "the pipe broke")
+      fill size (got + n.toNat) fuel
 
-def drain (k : Kit) (size : Nat) (got : ByteArray) : Nat → IO ByteArray
-  | 0 => throw stuck
-  | fuel + 1 => if got.size ≥ size then pure got else do
-    let more ← k.reader.read (USize.ofNat (size - got.size))
-    if more.isEmpty then throw stuck
-    drain k size (if got.isEmpty then more else got ++ more) fuel
-
-def get (k : Kit) (from_ : USize) (size : Nat) : IO ByteArray := do
-  let n ← sys 1 k.sink (k.page + from_) (USize.ofNat size)
-  if n.toNat != size then throw stuck
-  drain k size .empty 64
+def get (k : Kit) (start : USize) (size : Nat) : IO ByteArray := do
+  try
+    let n ← Posix.syscall6 1 k.sink (k.page + start) (USize.ofNat size) 0 0 0
+    if n.toNat != size then throw (.userError "the pipe broke")
+    drain .empty 64
+  catch e =>
+    k.broken.set true
+    throw e
+where
+  drain (got : ByteArray) : Nat → IO ByteArray
+    | 0 => throw (.userError "the pipe broke")
+    | fuel + 1 => if got.size ≥ size then pure got else do
+      let more ← k.reader.read (USize.ofNat (size - got.size))
+      if more.isEmpty then throw (.userError "the pipe broke")
+      drain (if got.isEmpty then more else got ++ more) fuel
 
 def folderOf (k : Kit) (h : Home) : IO USize := do
-  let (home, fd) ← k.recent.get
-  if home = h then return fd
-  match (← k.folders.get).find? (·.1 = h) with
-  | some found => k.recent.set found; return found.2
-  | none => throw stuck
+  let near ← k.recent.get
+  if near.1 = h then return near.2 else
+    let all ← k.folders.get
+    match all.find? (·.1 = h) with
+    | some found => do
+      k.recent.set found
+      return found.2
+    | none => throw (.userError "that folder is not open")
 
-def number (b : ByteArray) (start : Nat) : Nat → UInt64
-  | 0 => 0
-  | n + 1 => (number b (start + 1) n <<< 8) ||| (b.get! start).toUInt64
+def onHand {α : Type} (k : Kit) (use : USize → IO (Except Nat α)) : IO (Except Nat α) := do
+  match ← k.hand.get with
+  | none => return .error 9
+  | some fd => use fd
 
-def kindOf (mode : UInt64) : Kind :=
-  if mode &&& 0o170000 = 0o100000 then .regular else if mode &&& 0o170000 = 0o120000 then .link else .other
+def onWatch (k : Kit) (drive : Nat) (use : USize → IO USize) : IO (Except Nat Unit) := do
+  let all ← k.watches.get
+  match all.find? (·.1 = drive) with
+  | none => return .error 9
+  | some found => return plain (← use found.2)
 
-def statRights (b : ByteArray) : Rights := ⟨(number b 28 4).toNat, (number b 32 4).toNat, (number b 24 4 &&& 0o7777).toNat⟩
+def Read {α : Type} (r : IO.Ref α) (v : α) : Prop := ∃ s m, (r.get : BaseIO α) s = .mk v m
 
-def extrasOf (r : USize) : Except Nat Bool := if failed r then (if errno r = 95 then .ok false else .error (errno r)) else .ok (r != 0)
+theorem pure_ok {α : Type} (a : α) (s : Moment) : (pure a : IO α) s = .ok a s := rfl
 
-def nameText (n : Name) : ByteArray := n.1.toUTF8.push 0
+theorem pure_base {α : Type} (a : α) (s : Moment) : (pure a : BaseIO α) s = .mk a s := rfl
 
+theorem ok_bind {α β : Type} {x : IO α} {f : α → IO β} {s : Moment} {b : β} {e : Moment} (h : (x >>= f) s = .ok b e) :
+    ∃ a m, x s = .ok a m ∧ f a m = .ok b e := by
+  have g : x >>= f = EST.bind x f := rfl
+  rw [g] at h
+  simp only [EST.bind] at h
+  split at h
+  · next a m g => exact ⟨a, m, g, h⟩
+  · cases h
+
+theorem ok_lift {α : Type} {x : BaseIO α} {s : Moment} {a : α} {m : Moment} (h : (liftM x : IO α) s = .ok a m) : x s = .mk a m := by
+  have g : (liftM x : IO α) = fun s => match x s with | .mk a m => EST.Out.ok a m := rfl
+  rw [g] at h
+  dsimp only at h
+  cases h
+  cases x s
+  rfl
+
+theorem ok_read {α : Type} {r : IO.Ref α} {s : Moment} {a : α} {m : Moment} (h : (r.get : IO α) s = .ok a m) : Read r a := ⟨s, m, ok_lift h⟩
+
+theorem folderOf_hands_on_the_stored_number (k : Kit) (h : Home) (s : Moment) :
+    ∀ fd e, folderOf k h s = .ok fd e ↔ folderOf k h s = .ok fd e ∧ (Read k.recent (h, fd) ∨ ∃ all, Read k.folders all ∧ (h, fd) ∈ all) := by
+  have main : ∀ fd e, folderOf k h s = .ok fd e → Read k.recent (h, fd) ∨ ∃ all, Read k.folders all ∧ (h, fd) ∈ all := by
+    obtain ⟨near, m, g, did⟩ := ok_bind did
+    by_cases same : near.1 = h
+    · rw [ite_eq_left same] at did; rw [pure_ok] at did
+      cases did
+      exact Or.inl (ok_read (by rw [← same]; exact g))
+    · rw [ite_eq_right same] at did
+      obtain ⟨all, n, l, did⟩ := ok_bind did
+      cases hfind : all.find? (fun x => decide (x.1 = h)) with
+      | none =>
+        simp only [hfind] at did
+        cases did
+      | some found =>
+        simp only [hfind] at did
+        obtain ⟨_, _, _, did⟩ := ok_bind did
+        rw [pure_ok] at did
+        cases did
+        have hit : found ∈ all := List.mem_of_find?_eq_some hfind
+        have fst : found.1 = h := by simpa using List.find?_some hfind
+        refine Or.inr ⟨all, ok_read l, ?_⟩
+        rw [← fst]; exact hit
+  intro fd e
+  exact ⟨fun x => ⟨x, main fd e x⟩, fun y => y.1⟩
+theorem onHand_uses_the_stored_number {α : Type} (k : Kit) (use : USize → IO (Except Nat α)) (s : Moment) :
+    ∀ r e, onHand k use s = .ok r e ↔ onHand k use s = .ok r e ∧ ((Read k.hand none ∧ r = .error 9) ∨ ∃ fd m, Read k.hand (some fd) ∧ use fd m = .ok r e) := by
+  have main : ∀ r e, onHand k use s = .ok r e → (Read k.hand none ∧ r = .error 9) ∨ ∃ fd m, Read k.hand (some fd) ∧ use fd m = .ok r e := by
+    obtain ⟨hand, m, g, did⟩ := ok_bind did
+    cases hand with
+    | none =>
+      dsimp only at did
+      rw [pure_ok] at did
+      cases did
+      exact Or.inl ⟨ok_read g, rfl⟩
+    | some fd => exact Or.inr ⟨fd, m, ok_read g, did⟩
+  intro r e
+  exact ⟨fun x => ⟨x, main r e x⟩, fun y => y.1⟩
+theorem onWatch_uses_the_stored_number (k : Kit) (drive : Nat) (use : USize → IO USize) (s : Moment) :
+    ∀ r e, onWatch k drive use s = .ok r e ↔ onWatch k drive use s = .ok r e ∧ (r = .error 9 ∨ ∃ all fd m n, Read k.watches all ∧ (drive, fd) ∈ all ∧ use fd m = .ok n e ∧ r = plain n) := by
+  have main : ∀ r e, onWatch k drive use s = .ok r e → (r = .error 9 ∨ ∃ all fd m n, Read k.watches all ∧ (drive, fd) ∈ all ∧ use fd m = .ok n e ∧ r = plain n) := by
+    obtain ⟨all, n, g, did⟩ := ok_bind did
+    cases hfind : all.find? (fun x => decide (x.1 = drive)) with
+    | none =>
+      simp only [hfind] at did
+      rw [pure_ok] at did
+      cases did
+      exact Or.inl rfl
+    | some found =>
+      simp only [hfind] at did
+      obtain ⟨n', m', u, did⟩ := ok_bind did
+      rw [pure_ok] at did
+      cases did
+      have hit : found ∈ all := List.mem_of_find?_eq_some hfind
+      have fst : found.1 = drive := by simpa using List.find?_some hfind
+      refine Or.inr ⟨all, found.2, n, n', ok_read g, ?_, u, rfl⟩
+      rw [← fst]; exact hit
+  intro r e
+  exact ⟨fun x => ⟨x, main r e x⟩, fun y => y.1⟩
 def extrasAt (k : Kit) (dir : USize) (n : Name) : IO (Except Nat Bool) := do
-  let r ← sys 465 dir k.page 0x100
+  let r ← Posix.syscall6 465 dir k.page 0x100 0 0 0
   if failed r && errno r = 38 then
     put k (s!"/proc/self/fd/{dir}/".toUTF8 ++ nameText n)
-    return extrasOf (← sys 195 k.page)
+    return extrasOf (← Posix.syscall6 195 k.page 0 0 0 0 0)
   return extrasOf r
-
-def factsOf (stat : ByteArray) (extras : Bool) : Facts := ⟨kindOf (number stat 24 4), statRights stat, extras, (number stat 16 8).toNat⟩
 
 def peek (k : Kit) (p : Place) : IO (Except Nat Facts) := do
   let dir ← folderOf k p.home
   put k (nameText p.name)
-  let r ← sys 262 dir k.page (k.page + half) 0x100
+  let r ← Posix.syscall6 262 dir k.page (k.page + 32768) 0x100 0 0
   if failed r then return .error (errno r)
   match ← extrasAt k dir p.name with
   | .error e => return .error e
-  | .ok extras => return .ok (factsOf (← get k half 56) extras)
+  | .ok extras => return .ok (factsOf (← get k 32768 56) extras)
 
 def readRest (k : Kit) (fd : USize) (got : ByteArray) : Nat → IO (Except Nat ByteArray)
   | 0 => return .error 27
   | fuel + 1 => do
-    let n ← sys 0 fd k.page (USize.ofNat room)
+    let n ← Posix.syscall6 0 fd k.page 65536 0 0 0
     if failed n then return .error (errno n)
     if n == 0 then return .ok got
     let more ← get k 0 n.toNat
     readRest k fd (if got.isEmpty then more else got ++ more) fuel
 
 def lookAt (k : Kit) (fd : USize) : IO (Except Nat Seen) := do
-  let r ← sys 5 fd k.page
+  let r ← Posix.syscall6 5 fd k.page 0 0 0 0
   if failed r then return .error (errno r)
-  match extrasOf (← sys 196 fd) with
+  match extrasOf (← Posix.syscall6 196 fd 0 0 0 0 0) with
   | .error e => return .error e
   | .ok extras =>
     let facts := factsOf (← get k 0 56) extras
@@ -122,14 +329,15 @@ def lookAt (k : Kit) (fd : USize) : IO (Except Nat Seen) := do
 
 def look (k : Kit) (p : Place) : IO (Except Nat Seen) := do
   put k (nameText p.name)
-  let fd ← sys 257 (← folderOf k p.home) k.page 0o2404000
+  let fd ← Posix.syscall6 257 (← folderOf k p.home) k.page 0o2404000 0 0 0
   if failed fd then return .error (errno fd)
-  try lookAt k fd finally let _ ← sys 3 fd
+  try lookAt k fd finally let _ ← Posix.syscall6 3 fd 0 0 0 0 0
 
 def create (k : Kit) (p : Place) (new : Bool) : IO (Except Nat Unit) := do
   if (← k.hand.get).isSome then return .error 24
   put k (nameText p.name)
-  let fd ← sys 257 (← folderOf k p.home) k.page (0o2400101 ||| if new then 0o200 else 0o1000) (USize.ofNat privateMode)
+  let flags := 0o2400101 ||| if new then 0o200 else 0o1000
+  let fd ← Posix.syscall6 257 (← folderOf k p.home) k.page flags (USize.ofNat privateMode) 0 0
   if failed fd then return .error (errno fd)
   k.hand.set (some fd)
   return .ok ()
@@ -137,98 +345,220 @@ def create (k : Kit) (p : Place) (new : Bool) : IO (Except Nat Unit) := do
 def writeFrom (k : Kit) (fd : USize) (b : ByteArray) (sent : Nat) : Nat → IO (Except Nat Nat)
   | 0 => return .ok sent
   | fuel + 1 => if sent ≥ b.size then return .ok sent else do
-    let part := if b.size ≤ room then b else b.extract sent (sent + room)
-    put k part
-    let n ← sys 1 fd k.page (USize.ofNat part.size)
+    let part := if b.size ≤ 65536 then b else b.extract sent (sent + 65536)
+    if let .error e ← (put k part).toBaseIO then
+      if sent = 0 then throw e else return .ok sent
+    let n ← Posix.syscall6 1 fd k.page (USize.ofNat part.size) 0 0 0
     if failed n || n == 0 then return if sent = 0 then .error (if n == 0 then 5 else errno n) else .ok sent
     if n.toNat < part.size then return .ok (sent + n.toNat)
     writeFrom k fd b (sent + n.toNat) fuel
 
-def onHand {α : Type} (k : Kit) (act : USize → IO (Except Nat α)) : IO (Except Nat α) := do
-  match ← k.hand.get with
-  | none => return .error 9
-  | some fd => act fd
+def openPath (k : Kit) (dir : USize) (path : String) (flags : USize) : IO USize := do
+  put k (path.toUTF8.push 0)
+  Posix.syscall6 257 dir k.page flags 0o600 0 0
 
-def onWatch (k : Kit) (drive : Nat) (act : USize → IO USize) : IO (Except Nat Unit) := do
-  match (← k.watches.get).find? (·.1 = drive) with
-  | none => return .error 9
-  | some (_, fd) => return plain (← act fd)
+def flush (k : Kit) : Option Nat → IO (Except Nat Unit)
+  | none => onHand k fun fd => return plain (← Posix.syscall6 74 fd 0 0 0 0 0)
+  | some drive => onWatch k drive fun fd => Posix.syscall6 306 fd 0 0 0 0 0
+
+def rename (k : Kit) (a b : Place) : IO (Except Nat Unit) := do
+  let first := nameText a.name
+  put k (first ++ nameText b.name)
+  return plain (← Posix.syscall6 264 (← folderOf k a.home) k.page (← folderOf k b.home) (k.page + USize.ofNat first.size) 0 0)
 
 def perform (k : Kit) : (c : Call) → IO (Answer c)
   | .look p => look k p
   | .peek p => peek k p
   | .create p new => create k p new
-  | .write b => onHand k fun fd => writeFrom k fd b 0 (b.size / room + 1)
-  | .own o g => onHand k fun fd => return plain (← sys 93 fd (USize.ofNat o) (USize.ofNat g))
-  | .mode m => onHand k fun fd => return plain (← sys 91 fd (USize.ofNat m))
-  | .fsync => onHand k fun fd => return plain (← sys 74 fd)
-  | .close => onHand k fun fd => do
-    k.hand.set none
-    return plain (← sys 3 fd)
+  | .write b => onHand k fun fd => writeFrom k fd b 0 (b.size / 65536 + 1)
+  | .own o g => onHand k fun fd => return plain (← Posix.syscall6 93 fd (USize.ofNat o) (USize.ofNat g) 0 0 0)
+  | .mode m => onHand k fun fd => return plain (← Posix.syscall6 91 fd (USize.ofNat m) 0 0 0 0)
+  | .fsync => flush k none
+  | .close => onHand k fun fd => do k.hand.set none; return plain (← Posix.syscall6 3 fd 0 0 0 0 0)
   | .watch h => do
-    put k ".\x00".toUTF8
-    let fd ← sys 257 (← folderOf k h) k.page 0o2200000
+    if (← k.watches.get).any (·.1 = h.drive) then return .ok ()
+    let fd ← openPath k (← folderOf k h) "." 0o2200000
     if failed fd then return .error (errno fd)
     k.watches.modify ((h.drive, fd) :: ·)
     return .ok ()
-  | .syncfs v => onWatch k v fun fd => sys 306 fd
-  | .unwatch v => onWatch k v fun fd => do
-    k.watches.modify (·.filter (·.1 ≠ v))
-    sys 3 fd
-  | .rename a b => do
-    let first := nameText a.name
-    put k (first ++ nameText b.name)
-    return plain (← sys 264 (← folderOf k a.home) k.page (← folderOf k b.home) (k.page + USize.ofNat first.size))
-  | .remove p => do
-    put k (nameText p.name)
-    return plain (← sys 263 (← folderOf k p.home) k.page)
+  | .syncfs v => flush k (some v)
+  | .unwatch v => onWatch k v fun fd => do k.watches.modify (·.filter (·.1 ≠ v)); Posix.syscall6 3 fd 0 0 0 0 0
+  | .rename a b => rename k a b
+  | .remove p => do put k (nameText p.name); return plain (← Posix.syscall6 263 (← folderOf k p.home) k.page 0 0 0 0)
 
+def findHome : List (Home × USize) → Home → Option (Home × USize)
+  | [], _ => none
+  | x :: xs, h => if x.1 = h then some x else findHome xs h
+
+theorem findHome_some (all : List (Home × USize)) (h : Home) :
+    ∀ p, findHome all h = some p ↔ findHome all h = some p ∧ (p ∈ all ∧ p.1 = h) := by
+  have main : ∀ p, findHome all h = some p → (p ∈ all ∧ p.1 = h) := by
+    induction all with
+    | nil => intro p e; cases e
+    | cons x xs ih =>
+      intro p e
+      simp only [findHome] at e
+      split at e
+      · next g => cases e; exact ⟨List.mem_cons_self, g⟩
+      · obtain ⟨m, h1⟩ := ih p e
+        exact ⟨List.mem_cons_of_mem _ m, h1⟩
+  intro p
+  exact ⟨fun x => ⟨x, main p x⟩, fun y => y.1⟩
 def openFolder (k : Kit) (folder : String) : IO (Except Nat Home) := do
   let path := folder.toUTF8.push 0
-  if path.size > room then return .error 36
+  if path.size > 65536 then return .error 36
   put k path
-  let fd ← sys 257 (0 - 100) k.page 0o2200000
+  let fd ← Posix.syscall6 257 (0 - 100) k.page 0o2200000 0 0 0
   if failed fd then return .error (errno fd)
-  let r ← sys 5 fd k.page
-  if failed r then
-    let _ ← sys 3 fd
-    return .error (errno r)
-  let stat ← get k 0 56
-  let home : Home := ⟨(number stat 0 8).toNat, (number stat 8 8).toNat⟩
-  match (← k.folders.get).find? (·.1 = home) with
-  | some found =>
-    let _ ← sys 3 fd
-    k.recent.set found
-  | none =>
-    k.folders.modify ((home, fd) :: ·)
-    k.recent.set (home, fd)
+  let r ← Posix.syscall6 5 fd k.page 0 0 0 0
+  let stat ← if failed r then pure .empty else get k 0 56
+  let home : Home := ⟨number stat 0 8, number stat 8 8⟩
+  let known := findHome (← k.folders.get) home
+  if failed r || known.isSome then let _ ← Posix.syscall6 3 fd 0 0 0 0 0
+  if failed r then return .error (errno r)
+  if known.isNone then k.folders.modify ((home, fd) :: ·)
+  k.recent.set (known.getD (home, fd))
   k.last.set (folder, home)
   return .ok home
 
-def guarded {α : Type} (k : Kit) (act : IO (Except Nat α)) : BaseIO (Except Nat α) := do
-  if ← k.broken.get then return .error 5
-  match ← act.toBaseIO with
+def guarded {α : Type} (k : Kit) (no : α) (x : IO α) : BaseIO α := do
+  if ← k.broken.get then return no
+  match ← x.toBaseIO with
   | .ok r => return r
-  | .error _ =>
+  | .error _ => do
     k.broken.set true
-    return .error 5
+    return no
 
+theorem mk_bind {α β : Type} {x : BaseIO α} {f : α → BaseIO β} {s : Moment} {b : β} {e : Moment} (h : (x >>= f) s = .mk b e) :
+    ∃ a m, x s = .mk a m ∧ f a m = .mk b e := by
+  have g : x >>= f = ST.bind x f := rfl
+  rw [g] at h
+  simp only [ST.bind] at h
+  exact ⟨(x s).val, (x s).state, rfl, h⟩
+
+theorem mk_caught {α : Type} {x : IO α} {s : Moment} {a : Except IO.Error α} {m : Moment} (h : x.toBaseIO s = .mk a m) :
+    (∃ v, a = .ok v ∧ x s = .ok v m) ∨ ∃ e, a = .error e ∧ x s = .error e m := by
+  unfold EIO.toBaseIO at h
+  split at h
+  · next v n g => cases h; exact .inl ⟨v, rfl, g⟩
+  · next e n g => cases h; exact .inr ⟨e, rfl, g⟩
+
+theorem guarded_only {α : Type} (k : Kit) (no : α) (x : IO α) (s : Moment) :
+    ∀ r e, guarded k no x s = .mk r e ↔ guarded k no x s = .mk r e ∧
+      ((r = no ∧ ∃ m, (k.broken.get : BaseIO Bool) s = .mk true m ∧ e = m) ∨
+       ∃ m, (k.broken.get : BaseIO Bool) s = .mk false m ∧
+         (x m = .ok r e ∨ r = no ∧ ∃ why n, x m = .error why n ∧ (k.broken.set true : BaseIO Unit) n = .mk () e)) := by
+  have main : ∀ r e, guarded k no x s = .mk r e →
+      (r = no ∧ ∃ m, (k.broken.get : BaseIO Bool) s = .mk true m ∧ e = m) ∨
+      ∃ m, (k.broken.get : BaseIO Bool) s = .mk false m ∧
+        (x m = .ok r e ∨ r = no ∧ ∃ why n, x m = .error why n ∧ (k.broken.set true : BaseIO Unit) n = .mk () e) := by
+    obtain ⟨b, m, g, did⟩ := mk_bind did
+    cases b with
+    | true =>
+      rw [ite_eq_left (by decide)] at did
+      rw [pure_base] at did
+      cases did
+      exact Or.inl ⟨rfl, e, g, rfl⟩
+    | false =>
+      rw [ite_eq_right (by decide)] at did
+      obtain ⟨a, n, c, did⟩ := mk_bind did
+      rcases mk_caught (x := x) (s := m) c with ⟨v, ha, xc⟩ | ⟨why, ha, xc⟩
+      · subst ha; cases did; exact Or.inr ⟨m, g, Or.inl xc⟩
+      · subst ha; obtain ⟨_, _, w, did⟩ := mk_bind did; cases did
+        exact Or.inr ⟨m, g, Or.inr ⟨rfl, why, n, xc, w⟩⟩
+  intro r e
+  exact ⟨fun x => ⟨x, main r e x⟩, fun y => y.1⟩
 def enter (k : Kit) (folder : String) : BaseIO (Except Nat Home) := do
-  let (last, home) ← k.last.get
-  if last = folder then return .ok home
-  guarded k (openFolder k folder)
+  let last ← k.last.get
+  if last.1 = folder then return .ok last.2 else guarded k (.error 5) (openFolder k folder)
 
-def closeFolders : List (Home × USize) → BaseIO Unit
-  | [] => pure ()
-  | (_, fd) :: rest => do
-    let _ ← sys 3 fd
-    closeFolders rest
+theorem enter_hands_on_the_stored_home (k : Kit) (folder : String) (s : Moment) :
+    ∀ home e, enter k folder s = .mk (.ok home) e ↔ enter k folder s = .mk (.ok home) e ∧ (Read k.last (folder, home) ∨ ∃ m, openFolder k folder m = .ok (.ok home) e) := by
+  have main : ∀ home e, enter k folder s = .mk (.ok home) e → (Read k.last (folder, home) ∨ ∃ m, openFolder k folder m = .ok (.ok home) e) := by
+    obtain ⟨last, m, g, did⟩ := mk_bind did
+    by_cases same : last.1 = folder
+    · rw [ite_eq_left same] at did
+      rw [pure_base] at did
+      cases did
+      exact Or.inl ⟨s, e, by rw [← same]; exact g⟩
+    · rw [ite_eq_right same] at did
+      rcases guarded_only did with ⟨h1, _⟩ | ⟨m', _, hok | ⟨h1, _⟩⟩
+      · nomatch h1
+      · exact Or.inr ⟨m', hok⟩
+      · nomatch h1
+  intro home e
+  exact ⟨fun x => ⟨x, main home e x⟩, fun y => y.1⟩
+def listFolder : IO String := do
+  let home := Sys.joinPath (← Sys.home) ".local/state"
+  let state := (← IO.getEnv "XDG_STATE_HOME").getD ""
+  return Sys.joinPath (if state.isEmpty then home else state) "cleanker"
 
-def letGo (k : Kit) : BaseIO Unit := do
-  closeFolders (← k.folders.get)
-  k.folders.set []
-  k.recent.set (⟨0, 0⟩, 0)
-  k.last.set ("", ⟨0, 0⟩)
+def foldersOf (edits : List Edit) : List String := edits.map (·.folder)
+
+def folderText (folders : List String) : ByteArray := folders.foldl (fun b f => b ++ f.toUTF8.push 0) .empty
+
+def lockRun (fd : USize) : IO Bool := do
+  let r ← Posix.syscall6 73 fd 6 0 0 0 0
+  return !failed r
+
+def noteFolders (k : Kit) (edits : List Edit) : IO Unit := do
+  let fd ← match ← k.list.get with
+    | some fd => pure fd
+    | none =>
+      let dir ← listFolder
+      IO.FS.createDirAll dir
+      let fd ← openPath k (0 - 100) (Sys.joinPath dir k.run.1) 0o2400302
+      if failed fd then throw (.userError "the list of folders cannot be opened")
+      k.list.set (some fd)
+      unless ← lockRun fd do throw (.userError "the list of folders cannot be locked")
+      pure fd
+  let text := folderText (foldersOf edits)
+  if let .ok n ← writeFrom k fd text 0 (text.size / 65536 + 1) then
+    if n = text.size then return
+  throw (.userError "the list of folders cannot be written")
+
+def isRun (s : String) : Bool :=
+  let cs := s.toList
+  cs.length = 42 && cs.take 10 == ".cleanker-".toList && (cs.drop 10).all fun c => c.isDigit || ('a' ≤ c && c ≤ 'f')
+
+def madeBy (run s : String) : Bool :=
+  let mark := run.toList ++ ['-']
+  let count := s.toList.drop mark.length
+  s.toList.take mark.length == mark && !count.isEmpty && count.all Char.isDigit
+
+def dropList (k : Kit) : IO Unit := do
+  if (← k.list.get).isSome && !(← k.left.get) then
+    let _ ← Sys.removeFile (Sys.joinPath (← listFolder) k.run.1)
+    pure ()
+
+structure Desk where
+  hands : Hands
+  limit : Limit
+  kit : Option Kit
+
+def bytesAt (page : USize) (size : Nat) : IO ByteArray := do
+  let m ← Posix.syscall6 319 (page + 32768) 1 0 0 0 0
+  let n ← Posix.syscall6 1 m page (USize.ofNat size) 0 0 0
+  try
+    if failed m || n.toNat != size then throw (.userError "kernel memory failed")
+    IO.FS.readBinFile s!"/proc/self/fd/{m}"
+  finally let _ ← Posix.syscall6 3 m 0 0 0 0 0
+
+def openKit : IO Kit := do
+  let page ← Posix.mmap 0 (USize.ofNat 65536) 3 34 0xFFFFFFFF 0
+  if failed page then throw (.userError "kernel memory failed")
+  if (← Posix.syscall6 318 page 16 0 0 0 0) != 16 then throw (.userError "kernel memory failed")
+  let some run := (nameOf (".cleanker-" ++ hex (← bytesAt page 16))).1 | throw (.userError "kernel memory failed")
+  if failed (← Posix.syscall6 293 page 0o2000000 0 0 0 0) then throw (.userError "kernel memory failed")
+  let fds ← bytesAt page 8
+  let source := (number fds 0 4).toUSize
+  let sink := (number fds 4 4).toUSize
+  if (← Posix.syscall6 72 sink 1032 0 0 0 0).toNat < 65536 then throw (.userError "kernel memory failed")
+  let writer ← IO.FS.Handle.mk s!"/proc/self/fd/{sink}" .write
+  let reader ← IO.FS.Handle.mk s!"/proc/self/fd/{source}" .read
+  let nowhere : Home := ⟨0, 0⟩
+  return ⟨page, sink, source, writer, reader, run, ← IO.mkRef 0, ← IO.mkRef ("", nowhere), ← IO.mkRef (nowhere, 0), ← IO.mkRef [], ← IO.mkRef [],
+    ← IO.mkRef none, ← IO.mkRef false, ← IO.mkRef none, ← IO.mkRef false⟩
 
 def named (run : Name) (n : Nat) : Name := ⟨run.1 ++ ("-" ++ n.repr), by
   have dash : '-' ∈ (run.1 ++ ("-" ++ n.repr)).toList := by simp
@@ -249,130 +579,19 @@ def named (run : Name) (n : Nat) : Name := ⟨run.1 ++ ("-" ++ n.repr), by
         have : 48 ≤ c.toNat := this.1
         omega⟩
 
+def letGo (k : Kit) : BaseIO Unit := do
+  let fs ← k.folders.get
+  k.folders.set []
+  k.recent.set (⟨0, 0⟩, 0)
+  k.last.set ("", ⟨0, 0⟩)
+  for x in fs do
+    let _ ← Posix.syscall6 3 x.2 0 0 0 0 0
+
 def hands (k : Kit) : Hands where
   enter := enter k
   fresh := do return named k.run (← k.count.modifyGet fun n => (n, n + 1))
-  call := fun c => guarded k (perform k c)
+  call := fun c => guarded k (.error 5) (perform k c)
   letGo := letGo k
-
-def bytesAt (page : USize) (size : Nat) : IO ByteArray := do
-  let m ← sys 319 (page + half) 1
-  let n ← sys 1 m page (USize.ofNat size)
-  try
-    if failed m || n.toNat != size then throw stuck
-    IO.FS.readBinFile s!"/proc/self/fd/{m}"
-  finally let _ ← sys 3 m
-
-def nameOf (s : String) : Option Name := if h : s ≠ "" ∧ s ≠ "." ∧ s ≠ ".." ∧ ∀ c ∈ s.toList, c ≠ '/' ∧ c.toNat ≠ 0 then some ⟨s, h⟩ else none
-
-def editOf (path : String) (old new : ByteArray) : Option Edit :=
-  (nameOf (Policy.baseName path)).map fun name => ⟨Sys.dirName path, name, old, new⟩
-
-def hex (b : ByteArray) : String :=
-  String.ofList (b.toList.flatMap fun x => [Nat.digitChar (x.toNat / 16), Nat.digitChar (x.toNat % 16)])
-
-def openKit : IO Kit := do
-  let page ← Posix.mmap 0 (USize.ofNat room) 3 34 0xFFFFFFFF 0
-  if failed page then throw stuck
-  if (← sys 318 page 16) != 16 then throw stuck
-  let some run := nameOf (".cleanker-" ++ hex (← bytesAt page 16)) | throw stuck
-  if failed (← sys 293 page 0o2000000) then throw stuck
-  let fds ← bytesAt page 8
-  let source := (number fds 0 4).toUSize
-  let sink := (number fds 4 4).toUSize
-  if (← sys 72 sink 1032).toNat < room then throw stuck
-  let writer ← IO.FS.Handle.mk s!"/proc/self/fd/{sink}" .write
-  let reader ← IO.FS.Handle.mk s!"/proc/self/fd/{source}" .read
-  let nowhere : Home := ⟨0, 0⟩
-  return ⟨page, sink, source, writer, reader, run, ← IO.mkRef 0, ← IO.mkRef ("", nowhere), ← IO.mkRef (nowhere, 0), ← IO.mkRef [], ← IO.mkRef [],
-    ← IO.mkRef none, ← IO.mkRef false, ← IO.mkRef none, ← IO.mkRef false⟩
-
-structure Desk where
-  hands : Hands
-  limit : Limit
-  kit : Option Kit
-
-def openPath (k : Kit) (path : String) (flags : USize) : IO USize := do
-  let text := path.toUTF8.push 0
-  if text.size > room then throw stuck
-  put k text
-  sys 257 (0 - 100) k.page flags 0o600
-
-def listFolder : IO String := do
-  let home := Sys.joinPath (← Sys.home) ".local/state"
-  let state := (← IO.getEnv "XDG_STATE_HOME").getD ""
-  return Sys.joinPath (if state.isEmpty then home else state) "cleanker"
-
-def isRun (s : String) : Bool :=
-  let cs := s.toList
-  cs.length = 42 && cs.take 10 == ".cleanker-".toList && (cs.drop 10).all fun c => c.isDigit || ('a' ≤ c && c ≤ 'f')
-
-def madeBy (run s : String) : Bool :=
-  let mark := run.toList ++ ['-']
-  let count := s.toList.drop mark.length
-  s.toList.take mark.length == mark && !count.isEmpty && count.all Char.isDigit
-
-def noteFolders (k : Kit) (edits : List Edit) : IO Unit := do
-  let fd ← match ← k.list.get with
-    | some fd => pure fd
-    | none =>
-      let dir ← listFolder
-      IO.FS.createDirAll dir
-      let fd ← openPath k (Sys.joinPath dir k.run.1) 0o2400302
-      if failed fd then throw stuck
-      k.list.set (some fd)
-      if failed (← sys 73 fd 2) then throw stuck
-      pure fd
-  let folders := edits.foldl (fun acc e => if acc.head? == some e.folder then acc else e.folder :: acc) []
-  let text := folders.foldl (fun b f => b ++ f.toUTF8.push 0) .empty
-  if let .ok n ← writeFrom k fd text 0 (text.size / room + 1) then
-    if n = text.size then return
-  throw stuck
-
-def dropList (k : Kit) : IO Unit := do
-  if (← k.list.get).isSome && !(← k.left.get) then let _ ← Sys.removeFile (Sys.joinPath (← listFolder) k.run.1)
-
-def sweepFolder (k : Kit) (run folder : String) : IO (Nat × Bool) := do
-  match ← openFolder k folder with
-  | .error e => return (0, e = 2)
-  | .ok home =>
-    let me := (← sys 107).toNat
-    let mut gone := 0
-    let mut done := true
-    for entry in ← (System.FilePath.mk s!"/proc/self/fd/{← folderOf k home}").readDir do
-      if !madeBy run entry.fileName then continue
-      let some name := nameOf entry.fileName | continue
-      let .ok facts ← peek k ⟨home, name⟩ | done := false; continue
-      if facts.kind ≠ .regular || facts.rights.owner ≠ me then continue
-      match ← perform k (.remove ⟨home, name⟩) with
-      | .ok _ => gone := gone + 1
-      | .error _ => done := false
-    return (gone, done)
-
-def sweepList (k : Kit) (path run : String) (fd : USize) : IO Nat := do
-  if failed (← sys 73 fd 6) then return 0
-  let .ok text ← readRest k fd .empty 65536 | return 0
-  if text.isEmpty then return 0
-  let mut gone := 0
-  let mut done := true
-  for folder in Sys.splitNul (Sys.utf8 text) do
-    let (n, ok) ← try sweepFolder k run folder catch _ => pure (0, false)
-    letGo k
-    gone := gone + n
-    done := done && ok
-  if done then let _ ← Sys.removeFile path
-  return gone
-
-def sweep (k : Kit) : IO Nat := do
-  let dir ← listFolder
-  let mut gone := 0
-  for entry in ← (try (System.FilePath.mk dir).readDir catch _ => pure #[]) do
-    if !isRun entry.fileName then continue
-    let path := Sys.joinPath dir entry.fileName
-    let fd ← openPath k path 0o2400002
-    if failed fd then continue
-    gone := gone + (← try sweepList k path entry.fileName fd finally let _ ← sys 3 fd)
-  return gone
 
 def closed (code : Nat) : Hands where
   enter _ := pure (.error code)
@@ -383,8 +602,8 @@ def closed (code : Nat) : Hands where
 def openDesk : BaseIO Desk := do
   let opened ← EIO.toBaseIO do
     let kit ← openKit
-    if failed (← sys 302 0 7 0 kit.page) then throw stuck
-    return Desk.mk (hands kit) ⟨16384, (number (← get kit 0 8) 0 8).toNat / 4, 134217728⟩ (some kit)
+    if failed (← Posix.syscall6 302 0 7 0 kit.page 0 0) then throw (.userError "the open file limit cannot be read")
+    return Desk.mk (hands kit) ⟨16384, (number (← get kit 0 8) 0 8) / 4, 134217728⟩ (some kit)
   match opened with
   | .ok desk => return desk
   | .error _ => return ⟨closed 5, ⟨16384, 1, 134217728⟩, none⟩
