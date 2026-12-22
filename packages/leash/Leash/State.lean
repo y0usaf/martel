@@ -60,6 +60,8 @@ structure ShellExt where
   openJobs : Bool := false
   arg0 : String := "leash"
   allexport : Bool := false
+  caseVars : List (String × Bool) := []
+  callNames : List String := []
   toExport : List String := []
   prompting : Bool := false
   inputFlag : String := ""
@@ -519,11 +521,35 @@ def sparseValues (arr : SparseArray) : List String :=
 def sparseKeys (arr : SparseArray) : List String :=
   arr.map (fun (i, _) => toString i)
 
+def shiftCase (up : Bool) (c : Char) : Char :=
+  let n := c.toNat
+  if n < 0x80 then (if up then c.toUpper else c.toLower)
+  else if up then
+    if (0xE0 ≤ n && n ≤ 0xFE && n != 0xF7) || (0x3B1 ≤ n && n ≤ 0x3C9 && n != 0x3C2) || (0x430 ≤ n && n ≤ 0x44F) then Char.ofNat (n - 32)
+    else if n == 0x3C2 then Char.ofNat 0x3A3
+    else if 0x450 ≤ n && n ≤ 0x45F then Char.ofNat (n - 80)
+    else c
+  else if (0xC0 ≤ n && n ≤ 0xDE && n != 0xD7) || (0x391 ≤ n && n ≤ 0x3A9 && n != 0x3A2) || (0x410 ≤ n && n ≤ 0x42F) then Char.ofNat (n + 32)
+  else if 0x400 ≤ n && n ≤ 0x40F then Char.ofNat (n + 80)
+  else c
+
+def shaped (s : ReplState) (k v : String) : String :=
+  match s.x.caseVars with
+  | [] => v
+  | cs =>
+    match cs.find? (·.1 == refName s k) with
+    | some (_, up) => v.map (shiftCase up)
+    | none => v
+
 def getArray (s : ReplState) (name0 : String) : Option SparseArray :=
   let name := refName s name0
   match lookupArrAssoc name s.arrays with
   | some a => some a
-  | none => if name == "PIPESTATUS" then some (sparseFromList (s.x.pipeStatus.map toString)) else none
+  | none =>
+    if name == "PIPESTATUS" then some (sparseFromList (s.x.pipeStatus.map toString))
+    else if name == "FUNCNAME" && s.x.callNames.any (· != "source") then
+      some (sparseFromList (s.x.callNames ++ (if s.x.inputFlag.isEmpty then ["main"] else [])))
+    else none
 
 def setArraySparse (s : ReplState) (name0 : String) (arr : SparseArray) : ReplState :=
   let name := refName s name0
@@ -533,7 +559,7 @@ def setArraySparse (s : ReplState) (name0 : String) (arr : SparseArray) : ReplSt
     env := unsetAssoc name s.env }
 
 def setArrayList (s : ReplState) (name : String) (xs : List String) : ReplState :=
-  setArraySparse s name (sparseFromList xs)
+  setArraySparse s name (sparseFromList (if s.x.caseVars.isEmpty then xs else xs.map (shaped s name)))
 
 def getAssocArr (s : ReplState) (name : String) : Option AssocArr :=
   match s.x.assocs with
@@ -619,6 +645,18 @@ def getArrayLen (s : ReplState) (name : String) : Nat :=
     | some m => m.length
     | none => if (getShellVar s name).isSome then 1 else 0
 
+def dropAttrs (s : ReplState) (names : List String) : ReplState :=
+  if s.intVars.isEmpty && s.x.caseVars.isEmpty then s
+  else { s with intVars := s.intVars.filter (!names.contains ·), x.caseVars := s.x.caseVars.filter (!names.contains ·.1) }
+
+def restoreAttrs (outer s : ReplState) (names : List String) : ReplState :=
+  if outer.intVars.isEmpty && outer.x.caseVars.isEmpty && s.intVars.isEmpty && s.x.caseVars.isEmpty then s
+  else
+    let bare := dropAttrs s names
+    { bare with
+      intVars := outer.intVars.filter names.contains ++ bare.intVars
+      x.caseVars := outer.x.caseVars.filter (names.contains ·.1) ++ bare.x.caseVars }
+
 def isIntVar (s : ReplState) (k : String) : Bool :=
   s.intVars.contains k
 
@@ -679,7 +717,8 @@ theorem getArrayLen_setArrayList (s : ReplState) (name : String) (xs : List Stri
   have hr : refName (setArrayList s name xs) name = refName s name := rfl
   unfold getArrayLen getArray
   rw [hr]
-  simp [setArrayList, setArraySparse, lookupArrAssoc_setArrAssoc_self, sparseFromList_length]
+  simp only [setArrayList, setArraySparse, lookupArrAssoc_setArrAssoc_self, sparseFromList_length]
+  split <;> simp
 
 theorem assocGet_map_upd (k v : String) (m : AssocArr) (h : m.any (·.2.1 == k) = true) :
     assocGet k (m.map (fun e => if e.2.1 == k then (e.1, k, v) else e)) = some v := by
@@ -762,7 +801,7 @@ def resetState (s : ReplState) : ReplState :=
     intVars := []
     nullglob := false
     dotglob := false
-    x := { s.x with assocs := [], localAssocs := [], namerefs := [], extglob := false, globstar := false,
+    x := { s.x with assocs := [], localAssocs := [], namerefs := [], extglob := false, globstar := false, caseVars := [],
                     functrace := false, errtrace := false, pipeStatus := [0] } }
 
 def transition {α : Type} (s : ReplState) (f : ReplState → Except String (ReplState × α)) :

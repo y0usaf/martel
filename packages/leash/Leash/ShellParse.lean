@@ -979,6 +979,9 @@ def scanArithPartsF : Nat → PSt → Except SynErr (List SPart × PSt)
         else do
           let (src, s') ← scanCmdSubBody (pAdv s 2)
           go f s' depth s'.pos (.cmdSub src :: a')
+      | some '[' => do
+        let (ps, s') ← scanBracketExprF f (pAdv s 2)
+        go f s' depth s'.pos (.arith ps :: a')
       | some '{' => do
         let (p, s') ← scanParamBraceF f (pAdv s 2)
         go f s' depth s'.pos (p :: a')
@@ -1041,6 +1044,9 @@ def scanBraceExprF : Nat → (Char → Bool) → PSt → Except SynErr (List SPa
         else do
           let (src, s') ← scanCmdSubBody (pAdv s 2)
           go f s' depth (.cmdSub src :: a') []
+      | some '[' => do
+        let (ps, s') ← scanBracketExprF f (pAdv s 2)
+        go f s' depth (.arith ps :: a') []
       | some '{' => do
         let (p, s') ← scanParamBraceF f (pAdv s 2)
         go f s' depth (p :: a') []
@@ -1097,6 +1103,10 @@ def scanBracketExprF : Nat → PSt → Except SynErr (List SPart × PSt)
           let (src, cur') ← scanCmdSubBody (pAdv cur 2)
           acc := .cmdSub src :: acc
           cur := cur'
+      | some '[' =>
+        let (ps, cur') ← scanBracketExprF f (pAdv cur 2)
+        acc := .arith ps :: acc
+        cur := cur'
       | some '{' =>
         let (p, cur') ← scanParamBraceF f (pAdv cur 2)
         acc := p :: acc
@@ -1120,6 +1130,11 @@ def scanBracketExprF : Nat → PSt → Except SynErr (List SPart × PSt)
     | some '"' =>
       let (ps, cur') ← scanDoubleQuotePartsF f (pAdv cur)
       acc := .dq ps :: flush litAcc acc
+      litAcc := []
+      cur := cur'
+    | some '`' =>
+      let (src, cur') ← scanBacktickBody (pAdv cur)
+      acc := .cmdSub src :: flush litAcc acc
       litAcc := []
       cur := cur'
     | some c =>
@@ -1301,6 +1316,9 @@ def scanDoubleQuotePartsF : Nat → PSt → Except SynErr (List SPart × PSt)
         else do
           let (src, s') ← scanCmdSubBody (pAdv s 2)
           go f s' (.cmdSub src :: a') []
+      | some '[' => do
+        let (ps, s') ← scanBracketExprF f (pAdv s 2)
+        go f s' (.arith ps :: a') []
       | some '{' => do
         let (p, s') ← scanParamBraceF f (pAdv s 2)
         go f s' (p :: a') []
@@ -1439,6 +1457,12 @@ def readSWord (st : PSt) : Except SynErr (SWord × PSt) := do
             let (src, cur') ← scanCmdSubBody (pAdv cur 2)
             acc := .cmdSub src :: acc
             cur := cur'
+        | some '[' =>
+          acc := flush litAcc acc
+          litAcc := []
+          let (ps, cur') ← scanBracketExprF (nestFuel cur) (pAdv cur 2)
+          acc := .arith ps :: acc
+          cur := cur'
         | some '{' =>
           acc := flush litAcc acc
           litAcc := []
@@ -1734,6 +1758,12 @@ def readCondRegexWord (st : PSt) : Except SynErr (SWord × PSt) := do
             let (src, cur') ← scanCmdSubBody (pAdv cur 2)
             acc := .cmdSub src :: acc
             cur := cur'
+        | some '[' =>
+          acc := flush litAcc acc
+          litAcc := []
+          let (ps, cur') ← scanBracketExprF (nestFuel cur) (pAdv cur 2)
+          acc := .arith ps :: acc
+          cur := cur'
         | some '{' =>
           acc := flush litAcc acc
           litAcc := []
@@ -1922,6 +1952,10 @@ def scanArithSeg (st : PSt) : Except SynErr (List SPart × PSt) := do
           let (src, cur') ← scanCmdSubBody (pAdv cur 2)
           acc := .cmdSub src :: acc
           cur := cur'
+      | some '[' =>
+        let (ps, cur') ← scanBracketExprF (nestFuel cur) (pAdv cur 2)
+        acc := .arith ps :: acc
+        cur := cur'
       | some '{' =>
         let (p, cur') ← scanParamBrace (pAdv cur 2)
         acc := p :: acc

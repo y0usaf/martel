@@ -1243,7 +1243,7 @@ def saveLocalBinding (s : ReplState) (k : String) : ReplState :=
     else
       let prev := getShellVar s k
       let plain := (lookupAssoc k s.vars).isSome || (prev.isNone && !s.x.toExport.contains k)
-      { s with locals := ((k, prev) :: (if plain then ("\x01" ++ k, none) :: frame else frame)) :: rest }
+      { dropAttrs s [k] with locals := ((k, prev) :: (if plain then ("\x01" ++ k, none) :: frame else frame)) :: rest }
 
 def saveLocalArrayBinding (s : ReplState) (k : String) : ReplState :=
   match s.localArrays with
@@ -2075,7 +2075,7 @@ def fault (s : ReplState) (e : String) (status : Int := 1) : ReplState × EvalRe
   else
     let top := s.x.oneShot && !s.x.inner
     let leaves := (e.startsWith "\x01" && s.x.session != .prompt) || (e.startsWith "\x02" && top)
-    let code := if e.startsWith "\x01" && top && !((e.drop 1).toString.toList.headD ' ').isDigit then 127 else if leaves then 1 else status
+    let code := if e.startsWith "\x01" && top then 127 else if leaves then 1 else status
     ({ s with lastExit := code, x.abort := some code, x.discard := s.x.inner || !leaves },
      { errRes e code with shouldExit := true, flow := .exit code })
 
@@ -2203,7 +2203,7 @@ def evalControlCore (step : ReplState → SCmd → Option String → ReplState �
     pure (setLastExit cur lastCode,
           { ok := lastCode == 0, exitCode := lastCode, stdout := outAcc, stderr := errAcc })
   | item :: rest => do
-    let cur1 := assignShellVar cur var item
+    let cur1 := assignShellVar cur var (shaped cur var item)
     let (s', r') ← evalOne cur1 body
     let out1 := outAcc ++ r'.stdout
     let err1 := errAcc ++ r'.stderr
@@ -2332,6 +2332,15 @@ def expandHeredocLoop
               expandHeredocLoop expandPart runSub cs rem (i + adv) cur' (v.toList.reverse ++ out)
             | .error _ =>
               expandHeredocLoop expandPart runSub cs rem (i + 1) cur (c :: out)
+        else if next == '[' then
+          match Leash.ShellParse.scanBracketExprF (Leash.ShellParse.nestFuel st0) (Leash.ShellParse.pAdv st0 2) with
+          | .ok (ps, st') =>
+            let (cur', r) ← expandPart cur (.arith ps)
+            let out' := match r with | .ok v => v.toList.reverse ++ out | .error _ => out
+            let adv := if st'.pos == 0 then 1 else st'.pos
+            expandHeredocLoop expandPart runSub cs rem (i + adv) (noteFault cur' r) out'
+          | .error _ =>
+            expandHeredocLoop expandPart runSub cs rem (i + 1) cur (c :: out)
         else if next == '{' then
           match Leash.ShellParse.scanParamBrace (Leash.ShellParse.pAdv st0 2) with
           | .ok (p, st') =>
@@ -3092,10 +3101,10 @@ def appendedVal (s : ReplState) (k old v : String) : Except String (ReplState ×
     let (s1, a) ← (evalArithInt s old).mapError tagSubscript
     let (s2, b) ← (evalArithInt s1 v).mapError tagSubscript
     .ok (s2, toString (Leash.ShellArith.wrap64 (a + b)))
-  else .ok (s, old ++ v)
+  else .ok (s, shaped s k (old ++ v))
 
 def intVal (s : ReplState) (k v : String) : Except String (ReplState × String) :=
-  if isIntVar s k then appendedVal s k "" v else .ok (s, v)
+  if isIntVar s k then appendedVal s k "" v else .ok (s, shaped s k v)
 
 def elemZero (s : ReplState) (k : String) : String :=
   (match getAssocArr s k with
@@ -3109,6 +3118,7 @@ def assignElemZero (s : ReplState) (k v : String) : ReplState :=
 
 def assignTypedVarChecked (s : ReplState) (k0 v : String) : Except String ReplState := do
   let k := if s.x.namerefs.isEmpty || refCycle s k0 then k0 else refName s k0
+  if k == "FUNCNAME" then return s
   let (s1, val) ← intVal s k v
   if isReadonly s1 k then .error s!"{k}: readonly variable"
   else if (!s1.arrays.isEmpty && (getArray s1 k).isSome) || (!s1.x.assocs.isEmpty && isAssocName s1 k) then
@@ -3169,8 +3179,9 @@ def evalExportArgs (s : ReplState) : List String → Except String ReplState
           .error (k ++ ": readonly variable")
         else if app.isSome then do
           evalExportArgs (← exportAppend s k v) rest
-        else
-          evalExportArgs (setEnvVar { s with vars := unsetAssoc k s.vars } k v) rest
+        else do
+          let (s1, val) ← intVal s k v
+          evalExportArgs (setEnvVar { s1 with vars := unsetAssoc k s1.vars } k val) rest
       else
         .error s!"export: invalid identifier: {k}"
     | none =>
@@ -3185,15 +3196,31 @@ def prefixNames (s : ReplState) (assigns : List (String × SWord)) : List String
 def seesPrefix (s : ReplState) (cmd : String) : Bool :=
   (getFunc s cmd).isSome || cmd == "eval" || cmd == "source" || cmd == "."
 
+def splitUnsetFlags (args : List String) : List Char :=
+  (args.takeWhile (fun a => a.startsWith "+" || a.startsWith "-")).flatMap (fun a =>
+    if a.startsWith "+" then (a.drop 1).toString.toList else [])
+
+def setAttrs (s : ReplState) (k0 : String) (on off : List Char) : ReplState :=
+  let k := refName s k0
+  let st := if on.contains 'i' then markIntVar s k
+    else if off.contains 'i' then { s with intVars := s.intVars.filter (· != k) } else s
+  let st := if off.contains 'x' then unexportVar st k else st
+  let up := on.contains 'u'
+  let low := on.contains 'l'
+  if !up && !low && !off.contains 'u' && !off.contains 'l' then st
+  else
+    let others := st.x.caseVars.filter (·.1 != k)
+    { st with x.caseVars := if up != low then (k, up) :: others else others }
+
 def enterPrefix (s : ReplState) (cmdEnv : List (String × String)) (names : List String) : ReplState :=
-  { s with env := cmdEnv, vars := s.vars.filter (fun p => !names.contains p.1) }
+  { dropAttrs s names with env := cmdEnv, vars := s.vars.filter (fun p => !names.contains p.1) }
 
 def leavePrefix (outer s : ReplState) (names : List String) : ReplState :=
   let put := fun (old cur : List (String × String)) => names.foldl (fun acc k =>
     match lookupAssoc k old with
     | some v => setAssoc k v acc
     | none => unsetAssoc k acc) cur
-  { s with env := put outer.env s.env, vars := put outer.vars s.vars }
+  { restoreAttrs outer s names with env := put outer.env s.env, vars := put outer.vars s.vars }
 
 @[inline] def evalCmdEnvM {m : Type → Type} [Monad m]
     (expandWord : ReplState → SWord → m (ReplState × Except String String))
@@ -3234,6 +3261,11 @@ def escapeDeclVal (v : String) : String :=
   String.ofList (v.toList.flatMap (fun c =>
     if c == '"' || c == '\\' || c == '$' || c == '`' then ['\\', c] else [c]))
 
+def caseFlag (s : ReplState) (name : String) : String :=
+  match s.x.caseVars.find? (·.1 == name) with
+  | some (_, up) => if up then "u" else "l"
+  | none => ""
+
 def formatDeclareVar (s : ReplState) (name : String) : Option String :=
   match s.x.namerefs.find? (·.2.1 == name) with
   | some (_, _, t) => some s!"declare -n {name}=\"{t}\""
@@ -3242,13 +3274,13 @@ def formatDeclareVar (s : ReplState) (name : String) : Option String :=
   | some m =>
     let elems := String.join (m.map (fun (_, k, v) => s!"[{k}]=\"{escapeDeclVal v}\" "))
     let fl := (if isReadonly s name then "r" else "")
-    some s!"declare -A{fl} {name}=({elems})"
+    some s!"declare -A{fl}{caseFlag s name} {name}=({elems})"
   | none =>
   match getArray s name with
   | some arr =>
     let elems := arr.map (fun (i, v) => s!"[{i}]=\"{escapeDeclVal v}\"")
     let fl := (if isReadonly s name then "r" else "") ++ (if (lookupAssoc name s.env).isSome then "x" else "")
-    let flags := "a" ++ fl
+    let flags := "a" ++ (if isIntVar s name then "i" else "") ++ fl ++ caseFlag s name
     some s!"declare -{flags} {name}=({String.intercalate " " elems})"
   | none =>
     match getShellVar s name with
@@ -3257,7 +3289,7 @@ def formatDeclareVar (s : ReplState) (name : String) : Option String :=
       let fl :=
         (if isIntVar s name then "i" else "") ++
         (if isReadonly s name then "r" else "") ++
-        (if (lookupAssoc name s.env).isSome then "x" else "")
+        (if (lookupAssoc name s.env).isSome then "x" else "") ++ caseFlag s name
       let flags := if fl.isEmpty then "-" else fl
       some s!"declare -{flags} {name}=\"{escapeDeclVal v}\""
 
@@ -3729,7 +3761,7 @@ def assignArrayElems
     (expandWs : ReplState → List SWord → IO (ReplState × Except String (List String)))
     (s : ReplState) (name : String) (append assoc : Bool) (elems : List SWord) :
     IO (ReplState × Except String Unit) := do
-  if !assoc && !isIntVar s name && !elems.any isKeyedWord then
+  if !assoc && !isIntVar s name && s.x.caseVars.isEmpty && !elems.any isKeyedWord then
     let (s1, er) ← expandWs s elems
     match er with
     | .error e => return (s1, .error e)
@@ -3739,10 +3771,11 @@ def assignArrayElems
   | .error e => pure (cur, .error e)
   | .ok ops =>
     if assoc then
+      let ops := ops.map (fun (ko, v) => (ko, if ko.isSome then shaped cur name v else v))
       let (m, pend) := ops.foldl (fun (m, pend) (ko, v) =>
         match ko, pend with
         | some (k, app), _ => (assocSet 1024 k (if app then (assocGet k m).getD "" ++ v else v) m, pend)
-        | none, some k => (assocSet 1024 k v m, none)
+        | none, some k => (assocSet 1024 k (shaped cur name v) m, none)
         | none, none => (m, some v)) (if append then (getAssocArr s name).getD [] else [], none)
       pure (setAssocArr cur (name) (match pend with | some k => assocSet 1024 k "" m | none => m), .ok ())
     else
@@ -3772,7 +3805,7 @@ def restoreLocalAssocs (s : ReplState) (frame : List (String × Option AssocArr)
 def taggedRes (kw e : String) : EvalResult :=
   { errRes (prefixError kw e) with stderr := prefixError kw e ++ "\n" }
 
-def declOne (kw : String) (has : Char → Bool) (mkLocal : Bool) (depth : Nat) (st0 : ReplState) (item : String) :
+def declOne (kw : String) (has : Char → Bool) (off : List Char) (mkLocal : Bool) (depth : Nat) (st0 : ReplState) (item : String) :
     Except EvalResult ReplState :=
   let (k0, vOpt) := match splitEq item with
     | some (k, v) => (k, some v)
@@ -3788,7 +3821,7 @@ def declOne (kw : String) (has : Char → Bool) (mkLocal : Bool) (depth : Nat) (
     if vOpt == some k then .error (errRes s!"{kw}: {k}: nameref variable self references not allowed" 1)
     else .ok { st with x.namerefs := (depth, k, vOpt.getD "") :: st.x.namerefs.filter (fun e => !(e.1 == depth && e.2.1 == k)) }
   else
-    let st := if has 'i' then markIntVar st k else st
+    let st := setAttrs st k (['i', 'u', 'l'].filter has) off
     let r : Except EvalResult ReplState :=
       if app then
         let st :=
@@ -3811,12 +3844,12 @@ def declOne (kw : String) (has : Char → Bool) (mkLocal : Bool) (depth : Nat) (
         | none => .ok (if mkLocal then unsetVar st k else st)
     r.map (fun st => let st := if has 'r' then markReadonly st k else st; if has 'x' then exportShellVar st k else st)
 
-def declAll (kw : String) (has : Char → Bool) (mkLocal : Bool) (depth : Nat) :
+def declAll (kw : String) (has : Char → Bool) (off : List Char) (mkLocal : Bool) (depth : Nat) :
     ReplState → List String → ReplState × EvalResult
   | st, [] => (st, okRes)
   | st, it :: rest =>
-    match declOne kw has mkLocal depth st it with
-    | .ok st' => declAll kw has mkLocal depth st' rest
+    match declOne kw has off mkLocal depth st it with
+    | .ok st' => declAll kw has off mkLocal depth st' rest
     | .error r => if tagged r.stderr then fault st r.stderr else (st, r)
 
 def evalDeclareCmd (s : ReplState) (kw : String) (args : List String) : ReplState × EvalResult :=
@@ -3833,7 +3866,7 @@ def evalDeclareCmd (s : ReplState) (kw : String) (args : List String) : ReplStat
     (s, { ok := code == 0, exitCode := code, stdout := String.join (lines.map (· ++ "\n")), stderr := err })
   else
     let mkLocal := !s.locals.isEmpty && (isLocalKw || !has 'g')
-    declAll kw has mkLocal (if mkLocal then s.locals.length else 0) s items
+    declAll kw has (splitUnsetFlags args) mkLocal (if mkLocal then s.locals.length else 0) s items
 
 def mapfileSplit (delim : Char) (strip : Bool) : List Char → List Char → List String → List String
   | [], cur, acc => (if cur.isEmpty then acc else String.ofList cur.reverse :: acc).reverse
@@ -4408,7 +4441,7 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
           | .error e => pure (cur, .error e)
           | .ok dv =>
             match assignTypedVarChecked cur name dv with
-            | .ok cur' => pure (cur', .ok dv)
+            | .ok cur' => pure (cur', .ok ((lookupParamVal cur' name).getD dv))
             | .error e => pure (cur, .error e)
       | ":+" | "+" => if useVal then expArg else pure (s, .ok "")
       | ":?" | "?" =>
@@ -4683,7 +4716,7 @@ def applyRedirsFuel (fuel : Nat) (s : ReplState) (redirs : List SRedir)
   | f + 1 =>
     applyRedirsLoop (fun st w => expandWordToStrFuel f st w psRefOpt) (expandHeredocBodyFuel f) saved s redirs
 
-def callFunctionFuel (fuel : Nat) (s : ReplState) (bodySrc : String) (args : List String)
+def callFunctionFuel (fuel : Nat) (s : ReplState) (name bodySrc : String) (args : List String)
     (stdinOpt : Option String) : IO (ReplState × EvalResult) :=
   match fuel with
   | 0 => do pure (abortEval 1 (← limitHit s))
@@ -4695,7 +4728,7 @@ def callFunctionFuel (fuel : Nat) (s : ReplState) (bodySrc : String) (args : Lis
       let hidden := fun (k : String) => (k == "RETURN" && !s.x.functrace) || (k == "ERR" && !s.x.errtrace)
       let saved := s.traps.filter (hidden ·.1)
       let entered : ReplState := { s with traps := s.traps.filter (!hidden ·.1), posArgs := args, locals := [] :: s.locals,
-                                          localArrays := [] :: s.localArrays, x.localAssocs := [] :: s.x.localAssocs }
+                                          localArrays := [] :: s.localArrays, x.localAssocs := [] :: s.x.localAssocs, x.callNames := name :: s.x.callNames }
       let (after1, res1) ← evalSCmdFuel f entered body stdinOpt
       let (after0, res) ← runTrapCmd (fun st c => evalSCmdFuel f st c none true) "RETURN" after1 res1
       let after := { after0 with traps := saved.foldl (fun ts (k, v) => setAssoc k v ts) after0.traps }
@@ -4711,8 +4744,13 @@ def callFunctionFuel (fuel : Nat) (s : ReplState) (bodySrc : String) (args : Lis
         match after.x.localAssocs with
         | afr :: afs => (afr, afs)
         | [] => ([], [])
-      let unref := { after with posArgs := savedPos, locals := restLocals, localArrays := restLocalArrays, x.localAssocs := restLocalAssocs,
-                                x.namerefs := match after.x.namerefs with | [] => [] | rs => rs.filter (·.1 ≤ restLocals.length) }
+      let unnamed := { restoreAttrs s after (frame.map (·.1)) with x.callNames := s.x.callNames }
+      let unref := { unnamed with
+        posArgs := savedPos
+        locals := restLocals
+        localArrays := restLocalArrays
+        x.localAssocs := restLocalAssocs
+        x.namerefs := match after.x.namerefs with | [] => [] | rs => rs.filter (·.1 ≤ restLocals.length) }
       let restored := restoreLocalAssocs (restoreLocalArrays (restoreLocals unref frame) arrFrame) asFrame
       match res.flow with
       | .ret c =>
@@ -4744,7 +4782,7 @@ def evalArgvFuel (fuel : Nat) (s : ReplState) (cmdEnv : List (String × String))
     | [] => pure (s, okRes)
     | cmd :: args =>
       match getFunc s cmd with
-      | some bodySrc => callFunctionFuel f s bodySrc args stdinOpt
+      | some bodySrc => callFunctionFuel f s cmd bodySrc args stdinOpt
       | none =>
         match cmd, args with
         | "cd", _ | "pushd", _ | "popd", _ | "dirs", _ =>
@@ -4835,7 +4873,10 @@ def evalArgvFuel (fuel : Nat) (s : ReplState) (cmdEnv : List (String × String))
                 st := { st with x.namerefs := st.x.namerefs.filter (·.2.1 != name) }
               else
                 match unsetVarChecked st name with
-                | .ok st' => st := unsetAssocArr (unsetArray (unsetFunc st' name) name) name
+                | .ok st' =>
+                  st := unsetAssocArr (unsetArray (unsetFunc (dropAttrs st' [refName st' name]) name) name) name
+                  if !st.x.toExport.isEmpty then st := { st with x.toExport := st.x.toExport.filter (· != name) }
+                  if name == "FUNCNAME" then st := { st with x.callNames := [] }
                 | .error e => return (st, errRes s!"unset: {e}")
             else
               match parseArraySubscript name with
@@ -4921,7 +4962,7 @@ def evalArgvFuel (fuel : Nat) (s : ReplState) (cmdEnv : List (String × String))
               | some i => if i != s.getoptsIdx then (max 1 i, 0) else (s.getoptsIdx, s.getoptsPos)
               | none => (s.getoptsIdx, s.getoptsPos)
             let setOpt := fun (opt : String) (argOpt : Option String) (nIdx nPos : Nat) =>
-              let s1 := assignShellVar s varName opt
+              let s1 := assignShellVar s varName (shaped s varName opt)
               let s2 := match argOpt with
                 | some v => assignShellVar s1 "OPTARG" v
                 | none => unsetVar s1 "OPTARG"
@@ -5278,6 +5319,8 @@ def evalSourceFuel (fuel : Nat) (s : ReplState) (path : String) (args : List Str
         | .error e => pure (s, errRes s!"{path}: {e.msg}" 2)
         | .ok cmds =>
           let run := fun st c => evalSCmdFuel f st c stdinOpt
+          let outer := s.x.callNames
+          let s := { s with x.callNames := "source" :: outer }
           let (s1, res0) ←
             if args.isEmpty then
               evalLines run s cmds
@@ -5289,7 +5332,7 @@ def evalSourceFuel (fuel : Nat) (s : ReplState) (path : String) (args : List Str
             | .ret c => { res0 with flow := .none, exitCode := c, ok := c == 0 }
             | _ => res0
           let (s2, res) ← runTrapCmd (fun st c => evalSCmdFuel f st c none true) "RETURN" s1 res1
-          pure (setLastExit s2 res.exitCode, res)
+          pure (setLastExit { s2 with x.callNames := outer } res.exitCode, res)
       catch e =>
         if (leftCode e).isSome then throw e
         pure (s, errRes s!"{path}: {e}" 1)
@@ -5412,7 +5455,10 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
                       match rrRes with
                       | .error e =>
                         redirRestore saved
-                        if runsOutside sR (argv.headD "") then pure (setLastExit sR 1, errRes e) else pure (arithFault sR e)
+                        if runsOutside sR (argv.headD "") then
+                          let code := if e.startsWith "\x01" && sR.x.oneShot && !sR.x.inner then 127 else 1
+                          pure (setLastExit sR code, errRes e code)
+                        else pure (arithFault sR e)
                       | .ok () =>
                         match argv with
                         | ["exec"] =>
@@ -5585,6 +5631,7 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
                 | .error e => return (fault s3 e)
                 | .ok val =>
                   let fin := if append then (assocGet idxStr m).getD "" ++ val else val
+                  let fin := shaped s3 name fin
                   return (setLastExit (assignAssocElem s3 name idxStr fin) 0, okRes)
               match evalArithInt s1 idxStr with
               | .error e => pure (fault s1 (tagSubscript e))
@@ -5601,7 +5648,6 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
                     | some s5 => pure (setLastExit s5 0, okRes)
         | .declArr kw flags items =>
           let (fl, _) := splitDeclArgs flags
-          let isI := fl.contains 'i'
           let isR := fl.contains 'r' || kw == "readonly"
           let isX := fl.contains 'x' || kw == "export"
           let isA := fl.contains 'A'
@@ -5614,7 +5660,7 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
             for (name, isApp, elemsOpt) in items do
               if mkLocal then
                 cur := saveLocalAssocBinding (saveLocalArrayBinding (saveLocalBinding cur name) name) name
-              if isI then cur := markIntVar cur name
+              cur := setAttrs cur name fl []
               match elemsOpt with
               | some elems =>
                 if isReadonly cur name then
