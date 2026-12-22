@@ -4,7 +4,9 @@ import Leash.Patch
 import Leash.State
 import Leash.ShellAst
 import Leash.ShellGlob
+import Leash.ArithRules
 import Leash.ShellArith
+import Leash.ArithLaws
 import Leash.ShellParse
 import Leash.Eval
 import Leash.Theme
@@ -129,12 +131,18 @@ import Leash.FastScan
 #print axioms Leash.ShellGlob.globMatch_lit_exact
 #print axioms Leash.ShellGlob.globMatch_empty_empty
 
-#print axioms Leash.ShellArith.arithEval_const
-#print axioms Leash.ShellArith.arithEval_add
-#print axioms Leash.ShellArith.arithEval_mul
-#print axioms Leash.ShellArith.arithEval_sub
-#print axioms Leash.ShellArith.arithEval_add_comm
-#print axioms Leash.ShellArith.arithEval_mul_comm
+#print axioms Leash.ArithRules.wraps_one
+#print axioms Leash.ArithRules.wraps_some
+#print axioms Leash.ArithRules.divides_one
+#print axioms Leash.ArithRules.divides_some
+#print axioms Leash.ArithRules.one_answer
+#print axioms Leash.ArithRules.refused_has_no_answer
+#print axioms Leash.ArithRules.answer_in_range
+#print axioms Leash.ArithRules.exactly_one
+#print axioms Leash.ArithRules.parts_make_the_whole
+#print axioms Leash.ArithRules.rounds_toward_zero
+#print axioms Leash.ArithRules.smallest_by_minus_one
+#print axioms Leash.ArithRules.remainder_by_minus_one
 #print axioms Leash.ShellArith.pCommaF_zero
 #print axioms Leash.ShellArith.pComma_mul_over_add
 #print axioms Leash.ShellArith.pComma_parens
@@ -151,8 +159,17 @@ import Leash.FastScan
 #print axioms Leash.ShellArith.quot_eq_tdiv
 #print axioms Leash.ShellArith.rem_eq_tmod
 #print axioms Leash.ShellArith.fromU64_range
-#print axioms Leash.ShellArith.wrap64_range
-#print axioms Leash.ShellArith.wrap64_of_range
+#print axioms Leash.ShellArith.wrap64_wraps
+#print axioms Leash.ShellArith.applyAssignOp
+#print axioms Leash.ShellArith.pAddT
+#print axioms Leash.ShellArith.pMulT
+#print axioms Leash.ShellArith.pUnaryF
+#print axioms Leash.ShellArith.pCommaIn
+#print axioms Leash.ShellArith.evalArithAt
+#print axioms Leash.ShellArith.evalArithIn_follows
+#print axioms Leash.ShellArith.Follows.one_result
+#print axioms Leash.ShellArith.one_value
+#print axioms Leash.ShellArith.grouped_from_the_left
 
 #print axioms Leash.Eval.fuel_zero_terminates
 #print axioms Leash.Eval.evalControl_deterministic

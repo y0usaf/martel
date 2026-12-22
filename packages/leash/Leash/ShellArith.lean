@@ -1,8 +1,13 @@
+import Leash.ArithRules
 import Leash.ShellAst
 
 namespace Leash.ShellArith
 
-open Leash.ShellAst
+open Leash.ShellAst Leash.ArithRules
+
+abbrev Num := {v : Int // InRange v}
+
+instance : OfNat Num 0 := ⟨⟨0, by decide⟩⟩
 
 def lookupVar (k : String) : List (String × String) → Option String
   | [] => none
@@ -44,9 +49,34 @@ def fromU64 (u : UInt64) : Int :=
   if u.toNat < (1 <<< 63) then Int.ofNat u.toNat
   else Int.ofNat u.toNat - Int.ofNat (1 <<< 64)
 
+theorem fromU64_range (u : UInt64) : InRange (fromU64 u) := by
+  have h := u.toNat_lt
+  have e63 : (1 : Nat) <<< 63 = 9223372036854775808 := by decide
+  have e64 : (1 : Nat) <<< 64 = 18446744073709551616 := by decide
+  unfold fromU64 InRange
+  rw [e63, e64]
+  split <;> simp only [Int.ofNat_eq_natCast] <;> omega
+
+def numOf (u : UInt64) : Num := ⟨fromU64 u, fromU64_range u⟩
+
 def wrap64 (n : Int) : Int :=
   if -1073741824 ≤ n ∧ n ≤ 1073741823 then n
   else fromU64 (toU64 n)
+
+theorem wrap64_wraps (n : Int) : Wraps n (wrap64 n) := by
+  have e63 : (1 : Nat) <<< 63 = 9223372036854775808 := by decide
+  have e64 : (1 : Nat) <<< 64 = 18446744073709551616 := by decide
+  unfold wrap64
+  split
+  · exact ⟨⟨by omega, by omega⟩, rfl⟩
+  · refine ⟨fromU64_range _, ?_⟩
+    unfold fromU64 toU64
+    rw [e63, e64]
+    split <;> split <;>
+      simp_all only [Int.ofNat_eq_natCast, UInt64.toNat_sub, UInt64.toNat_ofNat', Nat.toUInt64_eq, UInt64.toNat_ofNat] <;>
+      omega
+
+@[inline] def wrap (n : Int) : {v : Num // Wraps n v.1} := ⟨⟨wrap64 n, (wrap64_wraps n).range⟩, wrap64_wraps n⟩
 
 def basedLit (whole : List Char) : Except String UInt64 :=
   match whole.span (· != '#') with
@@ -59,7 +89,7 @@ def basedLit (whole : List Char) : Except String UInt64 :=
       else digitsIn base 0 digits
   | _ => digitsIn 10 0 whole
 
-def parseLit (cs : List Char) : Except String Int :=
+def parseLit (cs : List Char) : Except String Num :=
   let r : Except String UInt64 := match cs with
     | ['0'] => .ok 0
     | '0' :: 'x' :: ds | '0' :: 'X' :: ds => digitsIn 16 0 ds
@@ -68,31 +98,33 @@ def parseLit (cs : List Char) : Except String Int :=
       | some u => .ok u
       | none => basedLit cs
   match r with
-  | .ok u => .ok (fromU64 u)
+  | .ok u => .ok (numOf u)
   | .error e => .error s!"{String.ofList cs}: {e}"
 
-def plainDecimal : List Char → Option Int
-  | '-' :: c :: rest => if c == '0' then none else (decimalIn 0 (c :: rest)).map (fun u => fromU64 (0 - u))
+def plainDecimal : List Char → Option Num
+  | '-' :: c :: rest => if c == '0' then none else (decimalIn 0 (c :: rest)).map (fun u => numOf (0 - u))
   | ['0'] => some 0
-  | c :: rest => if c == '0' then none else (decimalIn 0 (c :: rest)).map fromU64
+  | c :: rest => if c == '0' then none else (decimalIn 0 (c :: rest)).map numOf
   | [] => some 0
 
-def parseIntLit (s : String) : Int :=
-  match s.trimAscii.toString.toList with
-  | '-' :: ds => match parseLit ds with | .ok v => wrap64 (-v) | .error _ => 0
-  | '+' :: ds => (parseLit ds).toOption.getD 0
-  | [] => 0
-  | cs => (parseLit cs).toOption.getD 0
-
-def bnot (a : Int) : Int := -(a + 1)
-def band (a b : Int) : Int := fromU64 (toU64 a &&& toU64 b)
-def bor (a b : Int) : Int := fromU64 (toU64 a ||| toU64 b)
-def bxor (a b : Int) : Int := fromU64 (toU64 a ^^^ toU64 b)
+def bnot (a : Num) : Num := ⟨-(a.1 + 1), by have h := a.2; unfold InRange at *; omega⟩
+def band (a b : Num) : Num := numOf (toU64 a &&& toU64 b)
+def bor (a b : Num) : Num := numOf (toU64 a ||| toU64 b)
+def bxor (a b : Num) : Num := numOf (toU64 a ^^^ toU64 b)
 def shiftCount (b : Int) : Nat := (toU64 b &&& 63).toNat
-def bshl (a b : Int) : Int := fromU64 (toU64 a <<< (toU64 b &&& 63))
-def bshr (a b : Int) : Int :=
-  if a ≥ 0 then Int.ofNat (a.toNat >>> shiftCount b)
-  else -(Int.ofNat ((-a - 1).toNat >>> shiftCount b) + 1)
+def bshl (a b : Num) : Num := numOf (toU64 a <<< (toU64 b &&& 63))
+def bshr (a b : Num) : Num :=
+  ⟨if a.1 ≥ 0 then Int.ofNat (a.1.toNat >>> shiftCount b)
+    else -(Int.ofNat ((-a.1 - 1).toNat >>> shiftCount b) + 1), by
+    have h := a.2
+    have shrinks (n k : Nat) : n >>> k ≤ n := by rw [Nat.shiftRight_eq_div_pow]; exact Nat.div_le_self _ _
+    have h1 := shrinks a.1.toNat (shiftCount b)
+    have h2 := shrinks (-a.1 - 1).toNat (shiftCount b)
+    generalize a.1.toNat >>> shiftCount b = x at *
+    generalize (-a.1 - 1).toNat >>> shiftCount b = y at *
+    unfold InRange at *
+    simp only [Int.ofNat_eq_natCast]
+    split <;> omega⟩
 
 def quot (a b : Int) : Int :=
   let q := Int.ofNat (a.natAbs / b.natAbs)
@@ -143,8 +175,12 @@ theorem rem_eq_tmod (a b : Int) : rem a b = a.tmod b := by
     have h : (a.natAbs : Int) = a := by omega
     rw [h]
 
-def adiv (a b : Int) : Int := wrap64 (quot a b)
-def amod (a b : Int) : Int := rem a b
+def adiv (a b : Num) (hb : b.1 ≠ 0) : {v : Num // Gives .div a b v} :=
+  ⟨(wrap (quot a b)).1, _, _, quot_eq_tdiv a b ▸ divides_some hb, (wrap (quot a b)).2⟩
+
+def amod (a b : Num) (hb : b.1 ≠ 0) : {v : Num // Gives .mod a b v} :=
+  have h : Gives .mod a b (rem a b) := ⟨_, rem_eq_tmod a b ▸ divides_some hb⟩
+  ⟨⟨rem a b, answer_in_range a.2 h⟩, h⟩
 
 def powLoop : Nat → UInt64 → Nat → UInt64 → UInt64
   | 0, _, _, acc => acc
@@ -152,46 +188,12 @@ def powLoop : Nat → UInt64 → Nat → UInt64 → UInt64
     if e == 0 then acc
     else powLoop f (base * base) (e / 2) (if e % 2 == 1 then acc * base else acc)
 
-def apow (a b : Int) : Int := fromU64 (powLoop 64 (toU64 a) b.toNat 1)
+def apow (a b : Num) : Num := numOf (powLoop 64 (toU64 a) b.1.toNat 1)
 
-def boolInt (b : Bool) : Int := if b then 1 else 0
-
-inductive AExpr where
-  | num (v : Int)
-  | var (name : String)
-  | add (a b : AExpr)
-  | sub (a b : AExpr)
-  | mul (a b : AExpr)
-
-def evalAExpr (env : List (String × String)) : AExpr → Int
-  | .num v => v
-  | .var name => parseIntLit ((lookupVar name env).getD "0")
-  | .add a b => evalAExpr env a + evalAExpr env b
-  | .sub a b => evalAExpr env a - evalAExpr env b
-  | .mul a b => evalAExpr env a * evalAExpr env b
-
-theorem arithEval_const (env : List (String × String)) (v : Int) :
-    evalAExpr env (.num v) = v := rfl
-
-theorem arithEval_add (env : List (String × String)) (a b : AExpr) :
-    evalAExpr env (.add a b) = evalAExpr env a + evalAExpr env b := rfl
-
-theorem arithEval_mul (env : List (String × String)) (a b : AExpr) :
-    evalAExpr env (.mul a b) = evalAExpr env a * evalAExpr env b := rfl
-
-theorem arithEval_sub (env : List (String × String)) (a b : AExpr) :
-    evalAExpr env (.sub a b) = evalAExpr env a - evalAExpr env b := rfl
-
-theorem arithEval_add_comm (env : List (String × String)) (a b : AExpr) :
-    evalAExpr env (.add a b) = evalAExpr env (.add b a) := by
-  simp [evalAExpr, Int.add_comm]
-
-theorem arithEval_mul_comm (env : List (String × String)) (a b : AExpr) :
-    evalAExpr env (.mul a b) = evalAExpr env (.mul b a) := by
-  simp [evalAExpr, Int.mul_comm]
+def boolInt (b : Bool) : Num := if b then ⟨1, by decide⟩ else 0
 
 inductive Tok where
-  | num (v : Int)
+  | num (v : Num)
   | ident (s : String)
   | elem (name sub : String)
   | plus | minus | star | slash | mod | starstar
@@ -307,41 +309,79 @@ def tagSubscript (e : String) : String :=
   if tagged e then e else "\x02" ++ e
 
 abbrev AState := List (String × String)
-abbrev Res := Except String (Int × AState × List Tok)
+abbrev Res := Except String (Num × AState × List Tok)
 
 structure Ctx where
   scalar : String → Except String String := fun _ => .ok ""
   isAssoc : String → Bool := fun _ => false
   place : String → Int → Except String String := fun _ i => .ok (toString i)
   item : String → String → String := fun _ _ => ""
-  nested : String → AState → Except String (Int × AState) := fun _ _ => .error "expression recursion level exceeded"
+  nested : String → AState → Except String (Num × AState) := fun _ _ => .error "expression recursion level exceeded"
 
 def isAssignOp : Tok → Bool
   | .eq | .plusEq | .minusEq | .starEq | .slashEq | .modEq
   | .shlEq | .shrEq | .ampEq | .caretEq | .pipeEq => true
   | _ => false
 
-def applyAssignOp (op : Tok) (cur rhs : Int) : Except String Int :=
-  match op with
-  | .eq => .ok rhs
-  | .plusEq => .ok (wrap64 (cur + rhs))
-  | .minusEq => .ok (wrap64 (cur - rhs))
-  | .starEq => .ok (wrap64 (cur * rhs))
-  | .slashEq => if rhs == 0 then .error "division by zero" else .ok (adiv cur rhs)
-  | .modEq => if rhs == 0 then .error "division by zero" else .ok (amod cur rhs)
-  | .shlEq => .ok (bshl cur rhs)
-  | .shrEq => .ok (bshr cur rhs)
-  | .ampEq => .ok (band cur rhs)
-  | .caretEq => .ok (bxor cur rhs)
-  | .pipeEq => .ok (bor cur rhs)
-  | _ => .error "invalid assignment operator"
+inductive BinOp where
+  | rule (op : Op)
+  | other (f : Num → Num → Num)
 
-def valueInt (cx : Ctx) (vars : AState) (v : String) : Except String (Int × AState) :=
+def BinOp.Answers : BinOp → Num → Num → Except String Num → Prop
+  | .rule op, a, b, .ok v => Gives op a b v
+  | .rule op, _, b, .error e => Refuses op b ∧ e = "division by zero"
+  | .other f, a, b, out => out = .ok (f a b)
+
+def assignAt : Tok → Option BinOp
+  | .eq => some (.other fun _ b => b)
+  | .plusEq => some (.rule .add)
+  | .minusEq => some (.rule .sub)
+  | .starEq => some (.rule .mul)
+  | .slashEq => some (.rule .div)
+  | .modEq => some (.rule .mod)
+  | .shlEq => some (.other bshl)
+  | .shrEq => some (.other bshr)
+  | .ampEq => some (.other band)
+  | .caretEq => some (.other bxor)
+  | .pipeEq => some (.other bor)
+  | _ => none
+
+theorem isAssignOp_eq (t : Tok) : isAssignOp t = (assignAt t).isSome := by cases t <;> rfl
+
+def applyAssignOp (op : Tok) (cur rhs : Num) :
+    {out : Except String Num // ∀ o, assignAt op = some o → o.Answers cur rhs out} :=
+  ⟨match op with
+    | .eq => .ok rhs
+    | .plusEq => .ok (wrap (cur + rhs)).1
+    | .minusEq => .ok (wrap (cur - rhs)).1
+    | .starEq => .ok (wrap (cur * rhs)).1
+    | .slashEq => if h : rhs.1 = 0 then .error "division by zero" else .ok (adiv cur rhs h).1
+    | .modEq => if h : rhs.1 = 0 then .error "division by zero" else .ok (amod cur rhs h).1
+    | .shlEq => .ok (bshl cur rhs)
+    | .shrEq => .ok (bshr cur rhs)
+    | .ampEq => .ok (band cur rhs)
+    | .caretEq => .ok (bxor cur rhs)
+    | .pipeEq => .ok (bor cur rhs)
+    | _ => .error "invalid assignment operator",
+  by
+    cases op <;> rintro _ ⟨⟩ <;> dsimp only
+    case plusEq | minusEq | starEq => exact (wrap _).2
+    case slashEq =>
+      split
+      · exact ⟨‹_›, rfl⟩
+      · exact (adiv ..).2
+    case modEq =>
+      split
+      · exact ⟨‹_›, rfl⟩
+      · exact (amod ..).2
+    all_goals rfl⟩
+
+def valueInt (cx : Ctx) (vars : AState) (v : String) : Except String (Num × AState) :=
   match plainDecimal v.toList with
   | some n => .ok (n, vars)
   | none => cx.nested v vars
 
-def getVarInt (cx : Ctx) (vars : AState) (name : String) : Except String (Int × AState) :=
+def getVarInt (cx : Ctx) (vars : AState) (name : String) : Except String (Num × AState) :=
   match lookupVar name vars with
   | some v => valueInt cx vars v
   | none =>
@@ -358,385 +398,836 @@ def elemRef (cx : Ctx) (vars : AState) (name sub : String) : Except String (Stri
     let key ← cx.place name i
     .ok (elemKey name key, key, vars1)
 
-def getElemInt (cx : Ctx) (vars : AState) (name full key : String) : Except String (Int × AState) :=
+def getElemInt (cx : Ctx) (vars : AState) (name full key : String) : Except String (Num × AState) :=
   valueInt cx vars ((lookupVar full vars).getD (cx.item name key))
 
-def putVarInt (vars : AState) (name : String) (v : Int) : AState :=
-  setVarAssoc name (toString v) vars
+def putVarInt (vars : AState) (name : String) (v : Num) : AState :=
+  setVarAssoc name (toString v.1) vars
 
 def bumpVar (cx : Ctx) (vars : AState) (name : String) (d : Int) (pre : Bool) :
-    Except String (Int × AState) := do
+    Except String (Num × AState) := do
   let (cur, vs) ← getVarInt cx vars name
-  let nv := wrap64 (cur + d)
+  let nv := (wrap (cur + d)).1
   .ok (if pre then nv else cur, putVarInt vs name nv)
 
 def bumpElem (cx : Ctx) (vars : AState) (name sub : String) (d : Int) (pre : Bool) :
-    Except String (Int × AState) := do
+    Except String (Num × AState) := do
   let (full, key, vars1) ← elemRef cx vars name sub
   let (cur, vs) ← getElemInt cx vars1 name full key
-  let nv := wrap64 (cur + d)
+  let nv := (wrap (cur + d)).1
   .ok (if pre then nv else cur, putVarInt vs full nv)
 
+def isTarget : Tok → Bool
+  | .ident _ | .elem _ _ => true
+  | _ => false
+
+def target (cx : Ctx) (vars : AState) (op : Tok) : Tok → Except String (String × Num × AState)
+  | .ident name =>
+    match op with
+    | .eq => .ok (name, 0, vars)
+    | _ => do
+      let (cur, vs) ← getVarInt cx vars name
+      .ok (name, cur, vs)
+  | .elem name sub => do
+    let (full, key, vars1) ← elemRef cx vars name sub
+    match op with
+    | .eq => .ok (full, 0, vars1)
+    | _ =>
+      let (cur, vs) ← getElemInt cx vars1 name full key
+      .ok (full, cur, vs)
+  | _ => .error "invalid assignment target"
+
+def leaf (cx : Ctx) (doEval : Bool) (vars : AState) : List Tok → Res
+  | .num v :: tl => .ok (v, vars, tl)
+  | .plusplus :: .ident name :: tl => pick tl (bumpVar cx vars name 1 true)
+  | .plusplus :: .elem name sub :: tl => pick tl (bumpElem cx vars name sub 1 true)
+  | .minusminus :: .ident name :: tl => pick tl (bumpVar cx vars name (-1) true)
+  | .minusminus :: .elem name sub :: tl => pick tl (bumpElem cx vars name sub (-1) true)
+  | .ident name :: .plusplus :: tl => pick tl (bumpVar cx vars name 1 false)
+  | .elem name sub :: .plusplus :: tl => pick tl (bumpElem cx vars name sub 1 false)
+  | .ident name :: .minusminus :: tl => pick tl (bumpVar cx vars name (-1) false)
+  | .elem name sub :: .minusminus :: tl => pick tl (bumpElem cx vars name sub (-1) false)
+  | .ident name :: tl => pick tl (getVarInt cx vars name)
+  | .elem name sub :: tl => pick tl do
+    let (full, key, vars1) ← elemRef cx vars name sub
+    getElemInt cx vars1 name full key
+  | [] => .error "unexpected end of arithmetic expression"
+  | _ => .error "unexpected token in arithmetic expression"
+where
+  @[macro_inline] pick (tl : List Tok) (r : Except String (Num × AState)) : Res :=
+    if doEval then do
+      let (v, vs) ← r
+      .ok (v, vs, tl)
+    else .ok (0, vars, tl)
+
+inductive Level where
+  | comma | assign | cond | or | and | bitOr | bitXor | bitAnd | eq | rel | shift | add | mul | pow | unary | primary
+
+def Level.tighter : Level → Level
+  | .comma => .assign
+  | .assign => .cond
+  | .cond => .or
+  | .or => .and
+  | .and => .bitOr
+  | .bitOr => .bitXor
+  | .bitXor => .bitAnd
+  | .bitAnd => .eq
+  | .eq => .rel
+  | .rel => .shift
+  | .shift => .add
+  | .add => .mul
+  | .mul => .pow
+  | .pow => .unary
+  | .unary | .primary => .primary
+
+def Level.leftToRight : Level → Bool
+  | .assign | .cond | .pow | .unary | .primary => false
+  | _ => true
+
+def opAt : Level → Tok → Option BinOp
+  | .comma, .comma => some (.other fun _ b => b)
+  | .or, .orOr => some (.other fun a b => boolInt (a.1 != 0 || b.1 != 0))
+  | .and, .andAnd => some (.other fun a b => boolInt (a.1 != 0 && b.1 != 0))
+  | .bitOr, .pipe => some (.other bor)
+  | .bitXor, .caret => some (.other bxor)
+  | .bitAnd, .amp => some (.other band)
+  | .eq, .eqEq => some (.other fun a b => boolInt (a.1 == b.1))
+  | .eq, .neq => some (.other fun a b => boolInt (a.1 != b.1))
+  | .rel, .lt => some (.other fun a b => boolInt (a.1 < b.1))
+  | .rel, .le => some (.other fun a b => boolInt (a.1 ≤ b.1))
+  | .rel, .gt => some (.other fun a b => boolInt (a.1 > b.1))
+  | .rel, .ge => some (.other fun a b => boolInt (a.1 ≥ b.1))
+  | .shift, .shl => some (.other bshl)
+  | .shift, .shr => some (.other bshr)
+  | .add, .plus => some (.rule .add)
+  | .add, .minus => some (.rule .sub)
+  | .mul, .star => some (.rule .mul)
+  | .mul, .slash => some (.rule .div)
+  | .mul, .mod => some (.rule .mod)
+  | _, _ => none
+
+def signAt : Tok → Option BinOp
+  | .plus => some (.rule .add)
+  | .minus => some (.rule .sub)
+  | .bang => some (.other fun _ a => boolInt (a.1 == 0))
+  | .tilde => some (.other fun _ a => bnot a)
+  | _ => none
+
+def rightRuns : Tok → Bool → Num → Bool
+  | .orOr, doEval, l => doEval && l.1 == 0
+  | .andAnd, doEval, l => doEval && l.1 != 0
+  | _, doEval, _ => doEval
+
+def assigns : List Tok → Bool
+  | t :: op :: _ => isTarget t && isAssignOp op
+  | _ => false
+
+def heads (p : Tok → Bool) : List Tok → Bool
+  | t :: _ => p t
+  | [] => false
+
+def isPower : Tok → Bool
+  | .starstar => true
+  | _ => false
+
+def isQuestion : Tok → Bool
+  | .question => true
+  | _ => false
+
+def isColon : Tok → Bool
+  | .colon => true
+  | _ => false
+
+def isOpen : Tok → Bool
+  | .lparen => true
+  | _ => false
+
+def isClose : Tok → Bool
+  | .rparen => true
+  | _ => false
+
+inductive Place where
+  | whole (level : Level)
+  | after (level : Level) (left : Num)
+
+inductive Follows (cx : Ctx) : Place → Bool → AState → List Tok → Res → Prop where
+  | tooLong {p d vs ts} : Follows cx p d vs ts (.error "arithmetic expression too complex")
+  | first {L d vs ts l vs1 rest out} : L.leftToRight = true →
+      Follows cx (.whole L.tighter) d vs ts (.ok (l, vs1, rest)) →
+      Follows cx (.after L l) d vs1 rest out → Follows cx (.whole L) d vs ts out
+  | firstFails {L d vs ts e} : L.leftToRight = true →
+      Follows cx (.whole L.tighter) d vs ts (.error e) → Follows cx (.whole L) d vs ts (.error e)
+  | done {L d vs ts l} : heads (fun t => (opAt L t).isSome) ts = false → Follows cx (.after L l) d vs ts (.ok (l, vs, ts))
+  | step {L d vs t tl op l r v vs2 tl2 out} : opAt L t = some op →
+      Follows cx (.whole L.tighter) (rightRuns t d l) vs tl (.ok (r, vs2, tl2)) →
+      (d = true → op.Answers l r (.ok v)) →
+      Follows cx (.after L v) d vs2 tl2 out → Follows cx (.after L l) d vs (t :: tl) out
+  | stepFails {L d vs t tl op l e} : opAt L t = some op →
+      Follows cx (.whole L.tighter) (rightRuns t d l) vs tl (.error e) → Follows cx (.after L l) d vs (t :: tl) (.error e)
+  | stepRefused {L vs t tl op l r vs2 tl2 e} : opAt L t = some op →
+      Follows cx (.whole L.tighter) (rightRuns t true l) vs tl (.ok (r, vs2, tl2)) →
+      op.Answers l r (.error e) → Follows cx (.after L l) true vs (t :: tl) (.error e)
+  | assign {vs t op o tl name cur vs0 r vs1 rest v} : isTarget t = true → assignAt op = some o →
+      target cx vs op t = .ok (name, cur, vs0) →
+      Follows cx (.whole .assign) true vs0 tl (.ok (r, vs1, rest)) → o.Answers cur r (.ok v) →
+      Follows cx (.whole .assign) true vs (t :: op :: tl) (.ok (v, putVarInt vs1 name v, rest))
+  | assignSkipped {vs t op tl r vs1 rest} : assigns (t :: op :: tl) = true →
+      Follows cx (.whole .assign) false vs tl (.ok (r, vs1, rest)) →
+      Follows cx (.whole .assign) false vs (t :: op :: tl) (.ok (0, vs1, rest))
+  | assignSkippedFails {vs t op tl e} : assigns (t :: op :: tl) = true →
+      Follows cx (.whole .assign) false vs tl (.error e) → Follows cx (.whole .assign) false vs (t :: op :: tl) (.error e)
+  | targetFails {vs t op tl e} : assigns (t :: op :: tl) = true → target cx vs op t = .error e →
+      Follows cx (.whole .assign) true vs (t :: op :: tl) (.error e)
+  | assignFails {vs t op tl name cur vs0 e} : assigns (t :: op :: tl) = true →
+      target cx vs op t = .ok (name, cur, vs0) → Follows cx (.whole .assign) true vs0 tl (.error e) →
+      Follows cx (.whole .assign) true vs (t :: op :: tl) (.error e)
+  | assignRefused {vs t op o tl name cur vs0 r vs1 rest e} : isTarget t = true → assignAt op = some o →
+      target cx vs op t = .ok (name, cur, vs0) →
+      Follows cx (.whole .assign) true vs0 tl (.ok (r, vs1, rest)) → o.Answers cur r (.error e) →
+      Follows cx (.whole .assign) true vs (t :: op :: tl) (.error e)
+  | noAssign {d vs ts out} : assigns ts = false → Follows cx (.whole .cond) d vs ts out → Follows cx (.whole .assign) d vs ts out
+  | noCond {d vs ts c vs1 rest} : Follows cx (.whole .or) d vs ts (.ok (c, vs1, rest)) → heads isQuestion rest = false →
+      Follows cx (.whole .cond) d vs ts (.ok (c, vs1, rest))
+  | cond {d vs ts c vs1 tl a vs2 tl2 b vs3 rest} : Follows cx (.whole .or) d vs ts (.ok (c, vs1, .question :: tl)) →
+      Follows cx (.whole .comma) (d && c.1 != 0) vs1 tl (.ok (a, vs2, .colon :: tl2)) →
+      Follows cx (.whole .cond) (d && c.1 == 0) vs2 tl2 (.ok (b, vs3, rest)) →
+      Follows cx (.whole .cond) d vs ts (.ok (if c.1 != 0 then a else b, vs3, rest))
+  | condFails {d vs ts e} : Follows cx (.whole .or) d vs ts (.error e) → Follows cx (.whole .cond) d vs ts (.error e)
+  | thenFails {d vs ts c vs1 tl e} : Follows cx (.whole .or) d vs ts (.ok (c, vs1, .question :: tl)) →
+      Follows cx (.whole .comma) (d && c.1 != 0) vs1 tl (.error e) → Follows cx (.whole .cond) d vs ts (.error e)
+  | noColon {d vs ts c vs1 tl a vs2 rest} : Follows cx (.whole .or) d vs ts (.ok (c, vs1, .question :: tl)) →
+      Follows cx (.whole .comma) (d && c.1 != 0) vs1 tl (.ok (a, vs2, rest)) → heads isColon rest = false →
+      Follows cx (.whole .cond) d vs ts (.error "expected ':' in ternary expression")
+  | elseFails {d vs ts c vs1 tl a vs2 tl2 e} : Follows cx (.whole .or) d vs ts (.ok (c, vs1, .question :: tl)) →
+      Follows cx (.whole .comma) (d && c.1 != 0) vs1 tl (.ok (a, vs2, .colon :: tl2)) →
+      Follows cx (.whole .cond) (d && c.1 == 0) vs2 tl2 (.error e) → Follows cx (.whole .cond) d vs ts (.error e)
+  | noPower {d vs ts l vs1 rest} : Follows cx (.whole .unary) d vs ts (.ok (l, vs1, rest)) → heads isPower rest = false →
+      Follows cx (.whole .pow) d vs ts (.ok (l, vs1, rest))
+  | power {d vs ts l vs1 tl r vs2 rest v} : Follows cx (.whole .unary) d vs ts (.ok (l, vs1, .starstar :: tl)) →
+      Follows cx (.whole .pow) d vs1 tl (.ok (r, vs2, rest)) → (d = true → 0 ≤ r.1 ∧ v = apow l r) →
+      Follows cx (.whole .pow) d vs ts (.ok (v, vs2, rest))
+  | baseFails {d vs ts e} : Follows cx (.whole .unary) d vs ts (.error e) → Follows cx (.whole .pow) d vs ts (.error e)
+  | exponentFails {d vs ts l vs1 tl e} : Follows cx (.whole .unary) d vs ts (.ok (l, vs1, .starstar :: tl)) →
+      Follows cx (.whole .pow) d vs1 tl (.error e) → Follows cx (.whole .pow) d vs ts (.error e)
+  | exponentNegative {vs ts l vs1 tl r vs2 rest} : Follows cx (.whole .unary) true vs ts (.ok (l, vs1, .starstar :: tl)) →
+      Follows cx (.whole .pow) true vs1 tl (.ok (r, vs2, rest)) → r.1 < 0 →
+      Follows cx (.whole .pow) true vs ts (.error "exponent less than 0")
+  | sign {d vs t op tl a v vs1 rest} : signAt t = some op →
+      Follows cx (.whole .unary) d vs tl (.ok (a, vs1, rest)) → op.Answers 0 a (.ok v) →
+      Follows cx (.whole .unary) d vs (t :: tl) (.ok (v, vs1, rest))
+  | signFails {d vs t op tl e} : signAt t = some op → Follows cx (.whole .unary) d vs tl (.error e) →
+      Follows cx (.whole .unary) d vs (t :: tl) (.error e)
+  | noSign {d vs ts out} : heads (fun t => (signAt t).isSome) ts = false → Follows cx (.whole .primary) d vs ts out →
+      Follows cx (.whole .unary) d vs ts out
+  | group {d vs tl v vs1 rest} : Follows cx (.whole .comma) d vs tl (.ok (v, vs1, .rparen :: rest)) →
+      Follows cx (.whole .primary) d vs (.lparen :: tl) (.ok (v, vs1, rest))
+  | groupFails {d vs tl e} : Follows cx (.whole .comma) d vs tl (.error e) →
+      Follows cx (.whole .primary) d vs (.lparen :: tl) (.error e)
+  | groupOpen {d vs tl v vs1 rest} : Follows cx (.whole .comma) d vs tl (.ok (v, vs1, rest)) → heads isClose rest = false →
+      Follows cx (.whole .primary) d vs (.lparen :: tl) (.error "unmatched '(' in arithmetic expression")
+  | leaf {d vs ts out} : heads isOpen ts = false → leaf cx d vs ts = out → Follows cx (.whole .primary) d vs ts out
+
+abbrev Follows.Of (cx : Ctx) (p : Place) (d : Bool) (vs : AState) (ts : List Tok) := {out : Res // Follows cx p d vs ts out}
+
+theorem Follows.firstThen {cx : Ctx} {L : Level} {d : Bool} {vs : AState} {ts : List Tok} {left : Res}
+    {k : Num × AState × List Tok → Res} (hL : L.leftToRight = true) (h : Follows cx (.whole L.tighter) d vs ts left)
+    (hk : ∀ l vs1 rest, Follows cx (.after L l) d vs1 rest (k (l, vs1, rest))) :
+    Follows cx (.whole L) d vs ts (left >>= k) := by
+  match left, h with
+  | .error _, h => exact .firstFails hL h
+  | .ok (l, vs1, rest), h => exact .first hL h (hk l vs1 rest)
+
+theorem Follows.stepThen {cx : Ctx} {L : Level} {d : Bool} {vs : AState} {t : Tok} {tl : List Tok} {l : Num} {right : Res}
+    {k : Num × AState × List Tok → Res} {op : BinOp} (hop : opAt L t = some op)
+    (h : Follows cx (.whole L.tighter) (rightRuns t d l) vs tl right)
+    (hk : ∀ r vs2 tl2, (∃ v, (d = true → op.Answers l r (.ok v)) ∧ Follows cx (.after L v) d vs2 tl2 (k (r, vs2, tl2))) ∨
+      (d = true ∧ ∃ e, op.Answers l r (.error e) ∧ k (r, vs2, tl2) = .error e)) :
+    Follows cx (.after L l) d vs (t :: tl) (right >>= k) := by
+  match right, h with
+  | .error _, h => exact .stepFails hop h
+  | .ok (r, vs2, tl2), h =>
+    rcases hk r vs2 tl2 with ⟨v, hv, ht⟩ | ⟨rfl, e, he, hr⟩
+    · exact .step hop h hv ht
+    · show Follows _ _ _ _ _ (k (r, vs2, tl2))
+      rw [hr]
+      exact .stepRefused hop h he
+
+theorem Follows.signThen {cx : Ctx} {d : Bool} {vs : AState} {t : Tok} {tl : List Tok} {right : Res}
+    {f : Num → Num} {op : BinOp} (hop : signAt t = some op) (h : Follows cx (.whole .unary) d vs tl right)
+    (hf : ∀ a, op.Answers 0 a (.ok (f a))) :
+    Follows cx (.whole .unary) d vs (t :: tl) (right >>= fun p => .ok (f p.1, p.2.1, p.2.2)) := by
+  match right, h with
+  | .error _, h => exact .signFails hop h
+  | .ok (a, vs1, rest), h => exact .sign hop h (hf a)
+
+theorem plus_keeps (a : Num) : Gives .add (0 : Num) a a :=
+  ⟨a.2, by show a.1 % _ = (0 + a.1) % _; rw [Int.zero_add]⟩
+
+theorem minus_from_zero (a : Num) : Gives .sub (0 : Num) a (wrap (-a)).1 := by
+  show Wraps (0 - a.1) _
+  rw [Int.zero_sub]
+  exact (wrap _).2
+
+theorem Follows.assignThen {cx : Ctx} {vs : AState} {t op : Tok} {tl : List Tok} {right : AState → Res}
+    {store : Num → Num → Except String Num} (h : assigns (t :: op :: tl) = true)
+    (hr : ∀ vs0, Follows cx (.whole .assign) true vs0 tl (right vs0))
+    (hs : ∀ cur r o, assignAt op = some o → o.Answers cur r (store cur r)) :
+    Follows cx (.whole .assign) true vs (t :: op :: tl) (do
+      let (name, cur, vs0) ← target cx vs op t
+      let (r, vs1, rest) ← right vs0
+      let v ← store cur r
+      .ok (v, putVarInt vs1 name v, rest)) := by
+  have h' := h
+  rw [assigns, isAssignOp_eq, Bool.and_eq_true, Option.isSome_iff_exists] at h'
+  obtain ⟨ht, o, ho⟩ := h'
+  rcases e : target cx vs op t with _ | ⟨name, cur, vs0⟩
+  · exact .targetFails h e
+  · have hr := hr vs0
+    simp only [bind, Except.bind]
+    revert hr
+    rcases right vs0 with _ | ⟨r, vs1, rest⟩ <;> intro hr
+    · exact .assignFails h e hr
+    · have hs := hs cur r o ho
+      simp only
+      revert hs
+      rcases store cur r with _ | v <;> intro hs
+      · exact .assignRefused ht ho e hr hs
+      · exact .assign ht ho e hr hs
+
+theorem Follows.skipThen {cx : Ctx} {vs : AState} {t op : Tok} {tl : List Tok} {right : Res}
+    (h : assigns (t :: op :: tl) = true) (hr : Follows cx (.whole .assign) false vs tl right) :
+    Follows cx (.whole .assign) false vs (t :: op :: tl) (do
+      let (_, vs1, rest) ← right
+      .ok (0, vs1, rest)) := by
+  match right, hr with
+  | .error _, hr => exact .assignSkippedFails h hr
+  | .ok _, hr => exact .assignSkipped h hr
+
+theorem heads_false {p : Tok → Bool} {ts : List Tok} (h : ∀ t tl, ts = t :: tl → p t = false) : heads p ts = false := by
+  cases ts with
+  | nil => rfl
+  | cons t tl => exact h t tl rfl
+
+macro "no_head" : tactic =>
+  `(tactic| (refine heads_false fun t tl e => ?_; cases t <;> first | rfl | (exfalso; solve_by_elim)))
+
+theorem Follows.condThen {cx : Ctx} {d : Bool} {vs : AState} {ts : List Tok} {c : Res} {a b : Num → AState → List Tok → Res}
+    (hc : Follows cx (.whole .or) d vs ts c)
+    (ha : ∀ c vs1 tl, Follows cx (.whole .comma) (d && c.1 != 0) vs1 tl (a c vs1 tl))
+    (hb : ∀ c vs2 tl, Follows cx (.whole .cond) (d && c.1 == 0) vs2 tl (b c vs2 tl)) :
+    Follows cx (.whole .cond) d vs ts (do
+      let (c, vs1, rest) ← c
+      match rest with
+      | .question :: tl =>
+        let (tv, vs2, rest2) ← a c vs1 tl
+        match rest2 with
+        | .colon :: tl2 =>
+          let (fv, vs3, rest3) ← b c vs2 tl2
+          .ok (if c.1 != 0 then tv else fv, vs3, rest3)
+        | _ => .error "expected ':' in ternary expression"
+      | _ => .ok (c, vs1, rest)) := by
+  match c, hc with
+  | .error _, hc => exact .condFails hc
+  | .ok (c, vs1, rest), hc =>
+    simp only [bind, Except.bind]
+    split
+    · next tl =>
+      have ha := ha c vs1 tl
+      revert ha
+      rcases a c vs1 tl with _ | ⟨tv, vs2, rest2⟩ <;> intro ha
+      · exact .thenFails hc ha
+      · simp only
+        split
+        · next tl2 =>
+          have hb := hb c vs2 tl2
+          revert hb
+          rcases b c vs2 tl2 with _ | ⟨fv, vs3, rest3⟩ <;> intro hb
+          · exact .elseFails hc ha hb
+          · exact .cond hc ha hb
+        · exact .noColon hc ha (by no_head)
+    · exact .noCond hc (by no_head)
+
+theorem Follows.powerThen {cx : Ctx} {d : Bool} {vs : AState} {ts : List Tok} {left : Res} {right : AState → List Tok → Res}
+    (hl : Follows cx (.whole .unary) d vs ts left) (hr : ∀ vs1 tl, Follows cx (.whole .pow) d vs1 tl (right vs1 tl)) :
+    Follows cx (.whole .pow) d vs ts (do
+      let (l, vs1, rest) ← left
+      match rest with
+      | .starstar :: tl =>
+        let (r, vs2, rest2) ← right vs1 tl
+        if !d then .ok (0, vs2, rest2)
+        else if r.1 < 0 then .error "exponent less than 0"
+        else .ok (apow l r, vs2, rest2)
+      | _ => .ok (l, vs1, rest)) := by
+  match left, hl with
+  | .error _, hl => exact .baseFails hl
+  | .ok (l, vs1, rest), hl =>
+    simp only [bind, Except.bind]
+    split
+    · next tl =>
+      have hr := hr vs1 tl
+      revert hr
+      rcases right vs1 tl with _ | ⟨r, vs2, rest2⟩ <;> intro hr
+      · exact .exponentFails hl hr
+      · cases d with
+        | false => exact .power hl hr (by simp)
+        | true =>
+          by_cases hn : r.1 < 0
+          · simpa [hn] using .exponentNegative hl hr hn
+          · simpa [hn] using .power hl hr fun _ => ⟨Int.not_lt.mp hn, rfl⟩
+    · exact .noPower hl (by no_head)
+
+theorem Follows.plusThen {cx : Ctx} {d : Bool} {vs : AState} {tl : List Tok} {right : Res}
+    (h : Follows cx (.whole .unary) d vs tl right) : Follows cx (.whole .unary) d vs (.plus :: tl) right := by
+  match right, h with
+  | .error _, h => exact .signFails rfl h
+  | .ok (a, _, _), h => exact .sign rfl h (plus_keeps a)
+
+theorem Follows.groupThen {cx : Ctx} {d : Bool} {vs : AState} {tl : List Tok} {inner : Res}
+    (h : Follows cx (.whole .comma) d vs tl inner) :
+    Follows cx (.whole .primary) d vs (.lparen :: tl) (do
+      let (v, vs1, rest) ← inner
+      match rest with
+      | .rparen :: tl2 => .ok (v, vs1, tl2)
+      | _ => .error "unmatched '(' in arithmetic expression") := by
+  match inner, h with
+  | .error _, h => exact .groupFails h
+  | .ok (v, vs1, rest), h =>
+    simp only [bind, Except.bind]
+    split
+    · exact .group h
+    · exact .groupOpen h (by no_head)
+
+theorem Follows.divides {cx : Ctx} {d : Bool} {vs : AState} {ts : List Tok} {l r : Num} {op : Op}
+    {after : Num → Res} (f : (h : r.1 ≠ 0) → {v : Num // Gives op l r v})
+    (hz : r.1 = 0 → Refuses op r) (ht : ∀ v, Follows cx (.after .mul v) d vs ts (after v)) :
+    (∃ v, (d = true → (BinOp.rule op).Answers l r (.ok v)) ∧ Follows cx (.after .mul v) d vs ts
+      (if d then if h : r.1 = 0 then .error "division by zero" else after (f h).1 else after 0)) ∨
+    (d = true ∧ ∃ e, (BinOp.rule op).Answers l r (.error e) ∧
+      (if d then if h : r.1 = 0 then .error "division by zero" else after (f h).1 else after 0) = .error e) := by
+  cases d with
+  | false => exact .inl ⟨0, by simp, ht 0⟩
+  | true =>
+    by_cases h : r.1 = 0
+    · exact .inr ⟨rfl, _, ⟨hz h, rfl⟩, by simp [h]⟩
+    · exact .inl ⟨(f h).1, fun _ => (f h).2, by simpa [h] using ht _⟩
+
 mutual
-def pCommaF (cx : Ctx) : Nat → Bool → AState → List Tok → Res
-  | 0, _, _, _ => .error "arithmetic expression too complex"
-  | f + 1, doEval, vars, ts => do
-    let (v, vars1, rest) ← pAssignF cx f doEval vars ts
-    pCommaT cx f doEval v vars1 rest
+def pCommaF (cx : Ctx) : Nat → (d : Bool) → (vs : AState) → (ts : List Tok) → Follows.Of cx (.whole .comma) d vs ts
+  | 0, _, _, _ => ⟨_, .tooLong⟩
+  | f + 1, doEval, vars, ts =>
+    ⟨do
+      let (lhs, vars1, rest) ← (pAssignF cx f doEval vars ts).1
+      (pCommaT cx f doEval lhs vars1 rest).1,
+    .firstThen rfl (pAssignF cx f doEval vars ts).2 fun l vs1 rest => (pCommaT cx f doEval l vs1 rest).2⟩
+termination_by structural n => n
 
-def pCommaT (cx : Ctx) : Nat → Bool → Int → AState → List Tok → Res
-  | 0, _, _, _, _ => .error "arithmetic expression too complex"
-  | f + 1, doEval, v, vs, toks =>
-    match toks with
+def pCommaT (cx : Ctx) : Nat → (d : Bool) → (l : Num) → (vs : AState) → (ts : List Tok) → Follows.Of cx (.after .comma l) d vs ts
+  | 0, _, _, _, _ => ⟨_, .tooLong⟩
+  | f + 1, doEval, lhs, vs, toks =>
+    ⟨match toks with
     | .comma :: tl => do
-      let (v2, vs2, tl2) ← pAssignF cx f doEval vs tl
-      pCommaT cx f doEval v2 vs2 tl2
-    | _ => .ok (v, vs, toks)
+      let (rhs, vs2, tl2) ← (pAssignF cx f doEval vs tl).1
+      (pCommaT cx f doEval rhs vs2 tl2).1
+    | _ => .ok (lhs, vs, toks),
+    by
+      split
+      · exact .stepThen rfl (pAssignF cx f doEval vs _).2 fun r _ _ => .inl ⟨r, fun _ => rfl, (pCommaT cx f doEval _ _ _).2⟩
+      · exact .done (by no_head)⟩
+termination_by structural n => n
 
-def pAssignF (cx : Ctx) : Nat → Bool → AState → List Tok → Res
-  | 0, _, _, _ => .error "arithmetic expression too complex"
+def pAssignF (cx : Ctx) : Nat → (d : Bool) → (vs : AState) → (ts : List Tok) → Follows.Of cx (.whole .assign) d vs ts
+  | 0, _, _, _ => ⟨_, .tooLong⟩
+  | f + 1, doEval, vars, t :: op :: tl =>
+    if h : (isTarget t && isAssignOp op) = true then
+      match doEval with
+      | true =>
+        ⟨do
+          let (name, cur, vars0) ← target cx vars op t
+          let (rhs, vars1, rest) ← (pAssignF cx f true vars0 tl).1
+          let nv ← (applyAssignOp op cur rhs).1
+          .ok (nv, putVarInt vars1 name nv, rest),
+        .assignThen h (fun vs0 => (pAssignF cx f true vs0 tl).2) fun cur r => (applyAssignOp op cur r).2⟩
+      | false =>
+        ⟨do
+          let (_, vars1, rest) ← (pAssignF cx f false vars tl).1
+          .ok (0, vars1, rest),
+        .skipThen h (pAssignF cx f false vars tl).2⟩
+    else ⟨(pTernaryF cx f doEval vars (t :: op :: tl)).1, .noAssign (Bool.eq_false_iff.mpr h) (pTernaryF cx f doEval vars _).2⟩
+  | f + 1, doEval, vars, [t] => ⟨(pTernaryF cx f doEval vars [t]).1, .noAssign rfl (pTernaryF cx f doEval vars [t]).2⟩
+  | f + 1, doEval, vars, [] => ⟨(pTernaryF cx f doEval vars []).1, .noAssign rfl (pTernaryF cx f doEval vars []).2⟩
+termination_by structural n => n
+
+def pTernaryF (cx : Ctx) : Nat → (d : Bool) → (vs : AState) → (ts : List Tok) → Follows.Of cx (.whole .cond) d vs ts
+  | 0, _, _, _ => ⟨_, .tooLong⟩
   | f + 1, doEval, vars, ts =>
-    match ts with
-    | .ident name :: op :: tl =>
-      if isAssignOp op then do
-        if doEval then
-          let (cur, vars0) ← match op with
-            | .eq => .ok (0, vars)
-            | _ => getVarInt cx vars name
-          let (rhs, vars1, rest) ← pAssignF cx f doEval vars0 tl
-          let nv ← applyAssignOp op cur rhs
-          .ok (nv, putVarInt vars1 name nv, rest)
-        else
-          let (_, vars1, rest) ← pAssignF cx f doEval vars tl
-          .ok (0, vars1, rest)
-      else
-        pTernaryF cx f doEval vars ts
-    | .elem name sub :: op :: tl =>
-      if isAssignOp op then do
-        if doEval then
-          let (full, key, varsK) ← elemRef cx vars name sub
-          let (cur, vars0) ← match op with
-            | .eq => .ok (0, varsK)
-            | _ => getElemInt cx varsK name full key
-          let (rhs, vars1, rest) ← pAssignF cx f doEval vars0 tl
-          let nv ← applyAssignOp op cur rhs
-          .ok (nv, putVarInt vars1 full nv, rest)
-        else
-          let (_, vars1, rest) ← pAssignF cx f doEval vars tl
-          .ok (0, vars1, rest)
-      else
-        pTernaryF cx f doEval vars ts
-    | _ => pTernaryF cx f doEval vars ts
+    ⟨do
+      let (c, vars1, rest) ← (pOrF cx f doEval vars ts).1
+      match rest with
+      | .question :: tl =>
+        let (tv, vars2, rest2) ← (pCommaF cx f (doEval && c.1 != 0) vars1 tl).1
+        match rest2 with
+        | .colon :: tl2 =>
+          let (fv, vars3, rest3) ← (pTernaryF cx f (doEval && c.1 == 0) vars2 tl2).1
+          .ok (if c.1 != 0 then tv else fv, vars3, rest3)
+        | _ => .error "expected ':' in ternary expression"
+      | _ => .ok (c, vars1, rest),
+    .condThen (pOrF cx f doEval vars ts).2 (fun c vs1 tl => (pCommaF cx f (doEval && c.1 != 0) vs1 tl).2)
+      fun c vs2 tl => (pTernaryF cx f (doEval && c.1 == 0) vs2 tl).2⟩
+termination_by structural n => n
 
-def pTernaryF (cx : Ctx) : Nat → Bool → AState → List Tok → Res
-  | 0, _, _, _ => .error "arithmetic expression too complex"
-  | f + 1, doEval, vars, ts => do
-    let (c, vars1, rest) ← pOrF cx f doEval vars ts
-    match rest with
-    | .question :: tl =>
-      let (tv, vars2, rest2) ← pCommaF cx f (doEval && c != 0) vars1 tl
-      match rest2 with
-      | .colon :: tl2 =>
-        let (fv, vars3, rest3) ← pTernaryF cx f (doEval && c == 0) vars2 tl2
-        .ok (if c != 0 then tv else fv, vars3, rest3)
-      | _ => .error "expected ':' in ternary expression"
-    | _ => .ok (c, vars1, rest)
+def pOrF (cx : Ctx) : Nat → (d : Bool) → (vs : AState) → (ts : List Tok) → Follows.Of cx (.whole .or) d vs ts
+  | 0, _, _, _ => ⟨_, .tooLong⟩
+  | f + 1, doEval, vars, ts =>
+    ⟨do
+      let (lhs, vars1, rest) ← (pAndF cx f doEval vars ts).1
+      (pOrT cx f doEval lhs vars1 rest).1,
+    .firstThen rfl (pAndF cx f doEval vars ts).2 fun l vs1 rest => (pOrT cx f doEval l vs1 rest).2⟩
+termination_by structural n => n
 
-def pOrF (cx : Ctx) : Nat → Bool → AState → List Tok → Res
-  | 0, _, _, _ => .error "arithmetic expression too complex"
-  | f + 1, doEval, vars, ts => do
-    let (lhs, vars1, rest) ← pAndF cx f doEval vars ts
-    pOrT cx f doEval lhs vars1 rest
-
-def pOrT (cx : Ctx) : Nat → Bool → Int → AState → List Tok → Res
-  | 0, _, _, _, _ => .error "arithmetic expression too complex"
+def pOrT (cx : Ctx) : Nat → (d : Bool) → (l : Num) → (vs : AState) → (ts : List Tok) → Follows.Of cx (.after .or l) d vs ts
+  | 0, _, _, _, _ => ⟨_, .tooLong⟩
   | f + 1, doEval, lhs, vs, toks =>
-    match toks with
+    ⟨match toks with
     | .orOr :: tl => do
-      let (rhs, vs2, tl2) ← pAndF cx f (doEval && lhs == 0) vs tl
-      pOrT cx f doEval (boolInt (lhs != 0 || rhs != 0)) vs2 tl2
-    | _ => .ok (lhs, vs, toks)
+      let (rhs, vs2, tl2) ← (pAndF cx f (doEval && lhs.1 == 0) vs tl).1
+      (pOrT cx f doEval (boolInt (lhs.1 != 0 || rhs.1 != 0)) vs2 tl2).1
+    | _ => .ok (lhs, vs, toks),
+    by
+      split
+      · exact .stepThen rfl (pAndF cx f (doEval && lhs.1 == 0) vs _).2 fun r _ _ => .inl ⟨boolInt (lhs.1 != 0 || r.1 != 0), fun _ => rfl, (pOrT cx f doEval _ _ _).2⟩
+      · exact .done (by no_head)⟩
+termination_by structural n => n
 
-def pAndF (cx : Ctx) : Nat → Bool → AState → List Tok → Res
-  | 0, _, _, _ => .error "arithmetic expression too complex"
-  | f + 1, doEval, vars, ts => do
-    let (lhs, vars1, rest) ← pBitOrF cx f doEval vars ts
-    pAndT cx f doEval lhs vars1 rest
+def pAndF (cx : Ctx) : Nat → (d : Bool) → (vs : AState) → (ts : List Tok) → Follows.Of cx (.whole .and) d vs ts
+  | 0, _, _, _ => ⟨_, .tooLong⟩
+  | f + 1, doEval, vars, ts =>
+    ⟨do
+      let (lhs, vars1, rest) ← (pBitOrF cx f doEval vars ts).1
+      (pAndT cx f doEval lhs vars1 rest).1,
+    .firstThen rfl (pBitOrF cx f doEval vars ts).2 fun l vs1 rest => (pAndT cx f doEval l vs1 rest).2⟩
+termination_by structural n => n
 
-def pAndT (cx : Ctx) : Nat → Bool → Int → AState → List Tok → Res
-  | 0, _, _, _, _ => .error "arithmetic expression too complex"
+def pAndT (cx : Ctx) : Nat → (d : Bool) → (l : Num) → (vs : AState) → (ts : List Tok) → Follows.Of cx (.after .and l) d vs ts
+  | 0, _, _, _, _ => ⟨_, .tooLong⟩
   | f + 1, doEval, lhs, vs, toks =>
-    match toks with
+    ⟨match toks with
     | .andAnd :: tl => do
-      let (rhs, vs2, tl2) ← pBitOrF cx f (doEval && lhs != 0) vs tl
-      pAndT cx f doEval (boolInt (lhs != 0 && rhs != 0)) vs2 tl2
-    | _ => .ok (lhs, vs, toks)
+      let (rhs, vs2, tl2) ← (pBitOrF cx f (doEval && lhs.1 != 0) vs tl).1
+      (pAndT cx f doEval (boolInt (lhs.1 != 0 && rhs.1 != 0)) vs2 tl2).1
+    | _ => .ok (lhs, vs, toks),
+    by
+      split
+      · exact .stepThen rfl (pBitOrF cx f (doEval && lhs.1 != 0) vs _).2 fun r _ _ => .inl ⟨boolInt (lhs.1 != 0 && r.1 != 0), fun _ => rfl, (pAndT cx f doEval _ _ _).2⟩
+      · exact .done (by no_head)⟩
+termination_by structural n => n
 
-def pBitOrF (cx : Ctx) : Nat → Bool → AState → List Tok → Res
-  | 0, _, _, _ => .error "arithmetic expression too complex"
-  | f + 1, doEval, vars, ts => do
-    let (lhs, vars1, rest) ← pBitXorF cx f doEval vars ts
-    pBitOrT cx f doEval lhs vars1 rest
+def pBitOrF (cx : Ctx) : Nat → (d : Bool) → (vs : AState) → (ts : List Tok) → Follows.Of cx (.whole .bitOr) d vs ts
+  | 0, _, _, _ => ⟨_, .tooLong⟩
+  | f + 1, doEval, vars, ts =>
+    ⟨do
+      let (lhs, vars1, rest) ← (pBitXorF cx f doEval vars ts).1
+      (pBitOrT cx f doEval lhs vars1 rest).1,
+    .firstThen rfl (pBitXorF cx f doEval vars ts).2 fun l vs1 rest => (pBitOrT cx f doEval l vs1 rest).2⟩
+termination_by structural n => n
 
-def pBitOrT (cx : Ctx) : Nat → Bool → Int → AState → List Tok → Res
-  | 0, _, _, _, _ => .error "arithmetic expression too complex"
+def pBitOrT (cx : Ctx) : Nat → (d : Bool) → (l : Num) → (vs : AState) → (ts : List Tok) → Follows.Of cx (.after .bitOr l) d vs ts
+  | 0, _, _, _, _ => ⟨_, .tooLong⟩
   | f + 1, doEval, lhs, vs, toks =>
-    match toks with
+    ⟨match toks with
     | .pipe :: tl => do
-      let (rhs, vs2, tl2) ← pBitXorF cx f doEval vs tl
-      pBitOrT cx f doEval (bor lhs rhs) vs2 tl2
-    | _ => .ok (lhs, vs, toks)
+      let (rhs, vs2, tl2) ← (pBitXorF cx f doEval vs tl).1
+      (pBitOrT cx f doEval (bor lhs rhs) vs2 tl2).1
+    | _ => .ok (lhs, vs, toks),
+    by
+      split
+      · exact .stepThen rfl (pBitXorF cx f doEval vs _).2 fun r _ _ => .inl ⟨bor lhs r, fun _ => rfl, (pBitOrT cx f doEval _ _ _).2⟩
+      · exact .done (by no_head)⟩
+termination_by structural n => n
 
-def pBitXorF (cx : Ctx) : Nat → Bool → AState → List Tok → Res
-  | 0, _, _, _ => .error "arithmetic expression too complex"
-  | f + 1, doEval, vars, ts => do
-    let (lhs, vars1, rest) ← pBitAndF cx f doEval vars ts
-    pBitXorT cx f doEval lhs vars1 rest
+def pBitXorF (cx : Ctx) : Nat → (d : Bool) → (vs : AState) → (ts : List Tok) → Follows.Of cx (.whole .bitXor) d vs ts
+  | 0, _, _, _ => ⟨_, .tooLong⟩
+  | f + 1, doEval, vars, ts =>
+    ⟨do
+      let (lhs, vars1, rest) ← (pBitAndF cx f doEval vars ts).1
+      (pBitXorT cx f doEval lhs vars1 rest).1,
+    .firstThen rfl (pBitAndF cx f doEval vars ts).2 fun l vs1 rest => (pBitXorT cx f doEval l vs1 rest).2⟩
+termination_by structural n => n
 
-def pBitXorT (cx : Ctx) : Nat → Bool → Int → AState → List Tok → Res
-  | 0, _, _, _, _ => .error "arithmetic expression too complex"
+def pBitXorT (cx : Ctx) : Nat → (d : Bool) → (l : Num) → (vs : AState) → (ts : List Tok) → Follows.Of cx (.after .bitXor l) d vs ts
+  | 0, _, _, _, _ => ⟨_, .tooLong⟩
   | f + 1, doEval, lhs, vs, toks =>
-    match toks with
+    ⟨match toks with
     | .caret :: tl => do
-      let (rhs, vs2, tl2) ← pBitAndF cx f doEval vs tl
-      pBitXorT cx f doEval (bxor lhs rhs) vs2 tl2
-    | _ => .ok (lhs, vs, toks)
+      let (rhs, vs2, tl2) ← (pBitAndF cx f doEval vs tl).1
+      (pBitXorT cx f doEval (bxor lhs rhs) vs2 tl2).1
+    | _ => .ok (lhs, vs, toks),
+    by
+      split
+      · exact .stepThen rfl (pBitAndF cx f doEval vs _).2 fun r _ _ => .inl ⟨bxor lhs r, fun _ => rfl, (pBitXorT cx f doEval _ _ _).2⟩
+      · exact .done (by no_head)⟩
+termination_by structural n => n
 
-def pBitAndF (cx : Ctx) : Nat → Bool → AState → List Tok → Res
-  | 0, _, _, _ => .error "arithmetic expression too complex"
-  | f + 1, doEval, vars, ts => do
-    let (lhs, vars1, rest) ← pEqF cx f doEval vars ts
-    pBitAndT cx f doEval lhs vars1 rest
+def pBitAndF (cx : Ctx) : Nat → (d : Bool) → (vs : AState) → (ts : List Tok) → Follows.Of cx (.whole .bitAnd) d vs ts
+  | 0, _, _, _ => ⟨_, .tooLong⟩
+  | f + 1, doEval, vars, ts =>
+    ⟨do
+      let (lhs, vars1, rest) ← (pEqF cx f doEval vars ts).1
+      (pBitAndT cx f doEval lhs vars1 rest).1,
+    .firstThen rfl (pEqF cx f doEval vars ts).2 fun l vs1 rest => (pBitAndT cx f doEval l vs1 rest).2⟩
+termination_by structural n => n
 
-def pBitAndT (cx : Ctx) : Nat → Bool → Int → AState → List Tok → Res
-  | 0, _, _, _, _ => .error "arithmetic expression too complex"
+def pBitAndT (cx : Ctx) : Nat → (d : Bool) → (l : Num) → (vs : AState) → (ts : List Tok) → Follows.Of cx (.after .bitAnd l) d vs ts
+  | 0, _, _, _, _ => ⟨_, .tooLong⟩
   | f + 1, doEval, lhs, vs, toks =>
-    match toks with
+    ⟨match toks with
     | .amp :: tl => do
-      let (rhs, vs2, tl2) ← pEqF cx f doEval vs tl
-      pBitAndT cx f doEval (band lhs rhs) vs2 tl2
-    | _ => .ok (lhs, vs, toks)
+      let (rhs, vs2, tl2) ← (pEqF cx f doEval vs tl).1
+      (pBitAndT cx f doEval (band lhs rhs) vs2 tl2).1
+    | _ => .ok (lhs, vs, toks),
+    by
+      split
+      · exact .stepThen rfl (pEqF cx f doEval vs _).2 fun r _ _ => .inl ⟨band lhs r, fun _ => rfl, (pBitAndT cx f doEval _ _ _).2⟩
+      · exact .done (by no_head)⟩
+termination_by structural n => n
 
-def pEqF (cx : Ctx) : Nat → Bool → AState → List Tok → Res
-  | 0, _, _, _ => .error "arithmetic expression too complex"
-  | f + 1, doEval, vars, ts => do
-    let (lhs, vars1, rest) ← pRelF cx f doEval vars ts
-    pEqT cx f doEval lhs vars1 rest
+def pEqF (cx : Ctx) : Nat → (d : Bool) → (vs : AState) → (ts : List Tok) → Follows.Of cx (.whole .eq) d vs ts
+  | 0, _, _, _ => ⟨_, .tooLong⟩
+  | f + 1, doEval, vars, ts =>
+    ⟨do
+      let (lhs, vars1, rest) ← (pRelF cx f doEval vars ts).1
+      (pEqT cx f doEval lhs vars1 rest).1,
+    .firstThen rfl (pRelF cx f doEval vars ts).2 fun l vs1 rest => (pEqT cx f doEval l vs1 rest).2⟩
+termination_by structural n => n
 
-def pEqT (cx : Ctx) : Nat → Bool → Int → AState → List Tok → Res
-  | 0, _, _, _, _ => .error "arithmetic expression too complex"
+def pEqT (cx : Ctx) : Nat → (d : Bool) → (l : Num) → (vs : AState) → (ts : List Tok) → Follows.Of cx (.after .eq l) d vs ts
+  | 0, _, _, _, _ => ⟨_, .tooLong⟩
   | f + 1, doEval, lhs, vs, toks =>
-    match toks with
+    ⟨match toks with
     | .eqEq :: tl => do
-      let (rhs, vs2, tl2) ← pRelF cx f doEval vs tl
-      pEqT cx f doEval (boolInt (lhs == rhs)) vs2 tl2
+      let (rhs, vs2, tl2) ← (pRelF cx f doEval vs tl).1
+      (pEqT cx f doEval (boolInt (lhs.1 == rhs.1)) vs2 tl2).1
     | .neq :: tl => do
-      let (rhs, vs2, tl2) ← pRelF cx f doEval vs tl
-      pEqT cx f doEval (boolInt (lhs != rhs)) vs2 tl2
-    | _ => .ok (lhs, vs, toks)
+      let (rhs, vs2, tl2) ← (pRelF cx f doEval vs tl).1
+      (pEqT cx f doEval (boolInt (lhs.1 != rhs.1)) vs2 tl2).1
+    | _ => .ok (lhs, vs, toks),
+    by
+      split
+      · exact .stepThen rfl (pRelF cx f doEval vs _).2 fun r _ _ => .inl ⟨boolInt (lhs.1 == r.1), fun _ => rfl, (pEqT cx f doEval _ _ _).2⟩
+      · exact .stepThen rfl (pRelF cx f doEval vs _).2 fun r _ _ => .inl ⟨boolInt (lhs.1 != r.1), fun _ => rfl, (pEqT cx f doEval _ _ _).2⟩
+      · exact .done (by no_head)⟩
+termination_by structural n => n
 
-def pRelF (cx : Ctx) : Nat → Bool → AState → List Tok → Res
-  | 0, _, _, _ => .error "arithmetic expression too complex"
-  | f + 1, doEval, vars, ts => do
-    let (lhs, vars1, rest) ← pShiftF cx f doEval vars ts
-    pRelT cx f doEval lhs vars1 rest
+def pRelF (cx : Ctx) : Nat → (d : Bool) → (vs : AState) → (ts : List Tok) → Follows.Of cx (.whole .rel) d vs ts
+  | 0, _, _, _ => ⟨_, .tooLong⟩
+  | f + 1, doEval, vars, ts =>
+    ⟨do
+      let (lhs, vars1, rest) ← (pShiftF cx f doEval vars ts).1
+      (pRelT cx f doEval lhs vars1 rest).1,
+    .firstThen rfl (pShiftF cx f doEval vars ts).2 fun l vs1 rest => (pRelT cx f doEval l vs1 rest).2⟩
+termination_by structural n => n
 
-def pRelT (cx : Ctx) : Nat → Bool → Int → AState → List Tok → Res
-  | 0, _, _, _, _ => .error "arithmetic expression too complex"
+def pRelT (cx : Ctx) : Nat → (d : Bool) → (l : Num) → (vs : AState) → (ts : List Tok) → Follows.Of cx (.after .rel l) d vs ts
+  | 0, _, _, _, _ => ⟨_, .tooLong⟩
   | f + 1, doEval, lhs, vs, toks =>
-    match toks with
+    ⟨match toks with
     | .lt :: tl => do
-      let (rhs, vs2, tl2) ← pShiftF cx f doEval vs tl
-      pRelT cx f doEval (boolInt (lhs < rhs)) vs2 tl2
+      let (rhs, vs2, tl2) ← (pShiftF cx f doEval vs tl).1
+      (pRelT cx f doEval (boolInt (lhs.1 < rhs.1)) vs2 tl2).1
     | .le :: tl => do
-      let (rhs, vs2, tl2) ← pShiftF cx f doEval vs tl
-      pRelT cx f doEval (boolInt (lhs ≤ rhs)) vs2 tl2
+      let (rhs, vs2, tl2) ← (pShiftF cx f doEval vs tl).1
+      (pRelT cx f doEval (boolInt (lhs.1 ≤ rhs.1)) vs2 tl2).1
     | .gt :: tl => do
-      let (rhs, vs2, tl2) ← pShiftF cx f doEval vs tl
-      pRelT cx f doEval (boolInt (lhs > rhs)) vs2 tl2
+      let (rhs, vs2, tl2) ← (pShiftF cx f doEval vs tl).1
+      (pRelT cx f doEval (boolInt (lhs.1 > rhs.1)) vs2 tl2).1
     | .ge :: tl => do
-      let (rhs, vs2, tl2) ← pShiftF cx f doEval vs tl
-      pRelT cx f doEval (boolInt (lhs ≥ rhs)) vs2 tl2
-    | _ => .ok (lhs, vs, toks)
+      let (rhs, vs2, tl2) ← (pShiftF cx f doEval vs tl).1
+      (pRelT cx f doEval (boolInt (lhs.1 ≥ rhs.1)) vs2 tl2).1
+    | _ => .ok (lhs, vs, toks),
+    by
+      split
+      · exact .stepThen rfl (pShiftF cx f doEval vs _).2 fun r _ _ => .inl ⟨boolInt (lhs.1 < r.1), fun _ => rfl, (pRelT cx f doEval _ _ _).2⟩
+      · exact .stepThen rfl (pShiftF cx f doEval vs _).2 fun r _ _ => .inl ⟨boolInt (lhs.1 ≤ r.1), fun _ => rfl, (pRelT cx f doEval _ _ _).2⟩
+      · exact .stepThen rfl (pShiftF cx f doEval vs _).2 fun r _ _ => .inl ⟨boolInt (lhs.1 > r.1), fun _ => rfl, (pRelT cx f doEval _ _ _).2⟩
+      · exact .stepThen rfl (pShiftF cx f doEval vs _).2 fun r _ _ => .inl ⟨boolInt (lhs.1 ≥ r.1), fun _ => rfl, (pRelT cx f doEval _ _ _).2⟩
+      · exact .done (by no_head)⟩
+termination_by structural n => n
 
-def pShiftF (cx : Ctx) : Nat → Bool → AState → List Tok → Res
-  | 0, _, _, _ => .error "arithmetic expression too complex"
-  | f + 1, doEval, vars, ts => do
-    let (lhs, vars1, rest) ← pAddF cx f doEval vars ts
-    pShiftT cx f doEval lhs vars1 rest
+def pShiftF (cx : Ctx) : Nat → (d : Bool) → (vs : AState) → (ts : List Tok) → Follows.Of cx (.whole .shift) d vs ts
+  | 0, _, _, _ => ⟨_, .tooLong⟩
+  | f + 1, doEval, vars, ts =>
+    ⟨do
+      let (lhs, vars1, rest) ← (pAddF cx f doEval vars ts).1
+      (pShiftT cx f doEval lhs vars1 rest).1,
+    .firstThen rfl (pAddF cx f doEval vars ts).2 fun l vs1 rest => (pShiftT cx f doEval l vs1 rest).2⟩
+termination_by structural n => n
 
-def pShiftT (cx : Ctx) : Nat → Bool → Int → AState → List Tok → Res
-  | 0, _, _, _, _ => .error "arithmetic expression too complex"
+def pShiftT (cx : Ctx) : Nat → (d : Bool) → (l : Num) → (vs : AState) → (ts : List Tok) → Follows.Of cx (.after .shift l) d vs ts
+  | 0, _, _, _, _ => ⟨_, .tooLong⟩
   | f + 1, doEval, lhs, vs, toks =>
-    match toks with
+    ⟨match toks with
     | .shl :: tl => do
-      let (rhs, vs2, tl2) ← pAddF cx f doEval vs tl
-      pShiftT cx f doEval (bshl lhs rhs) vs2 tl2
+      let (rhs, vs2, tl2) ← (pAddF cx f doEval vs tl).1
+      (pShiftT cx f doEval (bshl lhs rhs) vs2 tl2).1
     | .shr :: tl => do
-      let (rhs, vs2, tl2) ← pAddF cx f doEval vs tl
-      pShiftT cx f doEval (bshr lhs rhs) vs2 tl2
-    | _ => .ok (lhs, vs, toks)
+      let (rhs, vs2, tl2) ← (pAddF cx f doEval vs tl).1
+      (pShiftT cx f doEval (bshr lhs rhs) vs2 tl2).1
+    | _ => .ok (lhs, vs, toks),
+    by
+      split
+      · exact .stepThen rfl (pAddF cx f doEval vs _).2 fun r _ _ => .inl ⟨bshl lhs r, fun _ => rfl, (pShiftT cx f doEval _ _ _).2⟩
+      · exact .stepThen rfl (pAddF cx f doEval vs _).2 fun r _ _ => .inl ⟨bshr lhs r, fun _ => rfl, (pShiftT cx f doEval _ _ _).2⟩
+      · exact .done (by no_head)⟩
+termination_by structural n => n
 
-def pAddF (cx : Ctx) : Nat → Bool → AState → List Tok → Res
-  | 0, _, _, _ => .error "arithmetic expression too complex"
-  | f + 1, doEval, vars, ts => do
-    let (lhs, vars1, rest) ← pMulF cx f doEval vars ts
-    pAddT cx f doEval lhs vars1 rest
+def pAddF (cx : Ctx) : Nat → (d : Bool) → (vs : AState) → (ts : List Tok) → Follows.Of cx (.whole .add) d vs ts
+  | 0, _, _, _ => ⟨_, .tooLong⟩
+  | f + 1, doEval, vars, ts =>
+    ⟨do
+      let (lhs, vars1, rest) ← (pMulF cx f doEval vars ts).1
+      (pAddT cx f doEval lhs vars1 rest).1,
+    .firstThen rfl (pMulF cx f doEval vars ts).2 fun l vs1 rest => (pAddT cx f doEval l vs1 rest).2⟩
+termination_by structural n => n
 
-def pAddT (cx : Ctx) : Nat → Bool → Int → AState → List Tok → Res
-  | 0, _, _, _, _ => .error "arithmetic expression too complex"
+def pAddT (cx : Ctx) : Nat → (d : Bool) → (l : Num) → (vs : AState) → (ts : List Tok) → Follows.Of cx (.after .add l) d vs ts
+  | 0, _, _, _, _ => ⟨_, .tooLong⟩
   | f + 1, doEval, lhs, vs, toks =>
-    match toks with
+    ⟨match toks with
     | .plus :: tl => do
-      let (rhs, vs2, tl2) ← pMulF cx f doEval vs tl
-      pAddT cx f doEval (wrap64 (lhs + rhs)) vs2 tl2
+      let (rhs, vs2, tl2) ← (pMulF cx f doEval vs tl).1
+      (pAddT cx f doEval (wrap (lhs + rhs)).1 vs2 tl2).1
     | .minus :: tl => do
-      let (rhs, vs2, tl2) ← pMulF cx f doEval vs tl
-      pAddT cx f doEval (wrap64 (lhs - rhs)) vs2 tl2
-    | _ => .ok (lhs, vs, toks)
+      let (rhs, vs2, tl2) ← (pMulF cx f doEval vs tl).1
+      (pAddT cx f doEval (wrap (lhs - rhs)).1 vs2 tl2).1
+    | _ => .ok (lhs, vs, toks),
+    by
+      split
+      · exact .stepThen rfl (pMulF cx f doEval vs _).2 fun _ _ _ => .inl ⟨_, fun _ => (wrap _).2, (pAddT cx f doEval _ _ _).2⟩
+      · exact .stepThen rfl (pMulF cx f doEval vs _).2 fun _ _ _ => .inl ⟨_, fun _ => (wrap _).2, (pAddT cx f doEval _ _ _).2⟩
+      · exact .done (by no_head)⟩
+termination_by structural n => n
 
-def pMulF (cx : Ctx) : Nat → Bool → AState → List Tok → Res
-  | 0, _, _, _ => .error "arithmetic expression too complex"
-  | f + 1, doEval, vars, ts => do
-    let (lhs, vars1, rest) ← pPowF cx f doEval vars ts
-    pMulT cx f doEval lhs vars1 rest
+def pMulF (cx : Ctx) : Nat → (d : Bool) → (vs : AState) → (ts : List Tok) → Follows.Of cx (.whole .mul) d vs ts
+  | 0, _, _, _ => ⟨_, .tooLong⟩
+  | f + 1, doEval, vars, ts =>
+    ⟨do
+      let (lhs, vars1, rest) ← (pPowF cx f doEval vars ts).1
+      (pMulT cx f doEval lhs vars1 rest).1,
+    .firstThen rfl (pPowF cx f doEval vars ts).2 fun l vs1 rest => (pMulT cx f doEval l vs1 rest).2⟩
+termination_by structural n => n
 
-def pMulT (cx : Ctx) : Nat → Bool → Int → AState → List Tok → Res
-  | 0, _, _, _, _ => .error "arithmetic expression too complex"
+def pMulT (cx : Ctx) : Nat → (d : Bool) → (l : Num) → (vs : AState) → (ts : List Tok) → Follows.Of cx (.after .mul l) d vs ts
+  | 0, _, _, _, _ => ⟨_, .tooLong⟩
   | f + 1, doEval, lhs, vs, toks =>
-    match toks with
+    ⟨match toks with
     | .star :: tl => do
-      let (rhs, vs2, tl2) ← pPowF cx f doEval vs tl
-      pMulT cx f doEval (wrap64 (lhs * rhs)) vs2 tl2
+      let (rhs, vs2, tl2) ← (pPowF cx f doEval vs tl).1
+      (pMulT cx f doEval (wrap (lhs * rhs)).1 vs2 tl2).1
     | .slash :: tl => do
-      let (rhs, vs2, tl2) ← pPowF cx f doEval vs tl
+      let (rhs, vs2, tl2) ← (pPowF cx f doEval vs tl).1
       if doEval then
-        if rhs == 0 then .error "division by zero"
-        else pMulT cx f doEval (adiv lhs rhs) vs2 tl2
-      else pMulT cx f doEval 0 vs2 tl2
+        if h : rhs.1 = 0 then .error "division by zero"
+        else (pMulT cx f doEval (adiv lhs rhs h).1 vs2 tl2).1
+      else (pMulT cx f doEval 0 vs2 tl2).1
     | .mod :: tl => do
-      let (rhs, vs2, tl2) ← pPowF cx f doEval vs tl
+      let (rhs, vs2, tl2) ← (pPowF cx f doEval vs tl).1
       if doEval then
-        if rhs == 0 then .error "division by zero"
-        else pMulT cx f doEval (amod lhs rhs) vs2 tl2
-      else pMulT cx f doEval 0 vs2 tl2
-    | _ => .ok (lhs, vs, toks)
+        if h : rhs.1 = 0 then .error "division by zero"
+        else (pMulT cx f doEval (amod lhs rhs h).1 vs2 tl2).1
+      else (pMulT cx f doEval 0 vs2 tl2).1
+    | _ => .ok (lhs, vs, toks),
+    by
+      split
+      · exact .stepThen rfl (pPowF cx f doEval vs _).2 fun _ _ _ => .inl ⟨_, fun _ => (wrap _).2, (pMulT cx f doEval _ _ _).2⟩
+      · exact .stepThen rfl (pPowF cx f doEval vs _).2 fun r vs2 tl2 =>
+          Follows.divides (op := .div) (after := fun v => (pMulT cx f doEval v vs2 tl2).1) (adiv lhs r) (fun h => h)
+            fun v => (pMulT cx f doEval v vs2 tl2).2
+      · exact .stepThen rfl (pPowF cx f doEval vs _).2 fun r vs2 tl2 =>
+          Follows.divides (op := .mod) (after := fun v => (pMulT cx f doEval v vs2 tl2).1) (amod lhs r) (fun h => h)
+            fun v => (pMulT cx f doEval v vs2 tl2).2
+      · exact .done (by no_head)⟩
+termination_by structural n => n
 
-def pPowF (cx : Ctx) : Nat → Bool → AState → List Tok → Res
-  | 0, _, _, _ => .error "arithmetic expression too complex"
-  | f + 1, doEval, vars, ts => do
-    let (lhs, vars1, rest) ← pUnaryF cx f doEval vars ts
-    match rest with
-    | .starstar :: tl =>
-      let (rhs, vars2, rest2) ← pPowF cx f doEval vars1 tl
-      if !doEval then .ok (0, vars2, rest2)
-      else if rhs < 0 then .error "exponent less than 0"
-      else .ok (apow lhs rhs, vars2, rest2)
-    | _ => .ok (lhs, vars1, rest)
-
-def pUnaryF (cx : Ctx) : Nat → Bool → AState → List Tok → Res
-  | 0, _, _, _ => .error "arithmetic expression too complex"
+def pPowF (cx : Ctx) : Nat → (d : Bool) → (vs : AState) → (ts : List Tok) → Follows.Of cx (.whole .pow) d vs ts
+  | 0, _, _, _ => ⟨_, .tooLong⟩
   | f + 1, doEval, vars, ts =>
-    match ts with
-    | .plus :: tl => pUnaryF cx f doEval vars tl
+    ⟨do
+      let (lhs, vars1, rest) ← (pUnaryF cx f doEval vars ts).1
+      match rest with
+      | .starstar :: tl =>
+        let (rhs, vars2, rest2) ← (pPowF cx f doEval vars1 tl).1
+        if !doEval then .ok (0, vars2, rest2)
+        else if rhs.1 < 0 then .error "exponent less than 0"
+        else .ok (apow lhs rhs, vars2, rest2)
+      | _ => .ok (lhs, vars1, rest),
+    .powerThen (pUnaryF cx f doEval vars ts).2 fun vs1 tl => (pPowF cx f doEval vs1 tl).2⟩
+termination_by structural n => n
+
+def pUnaryF (cx : Ctx) : Nat → (d : Bool) → (vs : AState) → (ts : List Tok) → Follows.Of cx (.whole .unary) d vs ts
+  | 0, _, _, _ => ⟨_, .tooLong⟩
+  | f + 1, doEval, vars, ts =>
+    ⟨match ts with
+    | .plus :: tl => (pUnaryF cx f doEval vars tl).1
     | .minus :: tl => do
-      let (v, vs, rest) ← pUnaryF cx f doEval vars tl
-      .ok (wrap64 (-v), vs, rest)
+      let (v, vs, rest) ← (pUnaryF cx f doEval vars tl).1
+      .ok ((wrap (-v)).1, vs, rest)
     | .bang :: tl => do
-      let (v, vs, rest) ← pUnaryF cx f doEval vars tl
-      .ok (boolInt (v == 0), vs, rest)
+      let (v, vs, rest) ← (pUnaryF cx f doEval vars tl).1
+      .ok (boolInt (v.1 == 0), vs, rest)
     | .tilde :: tl => do
-      let (v, vs, rest) ← pUnaryF cx f doEval vars tl
+      let (v, vs, rest) ← (pUnaryF cx f doEval vars tl).1
       .ok (bnot v, vs, rest)
-    | .plusplus :: .ident name :: tl =>
-      if doEval then do
-        let (v, vs) ← bumpVar cx vars name 1 true
-        .ok (v, vs, tl)
-      else .ok (0, vars, tl)
-    | .plusplus :: .elem name sub :: tl =>
-      if doEval then do
-        let (v, vs) ← bumpElem cx vars name sub 1 true
-        .ok (v, vs, tl)
-      else .ok (0, vars, tl)
-    | .minusminus :: .ident name :: tl =>
-      if doEval then do
-        let (v, vs) ← bumpVar cx vars name (-1) true
-        .ok (v, vs, tl)
-      else .ok (0, vars, tl)
-    | .minusminus :: .elem name sub :: tl =>
-      if doEval then do
-        let (v, vs) ← bumpElem cx vars name sub (-1) true
-        .ok (v, vs, tl)
-      else .ok (0, vars, tl)
-    | _ => pPrimaryF cx f doEval vars ts
+    | _ => (pPrimaryF cx f doEval vars ts).1,
+    by
+      split
+      · exact .plusThen (pUnaryF cx f doEval vars _).2
+      · exact .signThen (f := fun v => (wrap (-v.1)).1) rfl (pUnaryF cx f doEval vars _).2 minus_from_zero
+      · exact .signThen (f := fun v => boolInt (v.1 == 0)) rfl (pUnaryF cx f doEval vars _).2 fun _ => rfl
+      · exact .signThen (f := bnot) rfl (pUnaryF cx f doEval vars _).2 fun _ => rfl
+      · exact .noSign (by no_head) (pPrimaryF cx f doEval vars ts).2⟩
+termination_by structural n => n
 
-def pPrimaryF (cx : Ctx) : Nat → Bool → AState → List Tok → Res
-  | 0, _, _, _ => .error "arithmetic expression too complex"
+def pPrimaryF (cx : Ctx) : Nat → (d : Bool) → (vs : AState) → (ts : List Tok) → Follows.Of cx (.whole .primary) d vs ts
+  | 0, _, _, _ => ⟨_, .tooLong⟩
   | f + 1, doEval, vars, ts =>
-    match ts with
-    | .num v :: tl => .ok (v, vars, tl)
-    | .ident name :: .plusplus :: tl =>
-      if doEval then do
-        let (v, vs) ← bumpVar cx vars name 1 false
-        .ok (v, vs, tl)
-      else .ok (0, vars, tl)
-    | .elem name sub :: .plusplus :: tl =>
-      if doEval then do
-        let (v, vs) ← bumpElem cx vars name sub 1 false
-        .ok (v, vs, tl)
-      else .ok (0, vars, tl)
-    | .ident name :: .minusminus :: tl =>
-      if doEval then do
-        let (v, vs) ← bumpVar cx vars name (-1) false
-        .ok (v, vs, tl)
-      else .ok (0, vars, tl)
-    | .elem name sub :: .minusminus :: tl =>
-      if doEval then do
-        let (v, vs) ← bumpElem cx vars name sub (-1) false
-        .ok (v, vs, tl)
-      else .ok (0, vars, tl)
-    | .ident name :: tl =>
-      if doEval then do
-        let (v, vs) ← getVarInt cx vars name
-        .ok (v, vs, tl)
-      else .ok (0, vars, tl)
-    | .elem name sub :: tl =>
-      if doEval then do
-        let (full, key, vars1) ← elemRef cx vars name sub
-        let (v, vs) ← getElemInt cx vars1 name full key
-        .ok (v, vs, tl)
-      else .ok (0, vars, tl)
+    ⟨match ts with
     | .lparen :: tl => do
-      let (v, vs, rest) ← pCommaF cx f doEval vars tl
+      let (v, vs, rest) ← (pCommaF cx f doEval vars tl).1
       match rest with
       | .rparen :: tl2 => .ok (v, vs, tl2)
       | _ => .error "unmatched '(' in arithmetic expression"
-    | [] => .error "unexpected end of arithmetic expression"
-    | _ => .error "unexpected token in arithmetic expression"
+    | _ => leaf cx doEval vars ts,
+    by
+      split
+      · exact .groupThen (pCommaF cx f doEval vars _).2
+      · exact .leaf (by no_head) rfl⟩
+termination_by structural n => n
 end
 
 def arithFuel (ts : List Tok) : Nat := 32 * ts.length + 64
 
-def pCommaIn (cx : Ctx) (doEval : Bool) (vars : AState) (ts : List Tok) : Res :=
+def pCommaIn (cx : Ctx) (doEval : Bool) (vars : AState) (ts : List Tok) :
+    {out : Res // Follows cx (.whole .comma) doEval vars ts out} :=
   pCommaF cx (arithFuel ts) doEval vars ts
 
 def pComma (doEval : Bool) (vars : AState) (ts : List Tok) : Res :=
-  pCommaIn {} doEval vars ts
+  (pCommaIn {} doEval vars ts).1
 
 theorem pCommaF_zero (cx : Ctx) (d : Bool) (vars : AState) (ts : List Tok) :
-    pCommaF cx 0 d vars ts = .error "arithmetic expression too complex" := rfl
+    (pCommaF cx 0 d vars ts).1 = .error "arithmetic expression too complex" := rfl
+
+local notation "#" n:max => Tok.num ⟨n, by decide⟩
 
 theorem pComma_mul_over_add :
-    pComma true [] [.num 1, .plus, .num 2, .star, .num 3] = .ok (7, [], []) := rfl
+    pComma true [] [#1, .plus, #2, .star, #3] = .ok (⟨7, by decide⟩, [], []) := rfl
 
 theorem pComma_parens :
-    pComma true [] [.lparen, .num 1, .plus, .num 2, .rparen, .star, .num 3] = .ok (9, [], []) := rfl
+    pComma true [] [.lparen, #1, .plus, #2, .rparen, .star, #3] = .ok (⟨9, by decide⟩, [], []) := rfl
 
 theorem pComma_and_short_circuit :
-    pComma true [] [.num 0, .andAnd, .lparen, .ident "x", .eq, .num 5, .rparen] = .ok (0, [], []) := rfl
+    pComma true [] [#0, .andAnd, .lparen, .ident "x", .eq, #5, .rparen] = .ok (⟨0, by decide⟩, [], []) := rfl
 
 theorem pComma_or_short_circuit :
-    pComma true [] [.num 1, .orOr, .lparen, .ident "x", .eq, .num 5, .rparen] = .ok (1, [], []) := rfl
+    pComma true [] [#1, .orOr, .lparen, .ident "x", .eq, #5, .rparen] = .ok (⟨1, by decide⟩, [], []) := rfl
 
 def arithExitCode (v : Int) : Int :=
   if v == 0 then 1 else 0
@@ -749,74 +1240,73 @@ theorem arithExitCode_nonzero (v : Int) (h : v ≠ 0) : arithExitCode v = 0 := b
   simp [hb]
 
 theorem pComma_div_zero :
-    pComma true [] [.num 1, .slash, .num 0] = .error "division by zero" := rfl
+    pComma true [] [#1, .slash, #0] = .error "division by zero" := rfl
 
 theorem pComma_div_zero_unevaluated :
-    pComma true [] [.num 0, .andAnd, .lparen, .num 1, .slash, .num 0, .rparen] = .ok (0, [], []) := rfl
+    pComma true [] [#0, .andAnd, .lparen, #1, .slash, #0, .rparen] = .ok (⟨0, by decide⟩, [], []) := rfl
 
 theorem pComma_div_truncates :
-    pComma true [] [.minus, .num 7, .slash, .num 3] = .ok (-2, [], []) := rfl
+    pComma true [] [.minus, #7, .slash, #3] = .ok (⟨-2, by decide⟩, [], []) := rfl
 
 theorem pComma_mod_truncates :
-    pComma true [] [.minus, .num 7, .mod, .num 3] = .ok (-1, [], []) := rfl
+    pComma true [] [.minus, #7, .mod, #3] = .ok (⟨-1, by decide⟩, [], []) := rfl
 
 theorem pComma_add_wraps :
-    pComma true [] [.num 9223372036854775807, .plus, .num 1] = .ok (-9223372036854775808, [], []) := rfl
+    pComma true [] [#9223372036854775807, .plus, #1] = .ok (⟨-9223372036854775808, by decide⟩, [], []) := rfl
 
 theorem pComma_min_div_minus_one :
-    pComma true [] [.num (-9223372036854775808), .slash, .minus, .num 1]
-      = .ok (-9223372036854775808, [], []) := rfl
+    pComma true [] [#(-9223372036854775808), .slash, .minus, #1]
+      = .ok (⟨-9223372036854775808, by decide⟩, [], []) := rfl
 
 theorem pComma_min_mod_minus_one :
-    pComma true [] [.num (-9223372036854775808), .mod, .minus, .num 1] = .ok (0, [], []) := rfl
+    pComma true [] [#(-9223372036854775808), .mod, .minus, #1] = .ok (⟨0, by decide⟩, [], []) := rfl
 
 theorem pComma_unary_minus_before_power :
-    pComma true [] [.minus, .num 5, .starstar, .num 2] = .ok (25, [], []) := rfl
+    pComma true [] [.minus, #5, .starstar, #2] = .ok (⟨25, by decide⟩, [], []) := rfl
 
-theorem fromU64_range (u : UInt64) :
-    -9223372036854775808 ≤ fromU64 u ∧ fromU64 u ≤ 9223372036854775807 := by
-  have h := u.toNat_lt
-  have e63 : (1 : Nat) <<< 63 = 9223372036854775808 := by decide
-  have e64 : (1 : Nat) <<< 64 = 18446744073709551616 := by decide
-  unfold fromU64
-  rw [e63, e64]
-  split <;> simp only [Int.ofNat_eq_natCast] <;> omega
+def lexArith (raw : String) : Except String (List Tok) :=
+  let cs := raw.toList
+  lexArithFuel (2 * cs.length + 1) cs []
 
-theorem wrap64_range (n : Int) :
-    -9223372036854775808 ≤ wrap64 n ∧ wrap64 n ≤ 9223372036854775807 := by
-  unfold wrap64
-  split
-  · omega
-  · exact fromU64_range _
+inductive Evaluates (cx : Ctx) : Nat → String → AState → Except String (Num × AState) → Prop where
+  | tooDeep {raw vars} : Evaluates cx 0 raw vars (.error "expression recursion level exceeded")
+  | badToken {n raw vars e} : lexArith raw = .error e → Evaluates cx (n + 1) raw vars (.error e)
+  | empty {n raw vars} : lexArith raw = .ok [] → Evaluates cx (n + 1) raw vars (.ok (0, vars))
+  | value {n raw vars ts inner v after} : lexArith raw = .ok ts → ts ≠ [] → (∀ raw vs, Evaluates cx n raw vs (inner raw vs)) →
+      Follows { cx with nested := inner } (.whole .comma) true vars ts (.ok (v, after, [])) →
+      Evaluates cx (n + 1) raw vars (.ok (v, after))
+  | leftOver {n raw vars ts inner v after t rest} : lexArith raw = .ok ts → ts ≠ [] → (∀ raw vs, Evaluates cx n raw vs (inner raw vs)) →
+      Follows { cx with nested := inner } (.whole .comma) true vars ts (.ok (v, after, t :: rest)) →
+      Evaluates cx (n + 1) raw vars (.error "unexpected trailing token in arithmetic expression")
+  | fails {n raw vars ts inner e} : lexArith raw = .ok ts → ts ≠ [] → (∀ raw vs, Evaluates cx n raw vs (inner raw vs)) →
+      Follows { cx with nested := inner } (.whole .comma) true vars ts (.error e) → Evaluates cx (n + 1) raw vars (.error e)
 
-theorem wrap64_of_range (n : Int) (h1 : -9223372036854775808 ≤ n) (h2 : n ≤ 9223372036854775807) :
-    wrap64 n = n := by
-  have e63 : (1 : Nat) <<< 63 = 9223372036854775808 := by decide
-  have e64 : (1 : Nat) <<< 64 = 18446744073709551616 := by decide
-  unfold wrap64
-  split
-  · rfl
-  · unfold fromU64 toU64
-    rw [e63, e64]
-    split <;> split <;>
-      simp_all only [Int.ofNat_eq_natCast, UInt64.toNat_sub, UInt64.toNat_ofNat', Nat.toUInt64_eq, UInt64.toNat_ofNat] <;>
-      omega
+@[inline] def evalWith (cx : Ctx) (n : Nat) (inner : (raw : String) → (vs : AState) → {out : Except String (Num × AState) // Evaluates cx n raw vs out})
+    (raw : String) (vars : AState) : {out : Except String (Num × AState) // Evaluates cx (n + 1) raw vars out} :=
+  match hl : lexArith raw with
+  | .error e => ⟨.error e, .badToken hl⟩
+  | .ok [] => ⟨.ok (0, vars), .empty hl⟩
+  | .ok (t :: ts) =>
+    match pCommaIn { cx with nested := fun raw vs => (inner raw vs).1 } true vars (t :: ts) with
+    | ⟨.error e, h⟩ => ⟨.error e, .fails hl (by simp) (fun raw vs => (inner raw vs).2) h⟩
+    | ⟨.ok (v, after, []), h⟩ => ⟨.ok (v, after), .value hl (by simp) (fun raw vs => (inner raw vs).2) h⟩
+    | ⟨.ok (_, _, _ :: _), h⟩ =>
+      ⟨.error "unexpected trailing token in arithmetic expression", .leftOver hl (by simp) (fun raw vs => (inner raw vs).2) h⟩
 
-def evalArithAt : Nat → Ctx → String → AState → Except String (Int × AState)
-  | 0, _, _, _ => .error "expression recursion level exceeded"
-  | n + 1, cx, raw, vars =>
-    let cs := raw.toList
-    match lexArithFuel (2 * cs.length + 1) cs [] with
-    | .error e => .error e
-    | .ok [] => .ok (0, vars)
-    | .ok ts =>
-      match pCommaIn { cx with nested := evalArithAt n cx } true vars ts with
-      | .error e => .error e
-      | .ok (v, vars', []) => .ok (v, vars')
-      | .ok (_, _, _ :: _) => .error "unexpected trailing token in arithmetic expression"
+def evalArithAt (cx : Ctx) : (n : Nat) → (raw : String) → (vars : AState) → {out : Except String (Num × AState) // Evaluates cx n raw vars out}
+  | 0, _, _ => ⟨_, .tooDeep⟩
+  | n + 1, raw, vars => evalWith cx n (evalArithAt cx n) raw vars
 
 def evalArithIn (cx : Ctx) (raw : String) (vars : AState) : Except String (Int × AState) :=
-  evalArithAt 1024 cx raw vars
+  match (evalWith cx 1023 (evalArithAt cx 1023) raw vars).1 with
+  | .ok (v, after) => .ok (v.1, after)
+  | .error e => .error e
+
+theorem evalArithIn_follows (cx : Ctx) (raw : String) (vars : AState) :
+    ∃ out, Evaluates cx 1024 raw vars out ∧ evalArithIn cx raw vars = out.map fun p => (p.1.1, p.2) := by
+  refine ⟨_, (evalWith cx 1023 (evalArithAt cx 1023) raw vars).2, ?_⟩
+  unfold evalArithIn
+  rcases (evalWith cx 1023 (evalArithAt cx 1023) raw vars).1 with _ | ⟨_, _⟩ <;> rfl
 
 def evalArith (raw : String) (vars : List (String × String)) : Except String (Int × List (String × String)) :=
   evalArithIn {} raw vars

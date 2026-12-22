@@ -6,7 +6,9 @@ import Leash.ShellAst
 import Leash.ShellGlob
 import Leash.ShellRegex
 import Leash.ShellBrace
+import Leash.ArithRules
 import Leash.ShellArith
+import Leash.ArithLaws
 import Leash.ShellParse
 import Leash.Parser
 import Leash.Eval
