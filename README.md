@@ -178,13 +178,16 @@ When an expression fails, the result is the error together with the variables as
 - An assignment that fails does not change its own target: `a /= 0` leaves `a` alone, and `a += (a=7) + 1/0` leaves it at 7. The same goes for a readonly variable, which ends the expression.
 - Text that is not a number or an operator fails where it is reached, so `a=5, 08` keeps the 5.
 
-`one_outcome` proves that the same tokens cannot give two different results, whether they succeed or fail: neither the value, nor the error, nor the variables. `evalArithInt_keeps` in `Leash/Eval.lean` proves that the shell stores the variables of a failed expression in the same way as those of one that succeeds.
+`one_outcome` proves that the same tokens cannot give two different results, whether they succeed or fail: neither the value, nor the error, nor the variables. `evalArithIn_only` says the same of `evalArithIn`, the function the shell calls: whatever result the rules allow for a text is the one it returns.
+
+The parser counts its steps and would answer `arithmetic expression too complex` if they ran out. `Follows` allows that answer only at zero steps left, and `Follows.never_cut` proves that the number it starts with is always enough, so that answer never comes out and the evaluator cannot refuse an expression that way.
+
+`evalArithInt_keeps` in `Leash/Eval.lean` proves that the shell stores the variables of a failed expression in the same way as those of one that succeeds.
 
 What it does not promise:
 
 - Turning text into tokens and numbers, and reading variables and array elements. `++` and `--` count as reading.
 - What the comparison, logical, bitwise, shift and `**` operators compute, and that the order of precedence is Bash's. `Follows` names the code's own function or repeats its order for these, so an error there would be in both. `martel check` still counts their helpers as covered, because only promised functions call them.
-- That every expression gets a value: `arithmetic expression too complex` is always allowed as an answer, also by `one_outcome`.
 - What happens around the evaluator in `Leash/Eval.lean`: how a variable is stored, `+=` on a `declare -i` variable, the separate `expr` command, and that every place which evaluates an expression goes on with the variables it gets back. That last part is tested, not proven.
 
 To compare random expressions with Bash:
@@ -239,7 +242,7 @@ LEANOS_KERNEL=/path/to/bzImage lake exe leanos-check
 `lake exe leanos-check` enforces all 7 gates:
 - **Gate 0:** Package boundaries (6/6 standalone builds, 0 cross-package imports, 0 `Leash.`/`LeanOS.` refs in `martel`, 7/7 identical `lean-toolchain` and strict `leanOptions`).
 - **Gate 1:** Hard repo purity (`git ls-files` allowlist, 0 comments, 0 forbidden tokens, 0 `partial` in `leash`).
-- **Gate 2:** Axiom audit across all 7 axiom scripts (772 declarations across `leash`, `leanos`, `lean-grep`, `cleanker` and `tsp`; `martel check` audits the 4 in `martel`; standard axioms only).
+- **Gate 2:** Axiom audit across all 7 axiom scripts (774 declarations across `leash`, `leanos`, `lean-grep`, `cleanker` and `tsp`; `martel check` audits the 4 in `martel`; standard axioms only).
 - **Gate 3:** 7/7 negative compile-time law tests rejected by `decide`.
 - **Gate 4:** 4/4 zero-C static x86-64 ELF64 host execution tests.
 - **Gate 5:** Pure-Lean `leash` CLI, streaming, memory-safety, NDJSON `--json`, and `--sandbox` E2E tests.
