@@ -118,13 +118,14 @@ def keepDir {α : Type} (act : IO α) : IO α := do
     let _ ← Posix.syscall6 81 dir.toUSize 0 0 0 0 0
     closeFd dir
 
-def writeOut (data : ByteArray) : IO Unit := do
-  if data.isEmpty then return ()
+def writeOut (data : ByteArray) : IO (Option IO.Error) := do
+  if data.isEmpty then return none
   try
     let out ← IO.getStdout
     out.write data
     out.flush
-  catch _ => pure ()
+    pure none
+  catch e => pure (some e)
 
 def writeErr (data : ByteArray) : IO Unit := do
   if data.isEmpty then return ()
@@ -290,8 +291,8 @@ def pipe : IO Pipe := do
     pure (le32 b 0, le32 b 4)
   pure { rd := ← moveHigh r, wr := ← moveHigh w }
 
-def defaultSigpipe : IO Unit := do
-  let _ ← Posix.signal 13 0
+def defaultSigpipe (ignored : Bool := false) : IO Unit := do
+  let _ ← Posix.signal 13 (if ignored then 1 else 0)
 
 def exitOfStatus (st : Nat) : Int :=
   Int.ofNat (if st % 128 == 0 then st / 256 % 256 else 128 + st % 128)

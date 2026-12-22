@@ -267,8 +267,11 @@ def resetShell (s : ReplState) : IO ReplState := do
 
 def ioErrorText : IO.Error → String
   | .noFileOrDirectory .. => "No such file or directory"
-  | .permissionDenied .. => "Permission denied"
+  | .permissionDenied _ _ text => text.capitalize
+  | .inappropriateType _ 20 _ => "Not a directory"
   | .inappropriateType .. => "Is a directory"
+  | .hardwareFault .. => "Input/output error"
+  | .resourceVanished _ text | .resourceExhausted _ _ text | .invalidArgument _ _ text | .otherError _ text => text.capitalize
   | e => toString e
 
 def tildeDir (s : ReplState) (d : String) : String :=
@@ -2064,7 +2067,7 @@ def evalExternal (s : ReplState) (cmdEnv : List (String × String))
     let res ← spawnExternal s cmdEnv cmd args do seen.set (← reapUntil [] others)
     return ((← seen.get).foldl noteStatus s, res)
   let child := do
-    defaultSigpipe
+    defaultSigpipe ((trapSignals s).lookup 13 == some "")
     let res ← spawnExternal { s with x.sigMask := 0, x.session := .none, x.execTail := true, x.quitOff := hidesQuit s, traps := [] } cmdEnv cmd args
     writeErr (encode res.stderr)
     pure res.exitCode
@@ -2663,10 +2666,24 @@ def applyRedirsLoop
     | .bothT => openTarget .write [1, 2]
     | .bothA => openTarget .append [1, 2]
 
-def emitRes (r : ReplState × EvalResult) : IO (ReplState × EvalResult) := do
+def emitRes (r : ReplState × EvalResult) (argv : List String := []) : IO (ReplState × EvalResult) := do
   writeErr (encode r.2.stderr)
-  writeOut (encode r.2.stdout)
-  pure (r.1, { r.2 with stdout := "", stderr := "" })
+  match ← writeOut (encode r.2.stdout) with
+  | none => pure (r.1, { r.2 with stdout := "", stderr := "" })
+  | some e =>
+    let name := match argv with
+      | "command" :: word :: _ => if word.startsWith "-" then "command" else word
+      | word :: _ => word
+      | [] => "leash"
+    let code := match name with
+      | "command" | "complete" | "help" | "jobs" | "kill" | "popd" | "pushd" => r.2.exitCode
+      | "env" => 125
+      | "expr" => 3
+      | "grep" | "ls" => 2
+      | _ => 1
+    if !["command", "complete", "help", "jobs", "kill"].contains name then
+      writeErr (encode s!"{name}: write error: {ioErrorText e}\n")
+    pure (setLastExit r.1 code, { r.2 with ok := code == 0, exitCode := code, stdout := "", stderr := "" })
 
 def stageStdin (s : ReplState) (piped : Bool) : SCmd → Nat
   | .simple _ _ _ => s.x.jobStdin
@@ -2933,9 +2950,7 @@ def finishDrains (known : List Nat) (s : ReplState) : IO ReplState := do
   else pure s
 
 def leaveProcess (r : ReplState × EvalResult) : IO Unit := do
-  let (s, res) := r
-  writeErr (encode res.stderr)
-  writeOut (encode res.stdout)
+  let (s, res) ← emitRes r
   let _ ← finishDrains [] s
   if s.x.session == .command && (s.x.abort == some 130 || (← pendingSignal (readMask s)).isSome) then dieInterrupted
   let _ ← Posix.syscall6 231 (USize.ofNat (res.exitCode % 256).toNat) 0 0 0 0 0
@@ -2967,7 +2982,7 @@ def forkStages (run : ReplState → SCmd → IO (ReplState × EvalResult)) (ente
   | prev, pids, stage :: rest => do
     let link ← if rest.isEmpty then pure none else pure (some (← pipe))
     let pid ← forkChild do
-      defaultSigpipe
+      defaultSigpipe ((trapSignals s).lookup 13 == some "")
       if hidesQuit s then restoreQuit s
       enter (pids.getLastD 0).toNat
       if let some fd := prev then
@@ -5622,7 +5637,7 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
                           let sR ← if replaces then syncSignals sR (clearTrap sR "EXIT") else pure sR
                           let (sAfter, rawRes) ← evalArgvFuel f { sR with x.execTail := tail } cmdEnv (execCmd :: execArgs) none
                           let tracedRes := if traceStr.isEmpty then rawRes else { rawRes with stderr := traceStr ++ rawRes.stderr }
-                          let (_, finalRes) ← emitRes (sAfter, tracedRes)
+                          let (_, finalRes) ← emitRes (sAfter, tracedRes) (execCmd :: execArgs)
                           pure (setLastExit sAfter finalRes.exitCode, { finalRes with shouldExit := true, flow := .exit finalRes.exitCode })
                         | [] =>
                           let code := assignOnlyExit (args.any wordHasCmdSub) sR.lastExit
@@ -5636,7 +5651,7 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
                           let sAfter0 := if shadowed.isEmpty then sAfter1 else leavePrefix runSt sAfter1 shadowed
                           let sAfter := { sAfter0 with interactiveTty := sR.interactiveTty }
                           let tracedRes := if traceStr.isEmpty then rawRes else { rawRes with stderr := traceStr ++ rawRes.stderr }
-                          let (_, finalRes) ← emitRes (sAfter, tracedRes)
+                          let (_, finalRes) ← emitRes (sAfter, tracedRes) argv
                           pure (setLastExit sAfter finalRes.exitCode, finalRes)
             finally
               redirRestore saved

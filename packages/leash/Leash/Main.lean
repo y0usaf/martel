@@ -169,8 +169,9 @@ def runJsonLoop (initState : ReplState) : IO UInt32 := do
   pure 0
 
 def emitExit (res : EvalResult) : IO UInt32 := do
-  writeOut (encode res.stdout)
+  let failed ← writeOut (encode res.stdout)
   writeErr (encode res.stderr)
+  if failed.isSome then return 1
   pure (if res.exitCode < 0 then 1 else res.exitCode.toNat.toUInt32)
 
 def runCommand (s : ReplState) (terminal : Bool) (act : ReplState → IO (ReplState × EvalResult)) : IO UInt32 := do
@@ -405,8 +406,7 @@ def runCmdWithConfig (initState : ReplState) (cmd : String) : IO (ReplState × E
       match evalConfigBuiltin cfg stmt with
       | some (cfg', res) =>
         cfg := cfg'
-        writeOut (encode res.stdout)
-        writeErr (encode res.stderr)
+        let (_, res) ← emitRes (st, res) [(stmt.trimAscii.toString.splitOn " ").headD ""]
         lastExit := res.exitCode
         lastOk := res.ok
         st := setLastExit st res.exitCode
