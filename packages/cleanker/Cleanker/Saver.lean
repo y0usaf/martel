@@ -422,6 +422,13 @@ theorem Inv.hold {j b c a f g hand i} (h : Inv w origin rest W n tr b) (dis : Di
       obtain rfl : k = x := by simpa [Disk.change, hk.1] using hx
       simp [Disk.change, hf, ok] at l
 
+theorem Inv.keep {j b c a f g i} (h : Inv w origin rest W n tr b) (dis : Distinct jobs) (mem : j ∈ jobs) (away : ∀ x ∈ rest, x.1 ≠ j)
+    (own : Own w origin j tr b f) (hi : Only b j.spare i) (he : act w tr.length b c = (a, b.change i g)) (calm : Calm jobs c)
+    (count : n + (if c.flushes then 1 else 0) ≤ n') (hid : Hidden j tr (g f).rights) :
+    Inv w origin rest W n' (tr ++ [⟨c, a, b, b.change i g⟩]) (b.change i g) ∧
+      ((g f).lost = false → Own w origin j (tr ++ [⟨c, a, b, b.change i g⟩]) (b.change i g) (g f)) :=
+  h.hold (hand := b.hand) dis mem away own hi he calm count hid
+
 theorem Inv.idle {j b c a hand} (h : Inv w origin rest W n tr b) (dis : Distinct jobs) (mem : j ∈ jobs) (away : ∀ x ∈ rest, x.1 ≠ j)
     (he : act w tr.length b c = (a, { b with hand })) (calm : Calm jobs c) (quiet : c.flushes = false) :
     Inv w origin rest W n (tr ++ [⟨c, a, b, { b with hand }⟩]) { b with hand } :=
@@ -491,6 +498,328 @@ theorem abandon_ok {why next} (dis : Distinct jobs) (mem : j ∈ jobs) (away : �
     have := inv.hidden j mem free x hx
     simp only [Disk.change]
     split <;> exact this
+
+def Private (r : Rights) : Prop := r.mode &&& privateMode = r.mode
+
+theorem private_mod {r : Rights} (h : Private r) : { r with mode := r.mode % 1024 } = r := by
+  have : r.mode ≤ privateMode := h ▸ Nat.and_le_right
+  have : r.mode % 1024 = r.mode := Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt this (by decide))
+  rw [this]
+
+theorem act_fails {k x b c a e} (hf : w.fails k = some x) (he : act w k b c = (a, e))
+    (plain : c ≠ .close ∧ c ≠ .fsync ∧ (∀ v, c ≠ .syncfs v) ∧ ∀ v, c ≠ .unwatch v) : a = .error x ∧ e = b := by
+  cases c <;> simp_all [act]
+
+theorem fails_on_hand {b c a e x i} (inv : Inv w origin rest W n tr b) (dis : Distinct jobs) (mem : j ∈ jobs) (away : ∀ x ∈ rest, x.1 ≠ j)
+    {f : File} (own : Own w origin j tr b f) (hi : Only b j.spare i) (hand : b.hand = some i) (he : act w tr.length b c = (a, e))
+    (hf : w.fails tr.length = some x) (plain : c ≠ .close ∧ c ≠ .fsync ∧ (∀ v, c ≠ .syncfs v) ∧ ∀ v, c ≠ .unwatch v) (calm : Calm jobs c)
+    (on : c.onHand = true) : a = .error x ∧ e = b ∧ Inv w origin rest W n (tr ++ [⟨c, a, b, e⟩]) e ∧ Doomed w origin j (tr ++ [⟨c, a, b, e⟩]) e := by
+  obtain ⟨rfl, rfl⟩ := act_fails hf he plain
+  refine ⟨rfl, rfl, inv.idle dis mem away he calm ?_, own.doom rfl (calm_still calm) (unlucky hf (.inr (.inr (.inr ⟨on, by simp [hand], hand.trans hi.1.symm⟩))))⟩
+  cases c <;> simp_all [Call.flushes, Call.onHand]
+
+def madeStage (one : Bool) : Made → Stage
+  | .no o => .over o
+  | .yes r => .held r (!one) one
+
+theorem check_ok {one r e next f} (dis : Distinct jobs) (mem : j ∈ jobs) (away : ∀ x ∈ rest, x.1 ≠ j) (inv : Inv w origin rest W n tr d)
+    (hf : f = tempFile j r e j.new (!one) true one) (own : Own w origin j tr d f) (hand : d.hand = none) (fair : Fair w origin tr j → e = false)
+    (k : ∀ m, Ends Q w origin rest W n j tr (madeStage one m) (next m)) : Reaches Q w tr d (check j r next) := by
+  refine reaches_ask fun a b e' hb he => ?_
+  have inv := hb ▸ inv.later tr.length
+  have own := hb ▸ own.later mem tr.length
+  have hand : b.hand = none := by rw [← hb, (w.law _ d).hand, hand]
+  have calm : Calm jobs (.peek j.spare) := by simp [Calm]
+  obtain ⟨i, hi, hfile⟩ := own.there
+  cases hfail : w.fails tr.length with
+  | some x =>
+    obtain ⟨rfl, rfl⟩ := act_fails hfail he (by simp)
+    exact drop_ok dis mem away (inv.idle dis mem away he calm rfl) (own.doom rfl (calm_still calm) (unlucky hfail (.inr (.inl (by simp [Call.places])))))
+      hand fun o => (k (.no o)).after (List.prefix_append _ _)
+  | none =>
+    have he' := he
+    simp only [act, hfail, hi.1, Prod.mk.injEq] at he
+    obtain ⟨rfl, rfl⟩ := he
+    have inv := inv.idle dis mem away he' calm rfl
+    simp only
+    split
+    · next same =>
+      have : e = false := by simpa [hfile, hf, tempFile] using same
+      subst this
+      subst hf
+      exact k (.yes r) _ _ (List.prefix_append _ _) inv hand ((At.on (s := ⟨_, _, b, b⟩) (st := .held r (!one) one) own
+        ⟨rfl, rfl, fun _ _ _ => rfl, fun _ _ => rfl, fun _ h => ⟨h, rfl⟩⟩ (calm_still calm)))
+    · next other =>
+      refine drop_ok dis mem away inv (own.doom rfl (calm_still calm) fun g => other ?_) hand fun o => (k (.no o)).after (List.prefix_append _ _)
+      simp [hfile, hf, tempFile, fair (fair_sooner g)]
+
+theorem shut_ok {one r e next} (dis : Distinct jobs) (mem : j ∈ jobs) (away : ∀ x ∈ rest, x.1 ≠ j) (inv : Inv w origin rest W n tr d)
+    (own : Own w origin j tr d (tempFile j r e j.new (!one) false one)) (grip : d.hand = d.leads j.spare) (fair : Fair w origin tr j → e = false)
+    (told : Hidden j tr r) (k : ∀ m, Ends Q w origin rest W n j tr (madeStage one m) (next m)) : Reaches Q w tr d (shut j r next) := by
+  refine reaches_ask fun a b e' hb he => ?_
+  have inv := hb ▸ inv.later tr.length
+  have own := hb ▸ own.later mem tr.length
+  have calm : Calm jobs .close := by simp [Calm]
+  obtain ⟨i, hi, _⟩ := own.there
+  have hand : b.hand = some i := hb ▸ grip_later mem (hb ▸ hi) grip
+  cases hfail : w.fails tr.length with
+  | some x =>
+    have he' := he
+    simp only [act, hfail, Prod.mk.injEq] at he
+    obtain ⟨rfl, rfl⟩ := he
+    exact drop_ok dis mem away (inv.idle dis mem away he' calm rfl)
+      (own.doom rfl (calm_still calm) (unlucky hfail (.inr (.inr (.inr ⟨rfl, by simp [hand], hand.trans hi.1.symm⟩))))) rfl
+      fun o => (k (.no o)).after (List.prefix_append _ _)
+  | none =>
+    have he' := he
+    simp only [act, hfail, hand, Prod.mk.injEq] at he
+    obtain ⟨rfl, rfl⟩ := he
+    have next := inv.hold (n' := n) dis mem away own hi he' calm (by simp [Call.flushes]) told
+    exact check_ok dis mem away next.1 rfl (next.2 rfl) rfl (fun g => fair (fair_sooner g)) fun m => (k m).after (List.prefix_append _ _)
+
+theorem dress_ok {one r r0 e next} (dis : Distinct jobs) (mem : j ∈ jobs) (away : ∀ x ∈ rest, x.1 ≠ j) (inv : Inv w origin rest W n tr d)
+    (right : one = decide (jobs.length ≤ fewFiles)) (own : Own w origin j tr d (tempFile j r0 e j.new (!one) false false)) (grip : d.hand = d.leads j.spare)
+    (fair : Fair w origin tr j → e = false) (hid : Private r0) (told : ∃ t ∈ tr, t.told = some (j.place, r))
+    (k : ∀ m, Ends Q w origin rest W (n + if one then 1 else 0) j tr (madeStage one m) (next m)) : Reaches Q w tr d (dress one j r next) := by
+  have more {tr' d'} (h : Inv w origin rest W n tr' d') : Inv w origin rest W (n + if one then 1 else 0) tr' d' := { h with count := Nat.le_add_right_of_le h.count }
+  refine reaches_ask fun a b e' hb he => ?_
+  have inv := hb ▸ inv.later tr.length
+  have own := hb ▸ own.later mem tr.length
+  have calm : Calm jobs (.own r.owner r.group) := by simp [Calm]
+  obtain ⟨i, hi, hfile⟩ := own.there
+  have hand : b.hand = some i := hb ▸ grip_later mem (hb ▸ hi) grip
+  cases hfail : w.fails tr.length with
+  | some x =>
+    obtain ⟨rfl, rfl, inv, dm⟩ := fails_on_hand inv dis mem away own hi hand he hfail (by simp) calm rfl
+    exact abandon_ok dis mem away (more inv) dm (hand.trans hi.1.symm) fun o => (k (.no o)).after (List.prefix_append _ _)
+  | none =>
+    have he' := he
+    simp only [act, hfail, hand, Prod.mk.injEq] at he
+    obtain ⟨rfl, rfl⟩ := he
+    have hid2 : Private ⟨r.owner, r.group, r0.mode % 1024⟩ := by
+      have := congrArg Rights.mode (private_mod hid)
+      simp only at this
+      simpa only [Private, this] using hid
+    have next := inv.keep (n' := n) dis mem away own hi he' calm (by simp [Call.flushes]) (.inl hid2)
+    refine reaches_ask fun a b2 e2 hb he => ?_
+    generalize hs : tr ++ [(⟨.own r.owner r.group, _, b, _⟩ : Step)] = tr2 at *
+    have ext : tr <+: tr2 := hs ▸ List.prefix_append _ _
+    have inv := hb ▸ next.1.later tr2.length
+    have own := hb ▸ (next.2 rfl).later mem tr2.length
+    have fair : Fair w origin tr2 j → e = false := fun g => fair (fair_sooner (hs ▸ g))
+    have told : ∃ t ∈ tr2, t.told = some (j.place, r) := told.imp fun t h => ⟨ext.subset h.1, h.2⟩
+    have grip : b.hand = b.leads j.spare := hand.trans hi.1.symm
+    clear next hs he' hid2 hfile
+    have calm : Calm jobs (.mode r.mode) := by simp [Calm]
+    obtain ⟨i, hi, hfile⟩ := own.there
+    have hand : b2.hand = some i := hb ▸ grip_later mem (hb ▸ hi) grip
+    cases hfail : w.fails tr2.length with
+    | some x =>
+      obtain ⟨rfl, rfl, inv, dm⟩ := fails_on_hand inv dis mem away own hi hand he hfail (by simp) calm rfl
+      exact abandon_ok dis mem away (more inv) dm (hand.trans hi.1.symm) fun o => (k (.no o)).after (ext.trans (List.prefix_append _ _))
+    | none =>
+      have he' := he
+      simp only [act, hfail, hand, Prod.mk.injEq] at he
+      obtain ⟨rfl, rfl⟩ := he
+      have next := inv.keep (n' := n) dis mem away own hi he' calm (by simp [Call.flushes]) (.inr told)
+      have own : Own w origin j _ _ (tempFile j r e j.new (!one) false false) := next.2 rfl
+      have inv := next.1
+      generalize hs : tr2 ++ [(⟨.mode r.mode, _, b2, _⟩ : Step)] = tr3 at *
+      have ext : tr <+: tr3 := ext.trans (hs ▸ List.prefix_append _ _)
+      have fair : Fair w origin tr3 j → e = false := fun g => fair (fair_sooner (hs ▸ g))
+      have told : ∃ t ∈ tr3, t.told = some (j.place, r) := told.imp fun t h => ⟨hs ▸ List.mem_append_left _ h.1, h.2⟩
+      have grip : b2.hand = b2.leads j.spare := hand.trans hi.1.symm
+      cases one with
+      | false => exact shut_ok (one := false) dis mem away (more inv) own grip fair (.inr told) fun m => (k m).after ext
+      | true =>
+        clear next hs he' hfile
+        refine reaches_ask fun a b3 e3 hb he => ?_
+        have inv := hb ▸ inv.later tr3.length
+        have own := hb ▸ own.later mem tr3.length
+        have calm : Calm jobs .fsync := by simp_all [Calm]
+        obtain ⟨i, hi, _⟩ := own.there
+        have hand : b3.hand = some i := hb ▸ grip_later mem (hb ▸ hi) grip
+        have he' := he
+        cases hfail : w.fails tr3.length with
+        | some x =>
+          simp only [act, hfail, hand, Prod.mk.injEq] at he
+          obtain ⟨rfl, rfl⟩ := he
+          have next := inv.keep dis mem away own hi he' calm (Nat.le_refl _) (.inr told)
+          exact abandon_ok dis mem away next.1 (own.doom rfl (calm_still calm) (unlucky hfail (.inr (.inr (.inr ⟨rfl, by simp [hand], hand.trans hi.1.symm⟩)))))
+            (hand.trans hi.1.symm) fun o => (k (.no o)).after (ext.trans (List.prefix_append _ _))
+        | none =>
+          simp only [act, hfail, hand, Prod.mk.injEq] at he
+          obtain ⟨rfl, rfl⟩ := he
+          have next := inv.keep dis mem away own hi he' calm (Nat.le_refl _) (.inr told)
+          exact shut_ok (one := true) dis mem away next.1 (next.2 rfl) (hand.trans hi.1.symm) (fun g => fair (fair_sooner g))
+            (hidden_on (.inr told)) fun m => (k m).after (ext.trans (List.prefix_append _ _))
+
+theorem write_ok {r e wt next} (dis : Distinct jobs) (mem : j ∈ jobs) (away : ∀ x ∈ rest, x.1 ≠ j) (hid : Private r) (fuel : Nat) :
+    ∀ {tr d left bytes}, Inv w origin rest W n tr d → Own w origin j tr d (tempFile j r e bytes wt false false) → d.hand = d.leads j.spare →
+      bytes ++ left = j.new → left.size ≤ fuel →
+      (∀ tr' d', tr <+: tr' → Inv w origin rest W n tr' d' → Own w origin j tr' d' (tempFile j r e j.new wt false false) → d'.hand = d'.leads j.spare →
+        Reaches Q w tr' d' (next none)) →
+      (∀ x tr' d', tr <+: tr' → Inv w origin rest W n tr' d' → Doomed w origin j tr' d' → d'.hand = d'.leads j.spare → Reaches Q w tr' d' (next (some x))) →
+      Reaches Q w tr d (writeAll fuel left next) := by
+  have done {bytes left : ByteArray} (h : bytes ++ left = j.new) (z : left.size = 0) : bytes = j.new := by
+    rw [ByteArray.size_eq_zero_iff.1 z, ByteArray.append_empty] at h; exact h
+  induction fuel with
+  | zero => exact fun inv own grip all small good _ => good _ _ List.prefix_rfl inv (done all (Nat.le_zero.1 small) ▸ own) grip
+  | succ fuel ih =>
+    intro tr d left bytes inv own grip all small good bad
+    unfold writeAll
+    split
+    · next z => exact good _ _ List.prefix_rfl inv (done all z ▸ own) grip
+    · next z =>
+      refine reaches_ask fun a b e' hb he => ?_
+      have inv := hb ▸ inv.later tr.length
+      have own := hb ▸ own.later mem tr.length
+      have calm : Calm jobs (.write left) := by simp [Calm]
+      obtain ⟨i, hi, _⟩ := own.there
+      have hand : b.hand = some i := hb ▸ grip_later mem (hb ▸ hi) grip
+      cases hfail : w.fails tr.length with
+      | some x =>
+        obtain ⟨rfl, rfl, inv, dm⟩ := fails_on_hand inv dis mem away own hi hand he hfail (by simp) calm rfl
+        exact bad _ _ _ (List.prefix_append _ _) inv dm (hand.trans hi.1.symm)
+      | none =>
+        have he' := he
+        simp only [act, hfail, hand, Prod.mk.injEq] at he
+        obtain ⟨rfl, rfl⟩ := he
+        have more := inv.keep (n' := n) dis mem away own hi he' calm (by simp [Call.flushes]) (.inl (by
+          have := congrArg Rights.mode (private_mod hid)
+          simp only at this
+          simpa only [plainMode, tempFile, this, Private] using hid))
+        have own := more.2 rfl
+        have grip : b.hand = b.leads j.spare := hand.trans hi.1.symm
+        generalize hm : min (max 1 (w.takes tr.length)) left.size = m at *
+        have low : 1 ≤ m := by omega
+        have clean : { plainMode (tempFile j r e bytes wt false false) with bytes := bytes ++ left.extract 0 m } =
+            tempFile j r e (bytes ++ left.extract 0 m) wt false false := by
+          simp only [plainMode, tempFile]
+          rw [private_mod hid]
+        have own := (congrArg (Own w origin j _ _) clean).mp own
+        have all' : (bytes ++ left.extract 0 m) ++ left.extract m left.size = j.new := by
+          rw [ByteArray.append_assoc, ByteArray.extract_append_extract, Nat.min_eq_left (Nat.zero_le _), Nat.max_eq_right (by omega),
+            ByteArray.extract_zero_size, all]
+        simp only
+        split
+        · next full => exact good _ _ (List.prefix_append _ _) more.1 (done all' (by simp [full]) ▸ own) grip
+        · exact ih more.1 own grip all' (by rw [ByteArray.size_extract]; omega) (fun _ _ x => good _ _ ((List.prefix_append _ _).trans x))
+            fun _ _ _ x => bad _ _ _ ((List.prefix_append _ _).trans x)
+
+theorem ready_blameless {saw : Seen} (h : Ready j saw) : blame saw.toFacts = none := by
+  simp [blame, h.1, h.2.1, h.2.2.1, h.2.2.2.1]
+
+theorem Fresh.fails {why} (h : Fresh w origin j tr d) (bad : ¬ Fair w origin tr j) : At w origin j tr d (.over (.failed why false)) :=
+  ⟨h.still, bad, by simp [h.same]⟩
+
+theorem Fresh.idle {c a b} (h : Fresh w origin j tr b) (calm : Calm jobs c) : Fresh w origin j (tr ++ [⟨c, a, b, b⟩]) b :=
+  At.on (s := ⟨c, a, b, b⟩) (st := .fresh) h ⟨rfl, rfl, fun _ _ _ => rfl, fun _ _ => rfl, fun _ h => ⟨h, rfl⟩⟩ (calm_still calm)
+
+theorem Fresh.create {a b} {file : File} (dis : Distinct jobs) (mem : j ∈ jobs) (h : Fresh w origin j tr b) (sound : b.Sound) (empty : b.leads j.spare = none)
+    (ok : file.lost = false) {e : Disk} (he : e = { (b.point j.spare (some b.next)).change b.next (fun _ => file) with hand := some b.next, next := b.next + 1 }) :
+    Own w origin j (tr ++ [⟨.create j.spare true, a, b, e⟩]) e file ∧ Near j.spare b e ∧ e.hand = e.leads j.spare := by
+  subst he
+  have free : origin.leads j.spare = none := h.same ▸ empty
+  have ne := ((distinct_places dis).2 j mem j mem).1
+  have old : ∀ m, b.leads m ≠ some b.next := fun m e => Nat.lt_irrefl _ (sound.1 m _ e)
+  refine ⟨⟨all_snoc h.still (by simp [Swaps]), kept_on h.kept (by simp [Disk.change, Disk.point, ne]) fun x hx _ => ?_, free, all_snoc (fun s hs => ?_) ?_,
+    b.next, ⟨by simp [Disk.change, Disk.point], fun m hm => ?_⟩, by simp [Disk.change, Disk.point]⟩,
+    ⟨fun m ne => by simp [Disk.change, Disk.point, ne], b.next, fun x ne => by simp [Disk.change, Disk.point, ne], fun m hm => absurd hm (old m),
+      .inr (.inr (by simp [Disk.change, Disk.point]))⟩, by simp [Disk.change, Disk.point]⟩
+  · have : x ≠ b.next := fun e => old _ (e ▸ hx)
+    simp [Disk.change, Disk.point, this]
+  · simp [Lost, h.always s hs, free]
+  · rintro ⟨x, hx, l⟩
+    obtain rfl : b.next = x := by simpa [Disk.change, Disk.point] using hx
+    simp [Disk.change, ok] at l
+  · by_cases g : m = j.spare
+    · exact g
+    · simp only [Disk.change, Disk.point, g, ite_false] at hm
+      exact absurd hm (old m)
+
+theorem make_ok {one next} (dis : Distinct jobs) (mem : j ∈ jobs) (away : ∀ x ∈ rest, x.1 ≠ j) (inv : Inv w origin rest W n tr d)
+    (right : one = decide (jobs.length ≤ fewFiles)) (fr : Fresh w origin j tr d) (hand : d.hand = none) (open_ : j.home.drive ∈ W ↔ one = false)
+    (k : ∀ m, Ends Q w origin rest W (n + if one then 1 else 0) j tr (madeStage one m) (next m)) : Reaches Q w tr d (make one j next) := by
+  have more {tr' d'} (h : Inv w origin rest W n tr' d') : Inv w origin rest W (n + if one then 1 else 0) tr' d' := { h with count := Nat.le_add_right_of_le h.count }
+  refine reaches_ask fun a b e' hb he => ?_
+  have inv := hb ▸ inv.later tr.length
+  have fr : Fresh w origin j tr b := hb ▸ At.later (st := .fresh) mem tr.length fr
+  have hand : b.hand = none := by rw [← hb, (w.law _ d).hand, hand]
+  have calm : Calm jobs (.peek j.place) := by simp [Calm]
+  have step := fun (a : Answer (.peek j.place)) he => inv.idle (a := a) (hand := b.hand) dis mem away he calm rfl
+  cases hfail : w.fails tr.length with
+  | some x =>
+    obtain ⟨rfl, rfl⟩ := act_fails hfail he (by simp)
+    exact k (.no _) _ _ (List.prefix_append _ _) (more (step _ he)) hand ((fr.idle calm).fails (unlucky hfail (.inl (by simp [Call.places]))))
+  | none =>
+    have he' := he
+    cases hp : b.leads j.place with
+    | none =>
+      simp only [act, hfail, hp, Prod.mk.injEq] at he
+      obtain ⟨rfl, rfl⟩ := he
+      exact k (.no _) _ _ (List.prefix_append _ _) (more (step _ he')) hand ((fr.idle calm).fails fun g => by
+        obtain ⟨i, hi, _⟩ := fr.kept (fair_sooner g)
+        simp [hp] at hi)
+    | some i =>
+      simp only [act, hfail, hp, Prod.mk.injEq] at he
+      obtain ⟨rfl, rfl⟩ := he
+      have inv := step _ he'
+      have fr' := fr.idle (a := .ok (b.file i).toFacts) calm
+      simp only
+      split
+      · next why hw =>
+        exact k (.no _) _ _ (List.prefix_append _ _) (more inv) hand (fr'.fails fun g => by
+          obtain ⟨x, hx, r⟩ := fr.kept (fair_sooner g)
+          obtain rfl : i = x := by simpa [hp] using hx
+          simp [ready_blameless r] at hw)
+      · refine reaches_ask fun a b2 e2 hb he => ?_
+        have told : ∃ t ∈ tr ++ [(⟨.peek j.place, .ok (b.file i).toFacts, b, b⟩ : Step)], t.told = some (j.place, (b.file i).rights) :=
+          ⟨_, List.mem_append_right _ (List.mem_singleton_self _), rfl⟩
+        generalize hx : tr ++ [(⟨.peek j.place, .ok (b.file i).toFacts, b, b⟩ : Step)] = tr2 at *
+        have ext : tr <+: tr2 := hx ▸ List.prefix_append _ _
+        have inv := hb ▸ inv.later tr2.length
+        have fr : Fresh w origin j tr2 b2 := hb ▸ At.later (st := .fresh) mem tr2.length fr'
+        have hand : b2.hand = none := by rw [← hb, (w.law _ b).hand, hand]
+        have calm : Calm jobs (.create j.spare true) := by simp [Calm]
+        have about : ∀ {a}, About j ⟨.create j.spare true, a, b2, e2⟩ := .inr (.inl (by simp [Call.places]))
+        cases hfail : w.fails tr2.length with
+        | some x =>
+          obtain ⟨rfl, rfl⟩ := act_fails hfail he (by simp)
+          exact k (.no _) _ _ (ext.trans (List.prefix_append _ _)) (more (inv.idle dis mem away he calm rfl)) hand ((fr.idle calm).fails (unlucky hfail about))
+        | none =>
+          have he' := he
+          cases hs : b2.leads j.spare with
+          | some x =>
+            simp only [act, hfail, hand, hs, ite_true, Prod.mk.injEq] at he
+            obtain ⟨rfl, rfl⟩ := he
+            exact k (.no _) _ _ (ext.trans (List.prefix_append _ _)) (more (inv.idle dis mem away he' calm rfl)) hand ((fr.idle calm).fails fun g => by
+              exact nomatch (hs.symm.trans fr.same).trans g.free)
+          | none =>
+            simp only [act, hfail, hand, hs, Prod.mk.injEq] at he
+            obtain ⟨rfl, he⟩ := he
+            have inv0 := inv
+            obtain ⟨own, near, grip⟩ := fr.create (a := .ok ()) dis mem inv.sound hs rfl he.symm
+            have hidden : Private { (w.born tr2.length).1 with mode := (w.born tr2.length).1.mode &&& privateMode } := by
+              simp [Private, Nat.and_assoc]
+            have inv := inv.near (n' := n) dis mem away he' near (by simp [← he, Disk.change, Disk.point]) (.inl own.free) calm (by simp [Call.flushes])
+              fun _ x hx => by
+                obtain ⟨y, hy, hf⟩ := own.there
+                obtain rfl : y = x := by simpa [hy.1] using hx
+                exact .inl (hf ▸ hidden)
+            have watched : b2.watch j.spare.home.drive = !one := by
+              have := (inv0.watch j.home.drive).trans open_
+              rw [Bool.eq_iff_iff, Bool.not_eq_true']
+              exact this
+            have fair : Fair w origin (tr2 ++ [⟨.create j.spare true, .ok (), b2, e2⟩]) j → (w.born tr2.length).2 = false := fun g => (lucky g about).2
+            generalize hx2 : tr2 ++ [(⟨.create j.spare true, .ok (), b2, e2⟩ : Step)] = tr3 at *
+            have ext : tr <+: tr3 := ext.trans (hx2 ▸ List.prefix_append _ _)
+            refine write_ok (bytes := .empty) (wt := !one) dis mem away hidden _ inv (watched ▸ own) grip (by simp) (Nat.le_refl _) ?_ ?_
+            · intro tr4 d4 ext4 inv own grip
+              exact dress_ok dis mem away inv right own grip (fun g => fair (by obtain ⟨_, rfl⟩ := ext4; exact fair_sooner g)) hidden
+                (told.imp fun t h => ⟨ext4.subset (hx2 ▸ List.mem_append_left _ h.1), h.2⟩) fun m => (k m).after (ext.trans ext4)
+            · intro x tr4 d4 ext4 inv dm grip
+              exact abandon_ok dis mem away (more inv) dm grip fun o => (k (.no o)).after (ext.trans ext4)
 
 end
 

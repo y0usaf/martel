@@ -347,6 +347,22 @@ def together : List (Job × Option Nat) → List Outcome → List (Job × Outcom
   | (j, none) :: rest, o :: os => (j, o) :: together rest os
   | (j, none) :: rest, [] => (j, .failed (.system 0) false) :: together rest []
 
+def weave : List (Job × Option Nat) → List Outcome → List (Job × Outcome) → List (Job × Outcome)
+  | [], _, done => done.reverse
+  | (j, some n) :: rest, os, done => weave rest os ((j, .failed (.system n) false) :: done)
+  | (j, none) :: rest, o :: os, done => weave rest os ((j, o) :: done)
+  | (j, none) :: rest, [], done => weave rest [] ((j, .failed (.system 0) false) :: done)
+
+theorem weave_together (tries : List (Job × Option Nat)) : ∀ os done, weave tries os done = done.reverse ++ together tries os := by
+  induction tries with
+  | nil => intro os done; simp [weave, together]
+  | cons t rest ih =>
+    obtain ⟨j, n⟩ := t
+    intro os done
+    cases n with
+    | some n => simp [weave, together, ih]
+    | none => cases os <;> simp [weave, together, ih]
+
 def opened (tries : List (Job × Option Nat)) : List Job := (tries.filter (·.2.isNone)).map (·.1)
 
 theorem every_edit_is_answered (tries : List (Job × Option Nat)) : ∀ os, (together tries os).map (·.1) = tries.map (·.1) := by
@@ -399,7 +415,8 @@ def saveBatch (save : Saver) (hands : Hands) (edits : List Edit) : BaseIO (Answe
   let tries ← enterAll hands edits ⟨[], rfl⟩
   let outcomes ← run hands.call (save (opened tries.1)).1
   hands.letGo
-  pure ⟨together tries.1 outcomes, by
+  pure ⟨weave tries.1 outcomes [], by
+    rw [weave_together]
     have := congrArg (List.map Job.edit) (every_edit_is_answered tries.1 outcomes)
     simp only [List.map_map] at this
     exact this.trans tries.2⟩
