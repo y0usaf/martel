@@ -105,3 +105,8 @@ import Cleanker.Proofs
 #print axioms Cleanker.Scan.inner
 #print axioms Cleanker.Scan.guard
 #print axioms Cleanker.Clean.judge
+#print axioms Cleanker.Saver.saveWith_keeps
+#print axioms Cleanker.Batch.cleanker_saves_batches_safely
+#print axioms Cleanker.Save.run_is_play
+#print axioms Cleanker.Sweep.plan_sweeps_safely
+#print axioms Cleanker.Sweep.sweep_removes_only_what_it_may

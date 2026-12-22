@@ -192,7 +192,7 @@ For every file whose contents it decides to replace:
 3. **Every removable comment goes,** apart from those `Directives.lean` says to keep, for every language except HTML, Python and TSX (`exactly_the_comments`). A Cleanker that changes nothing breaks this (`doing_nothing_fails`).
 4. **No skipping without cause.** A file that needs cleaning is only refused as risky if cleaning it would change its code brackets or empty a JSX container (`Danger` in `Clean.lean`).
 5. **One result.** Any two results the promise allows have the same lines, except for how many blank lines there are outside protected text (`one_result_up_to_loose_blank_lines`).
-6. **A save never leaves half a file.** `CleankerSavesBatchesSafely` in `Batch.lean`: the original stays until a complete new copy is written, flushed and the original read again unchanged. Then the copy takes its name, with the same owner, group and permissions. A file that cannot be saved is named and the exit code is 1. Symlinks are skipped; read-only and hard-linked files and files with extended attributes are refused. `Kernel.lean`, which turns each step into a system call, is tested, not proven.
+6. **A save never leaves half a file.** `CleankerSavesBatchesSafely` in `Batch.lean`: the original stays until a complete new copy is written, flushed and the original read again unchanged. Then the copy takes its name, with the same owner, group and permissions. A file that cannot be saved is named and the exit code is 1. Symlinks are skipped; read-only and hard-linked files and files with extended attributes are refused. `Kernel.lean`, which turns each step into a system call, is tested, not proven; the calls it makes to Linux are listed in `packages/cleanker/scripts/Trusted.lean`, each with what it assumes, and `martel check` keeps that list from growing unnoticed.
 
 A killed run can leave temporary files called `.cleanker-<run>-<number>`. Each run keeps a locked list of its folders in `$XDG_STATE_HOME/cleanker`; the next `clean` removes the files of runs that are no longer alive. This is tested, not proven.
 
@@ -203,7 +203,7 @@ What it does not promise:
 - In HTML, Python and TSX some cuts are found by other means, and nothing proves that those cuts stay out of strings. In HTML one kind does not: a CSS comment in a `<style>` written inside a JavaScript string is cut (`html_can_cut_inside_a_script_string`). A Python docstring is itself a string that is cut on purpose. Protected text that no cut touches is kept byte for byte there too.
 - In HTML, protected text inside `<script>` and `<style>` means the strings of JavaScript and CSS. Text in `<pre>` or `<textarea>`, and text between JSX tags, does not count as protected.
 - A comment on the opening line of a heredoc (`cat <<E # c`) is not removed: everything from `<<` to the end marker counts as protected text.
-- `--strip-tests`, Markdown removal and formatters are not covered.
+- `--strip-tests`, Markdown removal and formatters are not covered. `--format` runs a formatter on the file after the save, outside the saver: the promise ends before it. A formatter that fails is named with its file and the program exits 1.
 - It is assumed that Linux and the disk do what they report, and that nobody changes the file between the last check and the rename.
 
 ### What Leash's arithmetic promises

@@ -18,7 +18,6 @@ unproven Cleanker.Save.Why.text | the words the promise is written in: one sente
 unproven Cleanker.Save.failLine | the words the promise is written in: the line naming a file that could not be saved and why
 unproven Cleanker.Save.leftLine | the words the promise is written in: the line naming a temporary file left behind
 unproven Cleanker.Save.linesFor | the words the promise is written in: the lines for one save, none when it was saved
-unproven Cleanker.Save.Job.edit | the words the promise is written in: the edit a job stands for, without its temporary name
 unproven Cleanker.Save.privateMode | the words the promise is written in: the mode a new temporary file is created with, 0600
 unproven Cleanker.Save.shown | the words the promise is written in: escape control characters so a name fills one terminal line
 "

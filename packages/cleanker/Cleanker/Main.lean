@@ -69,6 +69,39 @@ def dropFile (desk : Option Kernel.Desk) (path : String) : IO Bool := do
   eprint (Save.shown ("could not delete " ++ path))
   return false
 
+theorem dropFile_without_a_desk_deletes_nothing (desk : Option Kernel.Desk) (path : String) (s : Cleanker.Save.Moment) :
+    ∀ b e, dropFile desk path s = .ok b e ↔ dropFile desk path s = .ok b e ∧ (desk.isNone = true → b = true) := by
+  have main : ∀ b e, dropFile desk path s = .ok b e → (desk.isNone = true → b = true) := by
+    intro b e h none_
+    unfold dropFile at h
+    rw [ite_eq_left none_] at h
+    rw [Kernel.pure_ok] at h
+    cases h
+    rfl
+  intro b e
+  exact ⟨fun h => ⟨h, main b e h⟩, fun h => h.1⟩
+
+theorem dropFile_says_deleted_only_if_removed (desk : Option Kernel.Desk) (path : String) (s : Cleanker.Save.Moment) :
+    ∀ b e, dropFile desk path s = .ok b e ↔ dropFile desk path s = .ok b e ∧
+      (b = true → desk.isNone = true ∨ ∃ m n, removeFile path m = .ok true n) := by
+  have main : ∀ b e, dropFile desk path s = .ok b e → (b = true → desk.isNone = true ∨ ∃ m n, removeFile path m = .ok true n) := by
+    intro b e h yes
+    unfold dropFile at h
+    by_cases none_ : desk.isNone = true
+    · exact Or.inl none_
+    · rw [ite_eq_right none_] at h
+      obtain ⟨r, m, g, did⟩ := Kernel.ok_bind h
+      cases r with
+      | true => exact Or.inr ⟨s, m, g⟩
+      | false =>
+        obtain ⟨u, n, _, did⟩ := Kernel.ok_bind did
+        cases u
+        rw [Kernel.pure_ok] at did
+        cases did
+        cases yes
+  intro b e
+  exact ⟨fun h => ⟨h, main b e h⟩, fun h => h.1⟩
+
 def apply (repo : String) (o : Opts) (desk : Option Kernel.Desk) (code0 : UInt32) : IO (Array Change × UInt32) := do
   let mut changes : Array Change := #[]
   let mut code := code0
@@ -148,7 +181,10 @@ def apply (repo : String) (o : Opts) (desk : Option Kernel.Desk) (code0 : UInt32
       if saved[i]? == some false || wiredOnly.contains e.path then continue
       changes := changes.push (e.path, "strip", e.found)
       if o.fmt && desk.isSome then
-        if let some (c, args) ← fmtCmd e.lang e.path then let _ ← run c args
+        if let some (c, args) ← fmtCmd e.lang e.path then
+          if (← run c args).1 != 0 then
+            eprint ("cleanker: " ++ c ++ " failed on " ++ e.path)
+            code := 1
   let mut mdTexts : Option (Array ByteArray) := none
   for m in files do
     if (!o.only.isEmpty && !onlyAbs.contains (joinPath repo m)) || !isMd m || inSkip m then continue

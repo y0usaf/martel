@@ -376,10 +376,29 @@ def watch (k : Kit) (h : Home) : IO (Except Nat Unit) := do
   k.watches.modify ((h.drive, fd) :: ·)
   return .ok ()
 
-def unwatch (k : Kit) (v : Nat) : IO (Except Nat Unit) :=
-  onWatch k v fun fd => do
-    k.watches.modify (·.filter (·.1 ≠ v))
-    Posix.syscall6 3 fd 0 0 0 0 0
+def unwatchUse (k : Kit) (v : Nat) (fd : USize) : IO USize := do
+  k.watches.modify (·.filter (·.1 ≠ v))
+  Posix.syscall6 3 fd 0 0 0 0 0
+
+def unwatch (k : Kit) (v : Nat) : IO (Except Nat Unit) := onWatch k v (unwatchUse k v)
+
+theorem bind_ok {α β : Type} {x : IO α} {f : α → IO β} {s m : Moment} {a : α}
+    (h : x s = .ok a m) : (x >>= f) s = f a m := by
+  have g : x >>= f = EST.bind x f := rfl
+  rw [g]
+  simp only [EST.bind, h]
+
+theorem watch_skips_a_watched_drive (k : Kit) (h : Home) (s : Moment) (m : Moment)
+    (watched : onWatch k h.drive (fun _ => pure (0 : USize)) s = .ok (.ok ()) m) :
+    watch k h s = .ok (.ok ()) m := by
+  unfold watch
+  exact (bind_ok watched).trans (pure_ok (Except.ok () : Except Nat Unit) m)
+
+theorem unwatch_uses_the_stored_drive (k : Kit) (v : Nat) (s : Moment) :
+    ∀ r e, unwatch k v s = .ok r e ↔ unwatch k v s = .ok r e ∧ (r = .error 9 ∨ ∃ all fd m n, Read k.watches all ∧
+        (v, fd) ∈ all ∧ unwatchUse k v fd m = .ok n e ∧ r = plain n) := by
+  intro r e
+  exact onWatch_uses_the_stored_number k v (unwatchUse k v) s r e
 
 def perform (k : Kit) : (c : Call) → IO (Answer c)
   | .look p => look k p
@@ -566,6 +585,15 @@ def letGo (k : Kit) : BaseIO Unit := do
   for x in fs do
     let _ ← Posix.syscall6 3 x.2 0 0 0 0 0
 
+theorem letGo_empties_the_folder_list (k : Kit) (s : Moment) (e : Moment) (h : letGo k s = .mk () e) :
+    ∃ fs m n, (k.folders.get : BaseIO (List (Home × USize))) s = .mk fs m ∧
+      (k.folders.set [] : BaseIO Unit) m = .mk () n := by
+  unfold letGo at h
+  obtain ⟨fs, m, g, did⟩ := mk_bind h
+  obtain ⟨u, n, g2, _⟩ := mk_bind did
+  cases u
+  exact ⟨fs, m, n, g, g2⟩
+
 def hands (k : Kit) : Hands where
   enter := enter k
   fresh := do return named k.run (← k.count.modifyGet fun n => (n, n + 1))
@@ -577,6 +605,17 @@ def closed (code : Nat) : Hands where
   fresh := pure ⟨".cleanker", by decide⟩
   call _ := pure (.error code)
   letGo := pure ()
+
+theorem hands_are_the_kernel_calls (k : Kit) :
+    (hands k).enter = enter k ∧ (hands k).call = (fun c => guarded k (.error 5) (perform k c)) ∧
+      (hands k).letGo = letGo k := by
+  exact ⟨rfl, rfl, rfl⟩
+
+
+theorem closed_refuses_every_call (code : Nat) :
+    (∀ folder, (closed code).enter folder = pure (Except.error code)) ∧
+      (∀ c, (closed code).call c = pure (Except.error code)) ∧ (closed code).letGo = pure () := by
+  exact ⟨fun _ => rfl, fun _ => rfl, rfl⟩
 
 def openDesk : BaseIO Desk := do
   let opened ← EIO.toBaseIO do
