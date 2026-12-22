@@ -20,7 +20,11 @@ structure SNode where
 
 def keepRe : Regex.Re := Regex.compile Directives.keepPat (ml := true)
 
-def isKeep (t : String) : Bool := Regex.test keepRe (strip t)
+def keepIndex : Regex.Index keepRe := Regex.index keepRe
+
+def keeps (t : String) : {b // b = Regex.test keepRe (strip t)} := Regex.testIndexed keepIndex (strip t)
+
+def isKeep (t : String) : Bool := (keeps t).1
 
 def findFrom (d : ByteArray) (p : List UInt8) (st : Nat) : {o // Read.Found (Meaning.Has d · p) st o} := Read.find d p st
 
