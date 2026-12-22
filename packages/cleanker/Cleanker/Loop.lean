@@ -96,21 +96,6 @@ def hotTable (L : Spec) : {t : ByteArray // ∀ b : UInt8, byte t b.toNat = 0 �
     · simp [h] at hb
     · simpa using h⟩
 
-instance (L : Spec) (m : Mode) (i : Nat) (b : UInt8) (t : {t : ByteArray // ∀ b : UInt8, byte t b.toNat = 0 → hot L b = false}) :
-    Decidable (byte t.1 b.toNat = 0 ∧ i ≠ 0 ∧ m.recipe = false ∧ (L.php = true → m.php = true) ∧ (b = 10 → m.yblk = none)) :=
-  inferInstance
-
-@[inline] def quiet (L : Spec) (t : {t : ByteArray // ∀ b : UInt8, byte t b.toNat = 0 → hot L b = false}) (m : Mode) (i : Nat) (b : UInt8) :
-    {r : Bool // r = true → Quiet L m i b} :=
-  if h : byte t.1 b.toNat = 0 ∧ i ≠ 0 ∧ m.recipe = false ∧ (L.php = true → m.php = true) ∧ (b = 10 → m.yblk = none) then
-    match hm : m.ip with
-    | [] => ⟨true, fun _ => ⟨h.2.1, h.2.2.1, h.2.2.2.1, t.2 b h.1, h.2.2.2.2, by simp [hm]⟩⟩
-    | (_, q) :: _ =>
-      if h1 : b ≠ q.ob ∧ b ≠ q.cb then
-        ⟨true, fun _ => ⟨h.2.1, h.2.2.1, h.2.2.2.1, t.2 b h.1, h.2.2.2.2, by simp [hm, h1]⟩⟩
-      else ⟨false, fun h => nomatch h⟩
-  else ⟨false, fun h => nomatch h⟩
-
 def usesWords (L : Spec) : Bool := L.regex || L.istrs.any (·.word != 0)
 
 structure Same (L : Spec) (m n : Mode) : Prop where
@@ -182,25 +167,105 @@ termination_by j - i
     exact ⟨by rw [after, k.1, hm.php.symm], by rw [after, k.2.1], by rw [after, k.2.2.1, hm.yblk.symm],
       by rw [after, k.2.2.2, hm.ip.symm], fun hh => absurd (hw.trans hh) h⟩⟩
 
-@[specialize f] def readFrom {α : Type} (f : α → Piece → α) (L : Spec)
+def codes (i j : Nat) : List Piece := (List.range' i (j - i)).map fun t => ⟨.code, t, t + 1⟩
+
+theorem codes_cons {i j} (h : i < j) : codes i j = ⟨.code, i, i + 1⟩ :: codes (i + 1) j := by
+  unfold codes; rw [show j - i = (j - (i + 1)) + 1 by omega, List.range'_succ]; rfl
+
+structure Stop where
+  at_ : Nat
+  sig : UInt8
+  wordFrom : Nat
+  wordTo : Nat
+  inWord : Bool
+
+@[inline] def Stop.mode (s : Stop) (m : Mode) : Mode :=
+  { m with sig := s.sig, wordFrom := s.wordFrom, wordTo := s.wordTo, inWord := s.inWord }
+
+def Glides (L : Spec) (d : ByteArray) (m : Mode) (s r : Stop) : Prop :=
+  s.at_ ≤ r.at_ ∧ ∀ m', Same L (s.mode m) m' → ∃ n, Same L (r.mode m) n ∧
+    ∀ ps, Reads L d r.at_ n ps → Reads L d s.at_ m' (codes s.at_ r.at_ ++ ps)
+
+theorem glides_refl {L d m s} : Glides L d m s s := ⟨Nat.le_refl _, fun m' h => ⟨m', h, fun ps hp => by simpa [codes] using hp⟩⟩
+
+theorem after_code {d i} {m : Mode} (h : m.recipe = false) : after d m (code (i + 1)) i (i + 1) = see d .code m i := by
+  cases m; simp_all [after, code]
+
+theorem glides_step {L d m s r u} (h : s.at_ < d.size) (hu : u.at_ = s.at_ + 1) (hq : Quiet L m s.at_ (byte d s.at_))
+    (hw : usesWords L = true → u.mode m = see d .code (s.mode m) s.at_) (g : Glides L d m u r) : Glides L d m s r := by
+  refine ⟨by have := g.1; omega, fun m' hm => ?_⟩
+  have hr : m'.recipe = false := hm.recipe.symm.trans hq.2.1
+  have k := see_keeps (d := d) (k := .code) m' s.at_
+  obtain ⟨n, h1, h2⟩ := g.2 (see d .code m' s.at_)
+    ⟨hm.php.trans k.1.symm, hm.recipe.trans k.2.1.symm, hm.yblk.trans k.2.2.1.symm, hm.ip.trans k.2.2.2.symm, fun hh => by rw [hw hh, hm.words hh]⟩
+  refine ⟨n, h1, fun ps hp => ?_⟩
+  have h3 := h2 ps hp
+  rw [codes_cons (by have := g.1; omega), List.cons_append]
+  have hc := quiet_code (d := d) (show Quiet L (s.mode m) s.at_ (byte d s.at_) from hq)
+  rw [same_rules hm] at hc
+  exact .piece h hc (by simp only [code]; omega) (by rw [after_code hr, ← hu]; exact h3)
+
+def glide (L : Spec) (t : {t : ByteArray // ∀ b : UInt8, byte t b.toNat = 0 → hot L b = false}) (words : Bool) (hw : words = usesWords L)
+    (d : ByteArray) (m : Mode) (nl hole : Bool) (o c : UInt8)
+    (ok : ∀ j b, j ≠ 0 → byte t.1 b.toNat = 0 → (b = 10 → nl = true) → (hole = true → b ≠ o ∧ b ≠ c) → Quiet L m j b)
+    (i : Nat) (h0 : i ≠ 0) (sig : UInt8) (a z : Nat) (w : Bool) : {r // Glides L d m ⟨i, sig, a, z, w⟩ r} :=
+  if h : i < d.size then
+    let b := d[i]
+    if h1 : byte t.1 b.toNat = 0 then
+      if h2 : b = 10 ∧ nl = false then ⟨_, glides_refl⟩
+      else if h3 : hole = true ∧ (b = o ∨ b = c) then ⟨_, glides_refl⟩
+      else
+        have hq : Quiet L m i (byte d i) := by
+          rw [byte_eq h]; exact ok i _ h0 h1 (fun e => by simpa using fun hh => h2 ⟨e, hh⟩) fun e => by simpa using fun hh => h3 ⟨e, hh⟩
+        if hx : words = true then
+          if h4 : isWs b = true then
+            let r := glide L t words hw d m nl hole o c ok (i + 1) (by omega) sig a z false
+            ⟨r.1, glides_step h rfl hq (fun _ => by simp [see, Stop.mode, byte_eq h, show isWs d[i] = true from h4]) r.2⟩
+          else if h5 : isIdent b = true then
+            let r := glide L t words hw d m nl hole o c ok (i + 1) (by omega) b (if w = true then a else i) (i + 1) true
+            ⟨r.1, glides_step h rfl hq (fun _ => by simp [see, Stop.mode, byte_eq h, show isWs d[i] = false by simpa using h4, show isIdent d[i] = true from h5, b]; grind) r.2⟩
+          else
+            let r := glide L t words hw d m nl hole o c ok (i + 1) (by omega) b 0 0 false
+            ⟨r.1, glides_step h rfl hq (fun _ => by simp [see, Stop.mode, byte_eq h, show isWs d[i] = false by simpa using h4, show isIdent d[i] = false by simpa using h5, b]) r.2⟩
+        else
+          let r := glide L t words hw d m nl hole o c ok (i + 1) (by omega) sig a z w
+          ⟨r.1, glides_step h rfl hq (fun hh => absurd (hw.trans hh) hx) r.2⟩
+    else ⟨_, glides_refl⟩
+  else ⟨_, glides_refl⟩
+termination_by d.size - i
+
+def coast (L : Spec) (t : {t : ByteArray // ∀ b : UInt8, byte t b.toNat = 0 → hot L b = false}) (words : Bool)
+    (hw : words = usesWords L) (d : ByteArray) (i : Nat) (m : Mode) :
+    {s // Glides L d m ⟨i, m.sig, m.wordFrom, m.wordTo, m.inWord⟩ s} :=
+  if h0 : i ≠ 0 ∧ m.recipe = false ∧ (!L.php || m.php) = true then
+    glide L t words hw d m m.yblk.isNone (!m.ip.isEmpty) ((m.ip.head?.map (·.2.ob)).getD 0) ((m.ip.head?.map (·.2.cb)).getD 0)
+      (fun j b g0 g1 g2 g3 => ⟨g0, h0.2.1, fun hp => by simpa [hp] using h0.2.2, t.2 b g1, fun e => by simpa using g2 e, fun q hq => by
+        cases hm : m.ip with
+        | nil => simp [hm] at hq
+        | cons x xs => simp only [hm, List.head?_cons, Option.some.injEq] at hq; subst hq; simpa [hm] using g3 (by simp [hm])⟩)
+      i h0.1 m.sig m.wordFrom m.wordTo m.inWord
+  else ⟨_, glides_refl⟩
+
+theorem foldl_still {α β : Type} (a : α) (l : List β) : l.foldl (fun x _ => x) a = a := by induction l <;> simp_all
+
+@[specialize f g] def readFrom {α : Type} (f : α → Piece → α) (g : α → Nat → Nat → α)
+    (hg : ∀ a i j, i ≤ j → g a i j = (codes i j).foldl f a) (L : Spec)
     (hots : {t : ByteArray // ∀ b : UInt8, byte t b.toNat = 0 → hot L b = false})
     (words : Bool) (hw : words = usesWords L) (d : ByteArray) (i : Nat) (m : Mode) (a : α) :
     {r // ∀ m', Same L m m' → ∃ ps, Reads L d i m' ps ∧ r = ps.foldl f a} :=
   if h : i < d.size then
-    let q := quiet L hots m i d[i]
-    if hq : q.1 = true then
-      let n := step L words hw d m (code (i + 1)) i (i + 1)
-      let r := readFrom f L hots words hw d (i + 1) n.1 (f a ⟨.code, i, i + 1⟩)
+    let ⟨s, hc⟩ := coast L hots words hw d i m
+    if hs : i < s.at_ then
+      let r := readFrom f g hg L hots words hw d s.at_ (s.mode m) (g a i s.at_)
       ⟨r.1, fun m' hm => by
-        obtain ⟨ps, h1, h2⟩ := r.2 _ (n.2 m' hm)
-        have hc := quiet_code (d := d) (by rw [byte_eq h]; exact q.2 hq)
-        simp only [same_rules hm] at hc
-        exact ⟨_, .piece h hc (by simp only [code]; omega) h1, h2⟩⟩
+        obtain ⟨n, h1, h2⟩ := hc.2 m' hm
+        obtain ⟨ps, h3, h4⟩ := r.2 n h1
+        exact ⟨_, h2 ps h3, by rw [h4, hg _ _ _ hc.1, List.foldl_append]⟩⟩
     else
       let t := token L d i m
       let j := min (max t.1.stop (i + 1)) d.size
       let n := step L words hw d m t.1 i j
-      let r := readFrom f L hots words hw d j n.1 (f a ⟨t.1.kind, i, j⟩)
+      let r := readFrom f g hg L hots words hw d j n.1 (f a ⟨t.1.kind, i, j⟩)
       ⟨r.1, fun m' hm => by
         obtain ⟨ps, h1, h2⟩ := r.2 _ (n.2 m' hm)
         have hc : FirstRule i (rules L d i m) t.1 := t.2
@@ -213,7 +278,8 @@ def comments (ps : List Piece) : List (Nat × Nat) := (ps.filter (·.kind = .com
 
 def scanWith (L : Spec) (hots : {t : ByteArray // ∀ b : UInt8, byte t b.toNat = 0 → hot L b = false}) (d : ByteArray) :
     {a : Array (Nat × Nat) // ∃ ps, Reading L d ps ∧ a.toList = comments ps} :=
-  let r := readFrom (fun a p => if p.kind = .com then a.push (p.start, p.stop) else a) L hots (usesWords L) rfl d 0 {} #[]
+  let r := readFrom (fun a p => if p.kind = .com then a.push (p.start, p.stop) else a) (fun a _ _ => a)
+    (fun a i j _ => by simp [codes, List.foldl_map, foldl_still]) L hots (usesWords L) rfl d 0 {} #[]
   ⟨r.1, by
     obtain ⟨ps, h1, h2⟩ := r.2 {} ⟨rfl, rfl, rfl, rfl, fun _ => rfl⟩
     refine ⟨ps, h1, ?_⟩
@@ -235,10 +301,20 @@ def pushMany (n : Nat) (b : UInt8) (a : ByteArray) : {r : ByteArray // r.data.to
     let r := pushMany n b (a.push b)
     ⟨r.1, by rw [r.2]; simp [List.replicate_succ]⟩
 
+theorem pushes_codes (k : Kind) (a : ByteArray) (i j : Nat) (h : i ≤ j) : (pushMany (j - i) (if .code = k then 1 else 0) a).1 =
+    (codes i j).foldl (fun a p => (pushMany (p.stop - p.start) (if p.kind = k then 1 else 0) a).1) a := by
+  by_cases e : i = j
+  · subst e; rw [Nat.sub_self]; simp [codes]; rfl
+  · rw [codes_cons (by omega), List.foldl_cons, ← pushes_codes k _ (i + 1) j (by omega), show j - i = (j - (i + 1)) + 1 by omega]
+    show _ = (pushMany _ _ (pushMany (i + 1 - i) _ a).1).1
+    rw [show i + 1 - i = 1 by omega]; rfl
+termination_by j - i
+
 def marks (k : Kind) (ps : List Piece) : Bytes := ps.flatMap fun p => List.replicate (p.stop - p.start) (if p.kind = k then 1 else 0)
 
 def kindMask (k : Kind) (L : Spec) (d : ByteArray) : {a : ByteArray // ∃ ps, Reading L d ps ∧ a.data.toList = marks k ps} :=
-  let r := readFrom (fun a p => (pushMany (p.stop - p.start) (if p.kind = k then 1 else 0) a).1) L (hotTable L) (usesWords L) rfl d 0 {}
+  let r := readFrom (fun a p => (pushMany (p.stop - p.start) (if p.kind = k then 1 else 0) a).1)
+    (fun a i j => (pushMany (j - i) (if .code = k then 1 else 0) a).1) (pushes_codes k) L (hotTable L) (usesWords L) rfl d 0 {}
     (ByteArray.emptyWithCapacity d.size)
   ⟨r.1, by
     obtain ⟨ps, h1, h2⟩ := r.2 {} ⟨rfl, rfl, rfl, rfl, fun _ => rfl⟩
