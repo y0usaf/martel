@@ -98,6 +98,11 @@ def pathCall (path : String) (call : USize → BaseIO USize) : IO USize := withP
 def pathReachable (path : String) : IO Bool := do
   pure ((← pathCall path fun p => Posix.syscall6 21 p 0 0 0 0 0) == 0)
 
+def isFifo (path : String) : IO Bool := withPage fun page => do
+  let got ← pathCall path fun p => Posix.syscall6 4 p page 0 0 0 0
+  if got != 0 then pure false
+  else pure ((← peek page 32).get! 25 &&& 0xF0 == 0x10)
+
 def chdir (path : String) : IO Bool := do
   pure ((← pathCall path fun p => Posix.syscall6 80 p 0 0 0 0 0) == 0)
 

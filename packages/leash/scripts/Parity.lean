@@ -123,7 +123,7 @@ def fixtures (dir : System.FilePath) : IO Unit := do
   IO.FS.writeFile (dir / "three") "1\n2\n3\n"
 
 def runner : String :=
-  "cd \"$1\" && { timeout -k 1 15 env --default-signal=INT,QUIT,PIPE LC_ALL=C.UTF-8 \"$2\" -c \"$3\" 2>err </dev/null; echo $? >rc; } | head -c 4000000 >stdout"
+  "cd \"$1\" && { timeout -k 1 30 env --default-signal=INT,QUIT,PIPE LC_ALL=C.UTF-8 \"$2\" -c \"$3\" 2>err </dev/null; echo $? >rc; } | head -c 4000000 >stdout"
 
 def observe (base : System.FilePath) (shell script : String) : IO (ByteArray × String × ByteArray) := do
   let dir := base / "w"
@@ -288,6 +288,15 @@ def lateCheck (shell : String) (base : System.FilePath) : IO Bool := do
   let out ← child.stdout.readToEnd
   let _ ← child.wait
   pure ((out.splitOn "\"stdout\":\"late\\nnow\\n\"").length == 2 && (out.splitOn "nosuchcmd: not found").length == 2)
+
+def drainCheck (shell : String) (base : System.FilePath) : IO Bool := do
+  let script := "{ echo '{\"code\":\"{ echo e >&2; } 2> >(sleep 0.1; sed s/^/late:/ >&2); seq 3 | tee >(sleep 0.1; wc -l) >/dev/null\"}'; echo '{\"code\":\"true > >(sleep 3); head -n 1 <(yes)\"}'; echo '{\"code\":\"echo now\"}'; } | timeout -s KILL 8 \"$2\" --repl --json"
+  let child ← IO.Process.spawn {
+    cmd := "sh", args := #["-c", script, "_", base.toString, shell], stdout := .piped }
+  let replies := (← child.stdout.readToEnd).splitOn "\n"
+  let _ ← child.wait
+  let has := fun (i : Nat) (text : String) => ((replies.getD i "").splitOn text).length == 2
+  pure (has 0 "late:e\\n" && has 0 "\"stdout\":\"3\\n\"" && has 1 "\"stdout\":\"y\\n\"" && has 2 "\"stdout\":\"now\\n\"")
 
 def hashCases : List (String × String) :=
   [ ("hash in substitution", "f=p/x; set -- a b; echo $(echo ${f#p/} ${f##*/} ${#f} $# x#y ${f/#p/q} $((16#ff)) a\\ #b)"),
@@ -673,7 +682,7 @@ def readSignalCases : List (String × String) :=
     ("read signal: h fn2", "trap 'echo bye $?' EXIT; mkfifo p; exec 3<>p; (sleep 0.3; kill -TERM $$) & f() { (exit 7); read x <&3; }; f; echo r $?"),
     ("read signal: i if", "trap 'echo bye $?' EXIT; mkfifo p; exec 3<>p; (sleep 0.3; kill -TERM $$) & if (exit 7); read x <&3; then :; fi; echo r $?"),
     ("read signal: k trap procsub", "trap 'echo t $?' TERM; (sleep 0.3; kill -TERM $$) & cat < <(sleep 0.6; echo q); echo r $?"),
-    ("read signal: p4", "trap 'echo t' TERM; read x < <(echo q; kill -TERM $$; sleep 0.2); echo $x; kill -TERM $$; echo r"),
+    ("read signal: p4", "trap 'echo t' TERM; read x < <(kill -TERM $$; sleep 0.2; echo q); echo $x; kill -TERM $$; echo r"),
     ("read signal: p5", "trap 'echo t' TERM; (sleep 0.3; kill -TERM $$) & read x < <(sleep 0.6; echo q); echo r $x") ]
 
 def errexitCases : List (String × String) :=
@@ -687,7 +696,58 @@ def errexitCases : List (String × String) :=
     ("set -eu: without errexit", "set -u; echo $1"),
     ("set -eu: named in a script and on stdin", "cat > s <<'END_S'\nset -eu; echo $nope\nEND_S\nb=$(readlink /proc/$$/exe); $b ./s; echo $?; $b < s; echo $?") ]
 
-def allCases : List (String × String) := cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases ++ appendCases ++ exitTrapCases ++ arithErrorCases ++ modeCases ++ timeCases ++ processCases ++ quitCases ++ nameCases ++ printfCases ++ quoteCases ++ allexportCases ++ subscriptCases ++ smallCases ++ readSignalCases ++ errexitCases
+def eachMode (script : String) : String :=
+  "cat > s <<'END_S'\n" ++ script ++ "\nEND_S\nb=$(readlink /proc/$$/exe); " ++
+    "timeout -s KILL 8 $b -c \"$(cat s)\"; echo c $?; timeout -s KILL 8 $b ./s; echo f $?; timeout -s KILL 8 $b < s; echo i $?"
+
+def procSubCases : List (String × String) :=
+  [ ("process substitution: endless loop", "head -n 1 <(while :; do echo y; done); echo $?"),
+    ("process substitution: endless program", "head -n 1 <(yes); echo $?; sleep 0.4; ps -A -o args= | grep -cx 'yes'"),
+    ("process substitution: last command", "head -n 1 <(yes last)"),
+    ("process substitution: follows a file", "echo a > log; head -n 1 <(tail -f log); echo $?"),
+    ("process substitution: read with a timeout", "read -t 1 x < <(sleep 3); echo $?; read -t 0.3 x < <(printf ab; sleep 1); echo \"$? $x\""),
+    ("process substitution: read timeout forms", "echo a | { sleep 0.1; read -t 0 x; echo \"$? [$x]\"; read x; echo $x; }; sleep 0.4 | { read -t 0 x; echo $?; }; for t in abc -1 1.5x; do read -t $t x <<< a; echo $?; done 2>/dev/null; read -t1 x <<< a; echo $x; read -rt .5 x <<< b; echo $x; while read -t 0.3 l; do echo $l; done < <(echo a; sleep 0.1; echo b; sleep 1; echo c)"),
+    ("process substitution: output as it is written", "while read -r a; do echo $a; [ $a = 2 ] && break; done < <(echo 1; echo 2; sleep 60)"),
+    ("process substitution: silent inner command stays", "true <(sleep 71); echo $?; ps -A -o args= | grep -cx 'sleep 71'; kill $!; wait $!; echo $?"),
+    ("process substitution: inner command after the outer", "true <(sleep 0.3; /bin/echo x; echo $? > o); sleep 0.6; cat o; true <(sleep 0.2; echo x); wait $!; echo $?"),
+    ("process substitution: no zombies", "for i in 1 2 3; do head -n 1 <(yes) > o; done; cat <(echo a); sleep 0.3; ps --ppid $$ -o stat= | grep -c Z; cat <(echo b); sh -c 'sleep 0.3; ps --ppid '$$' -o stat= | grep -c Z'"),
+    ("process substitution: no zombies while reading", "true <(sleep 0.1); (sleep 0.4; ps --ppid $$ -o stat= | grep -c Z > o) & read x < <(sleep 0.7); cat o"),
+    ("process substitution: output side", "echo hi > >(cat); wait $!; echo $?; tee >(cat > o; echo end >> o) > /dev/null <<< x; sleep 0.3; cat o; echo hi | tee >(cat > a) >(cat > b) > /dev/null; sleep 0.3; cat a b"),
+    ("process substitution: output side is not waited for", "echo a > >(sleep 72); echo $?; ps -A -o args= | grep -cx 'sleep 72'; kill $!"),
+    ("process substitution: output reader ends early", "seq 100000 > >(true); echo $?; yes > >(head -n 1); echo $?"),
+    ("process substitution: builtin output reader ends early", "while echo a; do :; done > >(head -n 1); echo after"),
+    ("process substitution: output through exec", "exec 3> >(cat > o); echo a >&3; echo b >&3; exec 3>&-; wait $!; echo $?; cat o; exec > >(sed s/^/x/); echo c; exec >&2; wait $!"),
+    ("process substitution: several endless", "paste <(yes a) <(yes b) <(yes c) | head -n 2; sleep 0.4; ps -A -o args= | grep -cx 'yes [abc]'"),
+    ("process substitution: nested endless", "head -n 1 <(cat <(yes deep)); sleep 0.4; ps -A -o args= | grep -cx 'yes deep'"),
+    ("process substitution: loop leaves early", "while read -r a; do echo $a; break; done < <(yes q); f() { while read a; do return 5; done < <(yes q); }; f; echo $?; sleep 0.4; ps -A -o args= | grep -cx 'yes q'"),
+    ("process substitution: redirected bodies", "for i in 1 2; do read a; echo $a; done < <(yes q); { read a; read b; echo $a $b; } < <(yes q); (read a; echo $a) < <(yes q); if read a; then echo $a; fi < <(yes q)"),
+    ("process substitution: mapfile stops", "mapfile -n 2 -t a < <(yes); echo ${#a[@]}"),
+    ("process substitution: function path read on", "f() { read -r x < \"$1\"; read -r y < \"$1\"; echo $x $y; cat \"$1\"; }; f <(seq 4); sh -c 'read a < \"$0\"; read b < \"$0\"; echo $a $b' <(seq 2); p() { cat $1 $1; }; p <(echo once)"),
+    ("process substitution: function outer", "f() { head -n 1 \"$1\"; echo more; }; f <(yes); echo $?; g() { cat <(cat $1); (cat $2) | tr a b; }; g <(echo a) <(echo a)"),
+    ("process substitution: path", "echo <(true); echo <(true) <(true); echo >(true); echo a<(true)b; case <(true) in /dev/fd/*) echo dev;; esac; [ -p <(true) ]; echo $?"),
+    ("process substitution: path in tests", "[[ -e <(true) ]]; echo $?; [[ <(true) == /dev/fd/* ]]; echo $?; [[ -p <(true) ]]; echo $?; [[ -p lines || -p nope ]]; echo $?; [[ a < b ]]; echo $?"),
+    ("process substitution: path ends with an assignment", "x=<(echo a); cat $x 2>/dev/null; echo $?; a=(<(echo a) <(echo b)); cat \"${a[@]}\" 2>/dev/null; echo $?"),
+    ("process substitution: for words", "for p in <(echo a) <(echo b); do cat $p; done; ls -l /proc/self/fd | awk '$9>9' | wc -l"),
+    ("process substitution: exec input", "exec 3< <(yes e); read -r a <&3; echo $a; exec 3<&-; sleep 0.4; ps -A -o args= | grep -cx 'yes e'"),
+    ("process substitution: pipeline", "cat <(yes p) | head -n 1; set -o pipefail; cat <(yes p) | head -n 1; echo $?; sleep 0.4; ps -A -o args= | grep -cx 'yes p'"),
+    ("process substitution: background", "head -n 1 <(yes b) & wait $!; echo $?; sleep 0.4; ps -A -o args= | grep -cx 'yes b'"),
+    ("process substitution: background kill", "cat <(sleep 73) & sleep 0.2; kill $!; wait $!; echo $?; ps -A -o args= | grep -c '^cat /dev/fd'; kill $(ps -A -o pid=,args= | awk '/ sleep 73$/{print $1}')"),
+    ("process substitution: last process id", "a=$!; true <(true); [ \"$a\" = \"$!\" ]; echo $?; read x < <(echo $BASHPID); [ $x = $! ]; echo $?; cat <(echo $BASHPID > a) <(echo $BASHPID > b); [ $! = $(cat b) ]; echo $?"),
+    ("process substitution: wait status", "cat <(echo a; exit 7); wait $!; echo $?; sleep 0.2; wait $!; echo $?; true <(exit 5); p=$!; true <(exit 6); wait $p; echo $?; wait $!; echo $?; wait; wait $! 2>/dev/null; echo $?"),
+    ("process substitution: wait for the last one", "true <(sleep 74) <(sleep 0.2); wait; echo $?; ps -A -o args= | grep -cx 'sleep 74'; true <(sleep 0.2; exit 4); wait -n; echo $?; true <(sleep 0.2); jobs | wc -l; kill $(ps -A -o pid=,args= | awk '/ sleep 74$/{print $1}')"),
+    ("process substitution: subshell status", "(true <(exit 3); wait $!; echo $?); f() { true <(exit 4); }; f; wait $!; echo $?; (echo a > >(sleep 0.1; cat); wait; echo w)"),
+    ("process substitution: errexit", "set -e; read x < <(echo a; exit 3); echo $x; true <(exit 3); wait $!; echo no"),
+    ("process substitution: substitution", "x=$(head -n 1 <(yes s)); echo $x; x=$(true <(sleep 75)); echo \"[$x]\"; kill $(ps -A -o pid=,args= | awk '/ sleep 75$/{print $1}'); x=$(echo hi > >(sleep 0.2; cat)); echo \"[$x]\"; sleep 0.4; ps -A -o args= | grep -cx 'yes s'"),
+    ("process substitution: large output", "cat <(seq 200000) | tail -n 1; f() { wc -c < $1; }; f <(head -c 5000000 /dev/zero); true <(head -c 1000000 /dev/zero; echo $? > o); sleep 0.3; cat o; seq 100000 > >(wc -l > o); wait $!; cat o"),
+    ("process substitution: inner signals", "cat <(grep SigIgn /proc/self/status | cut -c 20-); true <(sleep 76); sleep 0.1; kill -INT $!; sleep 0.1; kill $!; wait $!; echo $?"),
+    ("process substitution: failures leave nothing", "nocmd <(yes n) 2>/dev/null; echo $?; cat <(yes n) < /nonexistent 2>/dev/null; echo $?; sleep 0.4; ps -A -o args= | grep -cx 'yes n'"),
+    ("process substitution: descriptors in other commands", "cat <(echo a); ls -l /proc/self/fd | awk '$9>9' | wc -l; exec 3< <(sleep 0.2); ls -l /proc/self/fd | awk '$9>9' | wc -l"),
+    ("process substitution: many at once", "cat <(echo 1) <(echo 2) <(echo 3) <(echo 4) <(echo 5) <(echo 6) <(echo 7) <(echo 8) <(echo 9) <(echo 10) <(echo 11) <(echo 12) <(echo 13) <(echo 14) <(echo 15) <(echo 16) <(echo 17) <(echo 18) <(echo 19) <(echo 20) <(echo 21) <(echo 22) <(echo 23) <(echo 24) <(echo 25) <(echo 26) <(echo 27) <(echo 28) <(echo 29) <(echo 30) <(echo 31) <(echo 32) <(echo 33) <(echo 34) <(echo 35) <(echo 36) <(echo 37) <(echo 38) <(echo 39) <(echo 40) <(echo 41) <(echo 42) <(echo 43) <(echo 44) <(echo 45) <(echo 46) <(echo 47) <(echo 48) <(echo 49) <(echo 50) <(echo 51) <(echo 52) <(echo 53) <(echo 54) <(echo 55) <(echo 56) <(echo 57) <(echo 58) <(echo 59) <(echo 60) <(echo 61) <(echo 62) <(echo 63) <(echo 64) <(echo 65) <(echo 66) <(echo 67) <(echo 68) <(echo 69) <(echo 70) | wc -l"),
+    ("process substitution: loop of 2,000", "n=$(ls /proc/$$/fd | wc -l); i=0; while [ $i -lt 2000 ]; do read x < <(echo $i); echo $i > >(read y); i=$((i+1)); done; echo $x; [ $(ls /proc/$$/fd | wc -l) = $n ]; echo $?; sleep 0.3; ps --ppid $$ -o stat= | grep -c Z"),
+    ("process substitution: exit trap", "trap \"head -n 1 <(yes)\" EXIT; echo a"),
+    ("process substitution: exit inside", "while read a; do echo $a; exit 6; done < <(yes x)") ]
+
+def allCases : List (String × String) := cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases ++ appendCases ++ exitTrapCases ++ arithErrorCases ++ modeCases ++ timeCases ++ processCases ++ quitCases ++ nameCases ++ printfCases ++ quoteCases ++ allexportCases ++ subscriptCases ++ smallCases ++ readSignalCases ++ errexitCases ++ procSubCases.map (fun (name, script) => (name, eachMode script))
 
 def interruptCases : List (String × String × String) :=
   [ ("external command", "sleep @", "130"),
@@ -707,6 +767,10 @@ def interruptCases : List (String × String × String) :=
     ("here string", "cat <<<\"$(sleep @)\"; touch late", "130"),
     ("program that handles it", "sh -c 'trap \"exit 7\" INT; while :; do sleep 0.1; done'", "7"),
     ("trap", "trap 'echo T >>out' INT; x=$(sleep @)", "T 130"),
+    ("endless process substitution", "cat <(yes) >/dev/null; touch late", "130"),
+    ("loop over a process substitution", "while read v; do :; done < <(yes); touch late", "130"),
+    ("read from a process substitution", "read v < <(sleep @); touch late", "130"),
+    ("output process substitution", "sleep @ > >(cat); touch late", "130"),
     ("half-typed line", "true\rtouch late", "130") ]
 
 def interruptCheck (shell : String) (base : System.FilePath) (n : Nat) (cmd key want : String) :
@@ -779,6 +843,9 @@ def main (args : List String) : IO UInt32 := do
     if !(← lateCheck leash base) then
       failed := failed + 1
       IO.println "FAIL repl json late job output"
+    if !(← drainCheck leash base) then
+      failed := failed + 1
+      IO.println "FAIL repl json process substitution output"
     for (name, run, want) in sessionModes do
       if !(← sessionCheck leash base run want) then
         failed := failed + 1
@@ -788,6 +855,6 @@ def main (args : List String) : IO UInt32 := do
       IO.println s!"FAIL {name}"
   finally
     IO.FS.removeDirAll base
-  let total := allCases.length + 3 + reapModes.length + jobModes.length + sessionModes.length + keyCases.length
+  let total := allCases.length + 4 + reapModes.length + jobModes.length + sessionModes.length + keyCases.length
   IO.println s!"parity: {total - failed}/{total} passed"
   pure (if failed == 0 then 0 else 1)

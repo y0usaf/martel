@@ -1158,12 +1158,13 @@ def evalTestUnary (s : ReplState) (op arg : String) : IO (Option Bool) := do
   match op with
   | "-z" => pure (some arg.isEmpty)
   | "-n" => pure (some (!arg.isEmpty))
-  | "-e" | "-f" | "-d" | "-s" | "-L" | "-h" =>
+  | "-e" | "-f" | "-d" | "-s" | "-L" | "-h" | "-p" =>
     match ← resolveSandboxPath s arg with
     | .error _ => pure (some false)
     | .ok full =>
       let fp := System.FilePath.mk full
       match op with
+      | "-p" => pure (some (← isFifo full))
       | "-e" => pure (some (← fp.pathExists))
       | "-f" =>
         try
@@ -2912,10 +2913,30 @@ def ownProcess (s : ReplState) : IO ReplState := do
   let _ ← syncSignals s { s with traps := [] }
   throw (IO.userError s!"{leftMark}{code}")
 
+def settleDrains (known : List Nat) (deadline : Nat) (s : ReplState) : IO ReplState := do
+  let mut st := s
+  repeat
+    let pids := (st.jobs.filter (fun j => j.drains && !known.contains j.pid)).flatMap pendingMembers
+    match ← watchFds pids with
+    | [] => break
+    | fd :: rest =>
+      let woken ← awaitWithin (some deadline) fd 0 rest
+      for own in fd :: rest do closeFd own
+      st ← settleJobs st
+      if !woken then break
+  pure st
+
+def drainGrace : Nat := 500000000
+
+def finishDrains (known : List Nat) (s : ReplState) : IO ReplState := do
+  if s.x.replies && s.jobs.any (·.drains) then settleDrains known ((← IO.monoNanosNow) + drainGrace) s
+  else pure s
+
 def leaveProcess (r : ReplState × EvalResult) : IO Unit := do
   let (s, res) := r
   writeErr (encode res.stderr)
   writeOut (encode res.stdout)
+  let _ ← finishDrains [] s
   if s.x.session == .command && (s.x.abort == some 130 || (← pendingSignal (readMask s)).isSome) then dieInterrupted
   let _ ← Posix.syscall6 231 (USize.ofNat (res.exitCode % 256).toNat) 0 0 0 0 0
 
@@ -2962,7 +2983,8 @@ def forkStages (run : ReplState → SCmd → IO (ReplState × EvalResult)) (ente
         x.direct := if opensSubshell stage then 1 else 0
         x.execTail := stage matches .simple _ _ _
         x.jobStdin := stageStdin s prev.isSome stage }
-      let (_, res) ← runExitTrap run (landed (← run start stage))
+      let (ended, res) ← runExitTrap run (landed (← run start stage))
+      let _ ← finishDrains [] ended
       pure res.exitCode
     if let some fd := prev then closeFd fd
     if let some p := link then closeFd p.wr
@@ -3152,14 +3174,15 @@ def startProcSub (body trap : ReplState → SCmd → IO (ReplState × EvalResult
             x.shared := false, x.quitOff := false, x.holdTraps := false, x.ignored := none
             x.direct := if opensSubshell cmd then 1 else 0
             x.execTail := cmd matches .simple _ _ _ }
-          let (_, res) ← runExitTrap trap (landed (← body start cmd))
+          let (ended, res) ← runExitTrap trap (landed (← body start cmd))
+          let _ ← finishDrains [] ended
           pure res.exitCode
       catch e =>
         closeFd kept
         closeFd given
         throw e
     closeFd given
-    pure (addProcSub s pid.toNat, ← exposeFd kept)
+    pure (addProcSub s pid.toNat !reads, ← exposeFd kept)
   finally
     for (_, own) in outs do closeFd own
 
@@ -5578,7 +5601,7 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
                         else ""
                       let before ← psRef.get
                       let (sR, rrRes) ← applyRedirsFuel f cur redirs saved (some psRef)
-                      let tail := tail && (s.x.jobPid != 0 || (← psRef.get).isEmpty)
+                      let tail := tail && ((s.x.jobPid != 0 && !(cur.x.replies && sR.jobs.any (·.drains))) || (← psRef.get).isEmpty)
                       closeRedirSubs psRef redirs before
                       match rrRes with
                       | .error e =>
@@ -5815,17 +5838,20 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
 
 end
 
-def captureSession (s : ReplState) (act : IO (ReplState × EvalResult)) : IO (ReplState × EvalResult) := do
-  let ((s', res), out, err, tails) ← capture s.x.tails act
-  pure ({ s' with x.tails := tails }, { res with stdout := decode out ++ res.stdout, stderr := decode err ++ res.stderr })
+def captureSession (s : ReplState) (act : ReplState → IO (ReplState × EvalResult)) : IO (ReplState × EvalResult) := do
+  let known := s.jobs.map (·.pid)
+  let ((s', res), out, err, tails) ← capture s.x.tails do
+    let (after, res) ← act { s with x.replies := !s.interactiveTty && !s.x.hooks }
+    pure (← finishDrains known after, res)
+  pure ({ s' with x.tails := tails, x.replies := s.x.replies }, { res with stdout := decode out ++ res.stdout, stderr := decode err ++ res.stderr })
 
 def evalArgv (s : ReplState) (cmdEnv : List (String × String))
     (argv : List String) (stdinOpt : Option String) : IO (ReplState × EvalResult) :=
-  captureSession s (settleFault <$> evalArgvFuel defaultEvalFuel s cmdEnv argv stdinOpt)
+  captureSession s fun s => settleFault <$> evalArgvFuel defaultEvalFuel s cmdEnv argv stdinOpt
 
 def evalSource (s : ReplState) (path : String) (args : List String)
     (stdinOpt : Option String) : IO (ReplState × EvalResult) :=
-  captureSession s (evalSourceFuel defaultEvalFuel s path args stdinOpt)
+  captureSession s fun s => evalSourceFuel defaultEvalFuel s path args stdinOpt
 
 def evalSCmd (s : ReplState) (cmd : SCmd) (stdinOpt : Option String) :
     IO (ReplState × EvalResult) :=
@@ -5882,7 +5908,7 @@ def evalInputDirect (s : ReplState) (input : String) (forceReset : Bool := false
 
 def evalInput (s : ReplState) (input : String) (forceReset : Bool := false)
     (recordHist : Bool := true) (keepAlive : Bool := false) : IO (ReplState × EvalResult) :=
-  captureSession s (evalInputDirect s input forceReset recordHist keepAlive)
+  captureSession s fun s => evalInputDirect s input forceReset recordHist keepAlive
 
 def dropMask (s : ReplState) : Nat := if ((trapSignals s).lookup 15).isSome then 0 else signalBit 15
 

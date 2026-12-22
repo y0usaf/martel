@@ -147,7 +147,7 @@ def runJsonLoop (initState : ReplState) : IO UInt32 := do
       stdout.flush
     | .ok req =>
       let (nextState, ran) ← evalInput state req.code req.reset true true
-      let (nextState, res) ← if ran.shouldExit then captureSession nextState (leaveShell (nextState, ran)) else pure (nextState, ran)
+      let (nextState, res) ← if ran.shouldExit then captureSession nextState (fun st => leaveShell (st, ran)) else pure (nextState, ran)
       state := nextState
       let t1 ← IO.monoMsNow
       let resp : WireResp := {
@@ -164,7 +164,7 @@ def runJsonLoop (initState : ReplState) : IO UInt32 := do
       if res.shouldExit then
         let code := if res.exitCode < 0 then 1 else res.exitCode.toNat
         return code.toUInt32
-  let (_, res) ← captureSession state (leaveShell (state, { okRes with exitCode := state.lastExit }))
+  let (_, res) ← captureSession state (fun st => leaveShell (st, { okRes with exitCode := state.lastExit }))
   writeErr (encode (res.stdout ++ res.stderr))
   pure 0
 
