@@ -21,7 +21,7 @@ def frozenFiles : Array FrozenFile := #[
   ⟨"Martel.RegAlloc", "Martel/RegAlloc.lean",
     "5f9c24235891f7e881918da115532d5f6c40bc064e78238fd6823b1df09b527d"⟩,
   ⟨"Martel.RegCheck", "Martel/RegCheck.lean",
-    "f145ee8f04fbb754be63c8a410c3db230005d703d69403d2886354849944a3d3"⟩,
+    "7ceb40c69b8cb2d9b5182836891fe056ba9bf3b36a6c4e1f56f0d91da55b2025"⟩,
   ⟨"Martel.Semantics.Base", "Martel/Semantics/Base.lean",
     "1634a513c40612aa818c5c38e90af83de6a642a1b3060ee86b6b5e48ec103f68"⟩,
   ⟨"Martel.Semantics.Instr", "Martel/Semantics/Instr.lean",

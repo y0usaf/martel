@@ -94,7 +94,9 @@ def mergeGo (a : Owners) (i : Nat) (o : Owners) : Owners :=
 def ownersBeforeControl (cx : CheckCtx) (cert : Array Owners) (inst : Inst) (o : Owners) : Owners :=
   match inst with
   | .jmp t => arrGetD cert t.toNat #[]
-  | .branchICmp _ _ _ t | .branchICmpImm _ _ _ t | .branchTestImm _ _ _ t => mergeGo (arrGetD cert t.toNat #[1]) 0 o
+  | .branchICmp _ _ _ t | .branchICmpImm _ _ _ t | .branchTestImm _ _ _ t =>
+    let a := arrGetD cert t.toNat #[]
+    if a.size == o.size then mergeGo a 0 o else rejectOwners o
   | .ret _ | .tailCall .. => cx.empty
   | _ => o
 
@@ -202,7 +204,7 @@ def checkCtx (rc : Option RtStubs) (func : IrFunc) (a : Allocation) : CheckCtx :
 def checkAllocation (rc : Option RtStubs) (func : IrFunc) (a : Allocation) : Bool :=
   let cx := checkCtx rc func a
   let cert := solveOwners cx func.insts a.maxLbl
-  a.locs.size == func.nVRegs && distinctGprs a.usedCalleeGprs.toList &&
+  func.nVRegs < 4294967296 && a.locs.size == func.nVRegs && distinctGprs a.usedCalleeGprs.toList &&
     !(a.needsFp func && a.usedCalleeGprs.contains 5) &&
     !rejected (paramsDisjoint cx.cells func.params.toList (ownersAtEntry cx cert func.insts func.insts.size cx.empty))
 
