@@ -132,7 +132,7 @@ lake env lean --run packages/leash/scripts/Parity.lean /path/to/leash
 lake env lean --run packages/leash/scripts/WordCompare.lean /path/to/leash bash /tmp 40000 1
 ```
 
-About 1 word in 500 still differs, with or without `blanks`. The kinds seen:
+About 1 word in 250 still differs, or 1 in 550 with `blanks`. The kinds seen:
 
 - **A list inside a default:** when an unquoted default or alternative contains `$@` or an array, Bash drops separators at its edges (`${v:+"$@" }c` joins `c` to the last argument), and with an unusual `IFS` it may not split the rest. `leash` splits it like any other default.
 - **An unquoted list that starts with a blank, with `IFS` holding both blanks and other characters:** Bash counts the blank and the separator after it as one, although it gives an empty argument for the same text in a plain variable. `leash` gives the empty argument for both.
