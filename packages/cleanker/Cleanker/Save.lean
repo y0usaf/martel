@@ -612,21 +612,21 @@ theorem every_call_stays_sound {jobs : List Job} (w : World jobs) (k : Nat) (d :
            repeat' split
            all_goals rfl)
 
-theorem distinct_places {jobs : List Job} (h : Distinct jobs) : ∀ a ∈ jobs, ∀ b ∈ jobs,
-    a.place ≠ b.spare ∧ (a.place = b.place → a = b) := by
+theorem distinct_places {jobs : List Job} (h : Distinct jobs) : jobs.Nodup ∧ ∀ a ∈ jobs, ∀ b ∈ jobs,
+    a.place ≠ b.spare ∧ (a.place = b.place → a = b) ∧ (a.spare = b.spare → a = b) := by
   induction jobs with
-  | nil => intro a ha; cases ha
+  | nil => exact ⟨.nil, fun a ha => nomatch ha⟩
   | cons j js ih =>
     unfold Distinct at h ih
     simp only [List.flatMap_cons, List.cons_append, List.nil_append, List.nodup_cons, List.mem_cons, List.mem_flatMap,
       List.not_mem_nil, or_false, not_or, not_exists, not_and] at h
     obtain ⟨⟨h1, h2⟩, h3, h4⟩ := h
-    intro a ha b hb
+    refine ⟨List.nodup_cons.2 ⟨fun g => (h2 j g).1 rfl, (ih h4).1⟩, fun a ha b hb => ?_⟩
     simp only [List.mem_cons] at ha hb
     rcases ha with rfl | ha <;> rcases hb with rfl | hb
-    · exact ⟨h1, fun _ => rfl⟩
-    · exact ⟨(h2 b hb).2, fun e => absurd e (h2 b hb).1⟩
-    · exact ⟨fun e => (h3 a ha).1 e.symm, fun e => absurd e.symm (h2 a ha).1⟩
-    · exact ih h4 a ha b hb
+    · exact ⟨h1, fun _ => rfl, fun _ => rfl⟩
+    · exact ⟨(h2 b hb).2, fun e => absurd e (h2 b hb).1, fun e => absurd e (h3 b hb).2⟩
+    · exact ⟨fun e => (h3 a ha).1 e.symm, fun e => absurd e.symm (h2 a ha).1, fun e => absurd e.symm (h3 a ha).2⟩
+    · exact (ih h4).2 a ha b hb
 
 end Cleanker.Save
