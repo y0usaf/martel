@@ -173,7 +173,7 @@ What it cannot catch:
 
 - A promise that is true but says little, or that only repeats the code. A person has to read the promises.
 - A theorem that needs so much to be true first that it never applies.
-- A listed gap whose code changed. The list holds names, not contents.
+- A listed gap whose code changed. That is allowed, but the check prints the unproven functions whose text differs from where the branch left `origin/main`, so a person can review them. It compares text only: it does not show a function whose meaning changed because of something it uses.
 - Which parsers and core logic other tools rely on, and which code handles secrets. It only recognises writing, deleting, starting programs and direct system calls.
 - Code no program reaches, bugs in Lean itself, in `martel` or in the operating system.
 - A module moved to another layer to let an import through. A person has to read changes to the layer list.
