@@ -5358,10 +5358,10 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
   | f + 1 => do
     let apart := fun (st : ReplState) =>
       match ((getShellVar st "IFS").getD " ").toList with | c :: _ => String.singleton c | [] => " "
-    let choose := fun (s : ReplState) (name : String) (key : Option String) (op : String) (arg : List SPart) (valOpt : Option String) =>
+    let choose := fun (s : ReplState) (name : String) (key : Option String) (op : String) (arg : List SPart) (valOpt : Option String) (missing : Bool) =>
       let v := valOpt.getD ""
-      let useVal := paramUseVal op valOpt
-      let expArg := expandPartsFlatFuel f s arg psRefOpt
+      let useVal := !missing
+      let expArg := expandPartsFlatFuel f s arg psRefOpt quoted
       match op with
       | ":-" | "-" => if useVal then pure (s, .ok v) else expArg
       | ":=" | "=" | ":?" | "?" => if useVal then pure (s, .ok v) else do assignTarget.instead name key op (← expArg)
@@ -5401,10 +5401,11 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
       let s := if s.x.place.on && (name == "RANDOM" || name == "SRANDOM") then getSpecialParam.roll s else s
       let s ← if s.x.shared && name == "BASHPID" then ownProcess s else pure s
       let valOpt := if s.posArgs.isEmpty && (name == "@" || name == "*") then none else lookupParamVal s name
+      let missing := if (name == "@" || name == "*") && !quoted then s.posArgs.isEmpty || (op.startsWith ":" && s.posArgs == [""]) else !paramUseVal op valOpt
       if s.nounset && valOpt.isNone && !isNounsetExempt name && !opAllowsUnset op then
         pure (s, .error s!"\x01{name}: unbound variable")
       else
-      if op == "#len" then pure (s, .ok (toString (valOpt.getD "").length)) else choose s name none op arg valOpt
+      if op == "#len" then pure (s, .ok (toString (valOpt.getD "").length)) else choose s name none op arg valOpt missing
     | .arrElem name idxPs op arg =>
       let (s1, ir) ← expandPartsFlatFuel f s idxPs psRefOpt
       match ir with
@@ -5423,7 +5424,10 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
               match sliceArray s2 spec name with
               | .error (s3, e) => pure (s3, .error e)
               | .ok (s3, vs) => pure (s3, .ok (String.intercalate (if quoted && idxStr == "@" then apart s3 else joinSep) vs))
-          | _ => choose s1 name (some idxStr) op arg (if elems.isEmpty then none else some (String.intercalate joinSep elems))
+          | _ =>
+            let valOpt := if elems.isEmpty then none else some (String.intercalate joinSep elems)
+            let missing := if !quoted then elems.isEmpty || (op.startsWith ":" && elems == [""]) else !paramUseVal op valOpt
+            choose s1 name (some idxStr) op arg valOpt missing
         else
           let er : Except Failed (ReplState × Option String) :=
             match getAssocArr s1 name with
@@ -5437,7 +5441,7 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
           | .error (s2, e) => pure (s2, .error e)
           | .ok (s2, valOpt) =>
             if s2.nounset && valOpt.isNone && !opAllowsUnset op then return (s2, .error s!"\x01{name}[{idxStr}]: unbound variable")
-            if op != ":sub" then return ← choose s2 name (some idxStr) op arg valOpt
+            if op != ":sub" then return ← choose s2 name (some idxStr) op arg valOpt (!paramUseVal op valOpt)
             let some v := valOpt | return (s2, .ok "")
             let (s3, sr) ← expandPartsFlatFuel f s2 arg psRefOpt
             match sr with
@@ -5805,7 +5809,7 @@ def expandWordFieldsFuel (fuel : Nat) (s : ReplState) (mode : WordMode) (w : SWo
             out := putAll cur out ts
           continue
         let (asked, instead) := assignTarget.orElse p
-        let (cur', r) ← expandPartFlatFuel f cur asked psRefOpt
+        let (cur', r) ← expandPartFlatFuel f cur asked psRefOpt quoted
         cur := cur'
         match r, instead with
         | .error e, _ => return (cur, .error e)
@@ -5838,7 +5842,10 @@ def expandWordFieldsFuel (fuel : Nat) (s : ReplState) (mode : WordMode) (w : SWo
               else if quoted && t.isEmpty && op == ":sub" && (lookupParamVal cur name).isSome then keep out t
               else put cur out t
             | .substr name _ => if quoted && t.isEmpty && (lookupParamVal cur name).isSome then keep out t else put cur out t
-            | .arrElem name [.lit idx] _ _ => if each idx then putAll cur out (arrayVals cur name) else put cur out t
+            | .arrElem name [.lit idx] _ _ =>
+              if each idx then putAll cur out (arrayVals cur name)
+              else if quoted && idx == "*" && t.isEmpty && !(arrayVals cur name).isEmpty then keep out ""
+              else put cur out t
             | .arrKeys name idx => if each idx then putAll cur out (arrayKeyList cur name) else put cur out t
             | _ => put cur out t
     pure (cur, .ok out)
