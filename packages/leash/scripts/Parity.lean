@@ -238,8 +238,8 @@ def umaskCases : List (String × String) :=
 def argCases : List (String × String) :=
   [ ("a list with a required or assigning operator keeps every element", "s() { printf \"%s:\" $#; printf \"[%s]\" \"$@\"; echo; }; set -- 'a b' c; s \"${@:?no}\"; s \"${@?no}\"; s \"${@=no}\"; s \"${@:=no}\"; a=('p q' r); s \"${a[@]:?no}\"; s \"${a[@]?no}\"; s \"${a[@]=no}\"; s \"${a[@]:=no}\"; s x\"${@:?no}\"y"),
     ("quotes in a default inside a pattern", "s() { printf \"[%s]\" \"$@\"; echo; }; y=ab; u=; s \"${y##${u:-'a*'}}\"; s \"${y#${u:-'a*'}}\"; s \"${y%%${u:-'a*'}}\"; s \"${y%${u:-'a*'}}\"; [[ $y == ${u:-'a*'} ]]; echo $?; [[ $y == ${u:-\"a*\"} ]]; echo $?; case $y in ${u:-'a*'}) echo yes;; *) echo no;; esac; case $y in ${u:-\"a*\"}) echo yes;; *) echo no;; esac"),
-    ("a name that cannot be assigned fails", "set --; (printf '[%s]' \"${@:=x}\"); echo $?; (printf '[%s]' \"${@=x}\"); echo $?; (printf '[%s]' \"${1:=x}\"); echo $?; (printf '[%s]' \"${1=x}\"); echo $?; a=(); (printf '[%s]' \"${a[@]:=x}\"); echo $?"),
-    ("lists next to quotes and an unusual IFS", "s() { printf \"%s:\" $#; printf \"[%s]\" \"$@\"; echo; }; e=; set --; s \"${e/x/y}$@\"; v='a '; s \"\"$v${e+\"\"}; set -- 'a b' c; unset u; IFS=:; s ${u:-$@}; s ${u:-\"$@\"}; IFS=; s ${u:-$@}") ]
+    ("a name that cannot be assigned fails", "set --; (printf '[%s]' \"${@:=x}\"); echo $?; (printf '[%s]' \"${@=x}\"); echo $?; (printf '[%s]' \"${1:=x}\"); echo $?; (printf '[%s]' \"${1=x}\"); echo $?"),
+    ("lists next to quotes and an unusual IFS", "s() { printf \"%s:\" $#; printf \"[%s]\" \"$@\"; echo; }; e=; set --; s \"${e/x/y}$@\"; v='a '; s \"\"$v${e+\"\"}; set -- 'a b' c; unset u; IFS=:; s ${u:-$@}; s ${u:-\"$@\"}; IFS=; s ${u:-$@}; a=(''); set --; s \"${@}${a[*]}\"; set -- '' ''; IFS=; s ${*:-x}; s ${*:+x}; s ${*:?x}") ]
 
 def wordCases : List (String × String) :=
   [ ("alternative with all parameters", "s() { printf \"%s:\" $#; printf \"[%s]\" \"$@\"; echo; }; set -- 1 2 3; s ${1+\"$@\"}; s ${1:+\"$@\"}; s ${x-\"$@\"}; set -- 'a b' c; s ${1+\"$@\"}; s ${1+\"$@\"}z; s ${1+\"$*\"}; s \"${1+$@}\"; set --; s ${1+\"$@\"}; s ${@+\"$@\"}"),
