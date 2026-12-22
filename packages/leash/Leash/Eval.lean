@@ -1818,7 +1818,7 @@ def intMask (s : ReplState) : Nat :=
   if s.x.session == .none || (trapSignals s).lookup 2 == some "" then 0 else signalBit 2
 
 def trappedSignal (s : ReplState) : IO (Option Nat) :=
-  let mask := if s.x.session != .none then intMask s else if s.x.holdTraps then 0 else s.x.sigMask
+  let mask := if s.x.session == .prompt then intMask s ||| (s.x.sigMask &&& (signalBit 2 ^^^ s.x.sigMask)) else if s.x.session != .none then intMask s else if s.x.holdTraps then 0 else s.x.sigMask
   if mask == 0 then pure none else pendingSignal mask
 
 def waitForJob (s : ReplState) (j : JobEntry) : IO (ReplState × Int × String × String) := do
@@ -1964,7 +1964,12 @@ def awaitForeground (s : ReplState) (pid : Nat) : IO (ReplState × EvalResult) :
   let mut st := s
   repeat
     match (find st).map (fun (j : JobEntry) => (j.status, pendingMembers j)) with
-    | some (JobStatus.running, member :: _) => st ← pollMember true st member
+    | some (JobStatus.running, member :: _) =>
+      if s.x.fatalMask == 0 then st ← pollMember true st member
+      else
+        st ← pollMember false st member
+        if (← pendingSignal s.x.fatalMask).isSome then break
+        IO.sleep 5
     | _ => break
   takeTerminal
   match find st with
@@ -2622,6 +2627,22 @@ def subTraps (s : ReplState) : ReplState :=
   { s with traps := keptTraps s, x.inner := true,
            x.shownTraps := if s.x.shownTraps.isEmpty then s.traps else s.x.shownTraps }
 
+def promptBlocked : Nat := [2, 3, 15, 20, 21, 22].foldl (fun m n => m ||| signalBit n) 0
+
+def syncPrompt (old new : ReplState) : IO ReplState := do
+  let now := (trapSignals new).filter (·.1 != 2)
+  for (n, _) in trapSignals old do
+    if n != 2 && (now.lookup n).isNone then
+      let _ ← Posix.signal (UInt32.ofNat n) (if n == 3 && new.x.quitOff then 1 else 0)
+  for (n, cmd) in now do
+    let _ ← Posix.signal (UInt32.ofNat n) (if cmd.isEmpty then 1 else 0)
+  let caught := (now.filter (!·.2.isEmpty)).foldl (fun m (n, _) => m ||| signalBit n) 0
+  let fatal := if (getTrap new "EXIT").any (!·.isEmpty) && (now.lookup 1).isNone then signalBit 1 else 0
+  setSignalMask (promptBlocked ||| caught ||| fatal)
+  pure { new with x.sigMask := signalBit 2 ||| caught, x.fatalMask := fatal }
+
+def wakeMask (s : ReplState) : Nat := s.x.sigMask ||| s.x.fatalMask ||| signalBit 15
+
 def syncSignals (old new0 : ReplState) : IO ReplState := do
   if old.traps.isEmpty && new0.traps.isEmpty then return new0
   let known ← match new0.x.ignored with
@@ -2633,7 +2654,8 @@ def syncSignals (old new0 : ReplState) : IO ReplState := do
   if new.x.session != .none then
     let _ ← Posix.signal 2 (if (trapSignals new).lookup 2 == some "" then 1 else 0)
     let held := { new with x.holdTraps := new.x.holdTraps && new.traps == old.traps }
-    if new.x.session != .command then return { held with x.fatalMask := 0 }
+    if new.x.session != .command then
+      return ← if new.x.inner then pure { held with x.fatalMask := 0 } else syncPrompt old held
     for (n, cmd) in trapSignals new do
       let _ ← Posix.signal (UInt32.ofNat n) (if cmd.isEmpty then 1 else 0)
     for (n, _) in trapSignals old do
@@ -2690,6 +2712,66 @@ def pollTraps (run : ReplState → SCmd → IO (ReplState × EvalResult)) (befor
           pollTraps run before n (setLastExit s2 s.lastExit,
             { res with stdout := res.stdout ++ tr.stdout, stderr := res.stderr ++ tr.stderr })
 
+structure ReadOpts where
+  raw : Bool := false
+  delim : UInt8 := 10
+  limit : Option Nat := none
+  exact : Bool := false
+  fd : Nat := 0
+  array : Option String := none
+  names : List String := []
+
+def parseReadOpts : Nat → ReadOpts → List String → Except String ReadOpts
+  | 0, o, _ => .ok o
+  | _, o, [] => .ok o
+  | fuel + 1, o, arg :: rest =>
+    if arg == "--" then .ok { o with names := rest }
+    else if !arg.startsWith "-" || arg.length < 2 then .ok { o with names := arg :: rest }
+    else
+      let flag := (arg.toList.drop 1).headD ' '
+      let tailText := String.ofList (arg.toList.drop 2)
+      let again := if tailText.isEmpty then rest else ("-" ++ tailText) :: rest
+      if flag == 'r' then parseReadOpts fuel { o with raw := true } again
+      else if flag == 's' || flag == 'e' then parseReadOpts fuel o again
+      else if "dnNuapti".toList.contains flag then
+        let (value, more) := if tailText.isEmpty then (rest.head?, rest.drop 1) else (some tailText, rest)
+        match value with
+        | none => .error s!"read: -{flag}: option requires an argument"
+        | some v =>
+          if flag == 'd' then
+            parseReadOpts fuel { o with delim := (encode v)[0]?.getD 0 } more
+          else if flag == 'n' || flag == 'N' then
+            match v.toNat? with
+            | some n => parseReadOpts fuel { o with limit := some n, exact := flag == 'N' } more
+            | none => .error s!"read: {v}: invalid number"
+          else if flag == 'u' then
+            match v.toNat? with
+            | some n => parseReadOpts fuel { o with fd := n } more
+            | none => .error s!"read: {v}: invalid file descriptor specification"
+          else if flag == 'a' then parseReadOpts fuel { o with array := some v } more
+          else parseReadOpts fuel o more
+      else .error s!"read: -{flag}: invalid option"
+
+def settleBeforeRead (run : ReplState → SCmd → IO (ReplState × EvalResult)) (s : ReplState) (args : List String) :
+    IO (ReplState × EvalResult) := do
+  let trapped := ((trapSignals s).filter (fun (n, act) => n != 2 && !act.isEmpty)).foldl (fun m (n, _) => m ||| signalBit n) 0 &&& s.x.sigMask
+  if trapped == 0 || s.x.holdTraps then return (s, okRes)
+  let fd ← match parseReadOpts (args.foldl (fun n a => n + a.length + 1) 16) {} args with
+    | .error _ => return (s, okRes)
+    | .ok o => pure (UInt32.ofNat o.fd)
+  if !(← isOpen fd) then return (s, okRes)
+  let urgent := readMask s
+  let mut st := s
+  let mut acc := okRes
+  repeat
+    awaitReady fd (urgent ||| trapped)
+    if (← pendingSignal urgent).isSome || (← pendingSignal trapped).isNone then break
+    let (st', acc') ← pollTraps run st.lastExit 64 (st, acc)
+    st := st'
+    acc := acc'
+    if acc.shouldExit || acc.flow != .none then break
+  pure (st, acc)
+
 def settleSignals (run : ReplState → SCmd → IO (ReplState × EvalResult)) (before : Int) (r : ReplState × EvalResult) :
     IO (ReplState × EvalResult) := do
   let (s, res) := r
@@ -2733,9 +2815,10 @@ def runExitTrap (run : ReplState → SCmd → IO (ReplState × EvalResult)) (r :
 
 def startSession (s : ReplState) (mode : Session) : IO ReplState := do
   let _ ← Posix.signal 2 0
-  let extra := if mode == .command then [] else [3, 20, 21, 22]
-  setSignalMask (extra.foldl (fun m n => m ||| signalBit n) (signalBit 2))
-  pure { s with x.session := mode, x.sigMask := signalBit 2 }
+  setSignalMask (if mode == .command then signalBit 2 else promptBlocked)
+  let started := { s with x.session := mode, x.sigMask := signalBit 2 }
+  if mode == .command || s.traps.isEmpty then pure started
+  else syncSignals { started with traps := [] } started
 
 def dieOf (sig : Nat) : IO Unit := do
   let _ ← Posix.signal (UInt32.ofNat sig) 0
@@ -4061,46 +4144,6 @@ def fastFilesOk (s : ReplState) (args : List String) : IO Bool := do
         | _ => return false
   pure seen
 
-structure ReadOpts where
-  raw : Bool := false
-  delim : UInt8 := 10
-  limit : Option Nat := none
-  exact : Bool := false
-  fd : Nat := 0
-  array : Option String := none
-  names : List String := []
-
-def parseReadOpts : Nat → ReadOpts → List String → Except String ReadOpts
-  | 0, o, _ => .ok o
-  | _, o, [] => .ok o
-  | fuel + 1, o, arg :: rest =>
-    if arg == "--" then .ok { o with names := rest }
-    else if !arg.startsWith "-" || arg.length < 2 then .ok { o with names := arg :: rest }
-    else
-      let flag := (arg.toList.drop 1).headD ' '
-      let tailText := String.ofList (arg.toList.drop 2)
-      let again := if tailText.isEmpty then rest else ("-" ++ tailText) :: rest
-      if flag == 'r' then parseReadOpts fuel { o with raw := true } again
-      else if flag == 's' || flag == 'e' then parseReadOpts fuel o again
-      else if "dnNuapti".toList.contains flag then
-        let (value, more) := if tailText.isEmpty then (rest.head?, rest.drop 1) else (some tailText, rest)
-        match value with
-        | none => .error s!"read: -{flag}: option requires an argument"
-        | some v =>
-          if flag == 'd' then
-            parseReadOpts fuel { o with delim := (encode v)[0]?.getD 0 } more
-          else if flag == 'n' || flag == 'N' then
-            match v.toNat? with
-            | some n => parseReadOpts fuel { o with limit := some n, exact := flag == 'N' } more
-            | none => .error s!"read: {v}: invalid number"
-          else if flag == 'u' then
-            match v.toNat? with
-            | some n => parseReadOpts fuel { o with fd := n } more
-            | none => .error s!"read: {v}: invalid file descriptor specification"
-          else if flag == 'a' then parseReadOpts fuel { o with array := some v } more
-          else parseReadOpts fuel o more
-      else .error s!"read: -{flag}: invalid option"
-
 def utf8Tail (b : UInt8) : Nat :=
   if b ≥ 0xC2 && b < 0xE0 then 1 else if b ≥ 0xE0 && b < 0xF0 then 2 else if b ≥ 0xF0 && b < 0xF5 then 3 else 0
 
@@ -4147,10 +4190,12 @@ def evalShellRead (s : ReplState) (args : List String) (prefixIfs : Option Strin
     let (bytes, complete) ← match o.limit with
       | some n => readCharsLoop mask fd (if o.exact then none else some o.delim) o.raw n ByteArray.empty
       | none => readLineLoop mask fd o.delim o.raw (1 <<< 40) ByteArray.empty
+    let ended ← if complete || s.x.fatalMask == 0 then pure 0 else pure ((← pendingSignal s.x.fatalMask).getD 0)
     let line := decode (dropNul bytes)
     let ifs := if o.exact || (o.names.isEmpty && o.array.isNone) then "" else prefixIfs.getD ((getShellVar s "IFS").getD " \t\n")
     let status := fun (st : ReplState) =>
-      if complete then (st, okRes) else (st, { ok := false, exitCode := 1, stdout := "", stderr := "" })
+      if ended != 0 then (st, { ok := false, exitCode := Int.ofNat (128 + ended), stdout := "", stderr := "" })
+      else if complete then (st, okRes) else (st, { ok := false, exitCode := 1, stdout := "", stderr := "" })
     match o.array with
     | some name =>
       if !Leash.ShellParse.isValidVarName name then return (s, errRes s!"read: not a valid identifier: {name}" 1)
@@ -4352,7 +4397,7 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
           pure (s, ByteArray.empty)
         | .ok cmd =>
           let sub : ReplState := { detachJobs (freshLocals (subTraps s)) false with
-            interactiveTty := false, x.session := s.x.session.inner, x.shared := true, x.direct := 0 }
+            interactiveTty := false, x.session := s.x.session.inner, x.shared := true, x.direct := 0, x.holdTraps := true }
           let ((subAfter, _), captured) ← captureOut (intMask s) <| withinShell sub do
               runExitTrap (fun st c => evalSCmdFuel f st c none true) (← evalSCmdFuel f sub cmd none)
           pure (keepAbort s subAfter, captured)
@@ -5113,7 +5158,10 @@ def evalArgvFuel (fuel : Nat) (s : ReplState) (cmdEnv : List (String × String))
         | "read", rargs =>
           let (rawMode, names) := parseReadFlags rargs
           if rargs.isEmpty || rawMode || rargs.head?.any (·.startsWith "-") || (names.all Leash.ShellParse.isValidVarName && names.length ≥ 1 && names.head? != some "read") then
-            evalShellRead s rargs (lookupAssoc "IFS" cmdEnv)
+            let (s, early) ← settleBeforeRead (fun st c => evalSCmdFuel f st c none true) s rargs
+            if early.shouldExit || early.flow != .none then return (s, early)
+            let (s', res) ← evalShellRead s rargs (lookupAssoc "IFS" cmdEnv)
+            pure (s', { res with stdout := early.stdout ++ res.stdout, stderr := early.stderr ++ res.stderr })
           else
             match rargs with
             | [path] => evalRead s path none
@@ -5722,7 +5770,7 @@ def evalInputBody (s : ReplState) (input : String) (forceReset : Bool := false)
       return (if recordHist then pushHistory s1 trimmed else s1, { res with didReset := forceReset })
     | .ok cmds =>
       let (cur, res0) ← evalLines (fun st c => evalSCmd st c none) s0 cmds
-      let res := if keepAlive && cur.x.abort.isSome then { res0 with shouldExit := false } else res0
+      let res := if keepAlive && cur.x.abort.isSome && cur.x.killedBy == 0 then { res0 with shouldExit := false } else res0
       let didReset := forceReset || res.didReset
       let recorded :=
         if !recordHist || (didReset && trimmed == "reset") then cur
@@ -5754,6 +5802,21 @@ def evalInputDirect (s : ReplState) (input : String) (forceReset : Bool := false
 def evalInput (s : ReplState) (input : String) (forceReset : Bool := false)
     (recordHist : Bool := true) (keepAlive : Bool := false) : IO (ReplState × EvalResult) :=
   captureSession s (evalInputDirect s input forceReset recordHist keepAlive)
+
+def dropMask (s : ReplState) : Nat := if ((trapSignals s).lookup 15).isSome then 0 else signalBit 15
+
+def settlePrompt (s : ReplState) : IO (ReplState × EvalResult) := do
+  let some sig ← takeSignal (wakeMask s) | pure (s, okRes)
+  match (trapSignals s).lookup sig with
+  | some act =>
+    let (s', res) ← evalInput s act false false true
+    pure (setLastExit s' s.lastExit, res)
+  | none =>
+    if s.x.fatalMask.testBit (sig - 1) then
+      let code := Int.ofNat (128 + sig)
+      pure ({ s with x.killedBy := sig, x.prior := some s.lastExit },
+        { ok := false, exitCode := code, stdout := "", stderr := "", shouldExit := true, flow := .exit code })
+    else pure (s, okRes)
 
 theorem runLoop_unfold (round : LoopSt → IO LoopStep) (st : LoopSt) :
     runLoop round st = (do

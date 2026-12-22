@@ -4,6 +4,7 @@ import Leash.Path
 import Leash.Complete
 import Leash.Config
 import Leash.ShellParse
+import Leash.Sys
 
 namespace Leash.Tty
 
@@ -131,6 +132,8 @@ structure EditHooks where
   rprompt : String := ""
   head : String := ""
   reHead : Nat → IO String := fun _ => pure ""
+  wake : Nat := 0
+  drop : Nat := 0
 
 def suggestion (history : List String) (buf : List Char) : List Char :=
   if buf.isEmpty then []
@@ -228,6 +231,7 @@ inductive Key where
   | ctrl (c : Char)
   | alt (c : Char)
   | winch
+  | signal
   | eof
   | ignore
 
@@ -486,6 +490,16 @@ def toEnd (history : List String) (st : LineSt) : LineSt :=
 
 def eofOut : IO Unit := putOut ("\r" ++ esc ++ "2K" ++ esc ++ "J\r\n")
 
+def signalMark : String := "\x00"
+
+def awaitKey (wake : Nat) : IO Key := do
+  if ← nativePollWinch then return .winch
+  if wake != 0 then
+    Leash.Sys.awaitReady 0 wake
+    if (← Leash.Sys.pendingSignal wake).isSome then return .signal
+    if ← nativePollWinch then return .winch
+  readKey
+
 def interruptMark : String := "\x03"
 
 def ctrlCOut (t : Theme) (p2 : String) (st : LineSt) : IO Unit :=
@@ -502,7 +516,11 @@ def editLoop (t : Theme) (p2 : String) (env : List (String × String))
   let mut head := hk.head
   while !done do
     redraw t p2 history width st hk.rprompt
-    let k ← if (← nativePollWinch) then pure Key.winch else readKey
+    let k ← awaitKey hk.wake
+    if let .signal := k then
+      if hk.drop != 0 && (← Leash.Sys.takeSignal hk.drop).isSome then continue
+      out := some signalMark
+      break
     if let .winch := k then
       let _ ← nativePollWinch
       let w ← termWidth

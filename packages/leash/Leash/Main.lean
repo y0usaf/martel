@@ -198,13 +198,23 @@ def runReplLoop (initState : ReplState) : IO UInt32 := do
   let mut buf := ""
   repeat
     state := (← reapZombies).foldl noteStatus state
-    let (bytes, newline) ← readDelim 0 10
+    let mask := if state.x.session == .none then 0 else wakeMask state
+    let (bytes, newline) ← readDelim 0 10 mask
     let line := decode bytes ++ (if newline then "\n" else "")
-    if state.x.session != .none && (← takeSignal state.x.sigMask).isSome then
+    if state.x.session != .none && (← takeSignal (signalBit 2)).isSome then
       let (nextState, res) ← promptInterrupted state
       state := nextState
       let _ ← emitExit res
       buf := ""
+    if mask != 0 && (← pendingSignal mask).isSome then
+      let (nextState, res) ← settlePrompt state
+      state := nextState
+      if res.shouldExit then
+        last := res
+        break
+      let _ ← emitExit res
+      buf := buf ++ line
+      continue
     if line.isEmpty then
       if !buf.trimAscii.toString.isEmpty then
         let (nextState, res) ← evalInputDirect state buf
@@ -605,13 +615,21 @@ def runInteractive (init : ReplState) (cliTheme : Option String) (cliSymbols : O
     let tail := rcOut ++ preOut
     let hk := { editHooksFor stRef st topFn (rpOpt.getD "") with
       head := if first then shown ++ preOut else ""
-      reHead := startupHead cfg.bannerMode t stRef tail }
+      reHead := startupHead cfg.bannerMode t stRef tail
+      wake := wakeMask st
+      drop := dropMask st }
     let lineOpt ← Leash.Tty.readLineInteractive t p2 st.env interactiveHist st.cwd width osc cfg.aliases cfg.completions hk
     first := false
     st := (← reapZombies).foldl noteStatus (← stRef.get)
     match lineOpt with
     | none => break
     | some line =>
+      if line == Leash.Tty.signalMark then
+        let (st', res) ← settlePrompt st
+        st := st'
+        out (printable (res.stdout ++ res.stderr))
+        if res.shouldExit then return ← finishRepl st res
+        continue
       if line == Leash.Tty.interruptMark then
         let (st', res) ← promptInterrupted st
         st := st'

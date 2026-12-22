@@ -200,6 +200,10 @@ def deepWant : List String := ["maximum nesting depth exceeded", "k=5 rc=1"]
 def onTerminal (env input : String) : String :=
   "{ sleep 1; cat " ++ input ++ "; echo exit; sleep 1; } | " ++ env ++ " script -qec '\"$LEASH\" -i' /dev/null"
 
+def idleSignal (lines : List String) : String :=
+  "printf '%s\\n' " ++ String.intercalate " " (lines.map (fun l => "\"" ++ l ++ "\"")) ++ " > in; " ++
+    "{ sleep 1; cat in; sleep 2; echo 'echo st$((1+1))ay'; echo exit; sleep 1; } | script -qec '\"$LEASH\" -i' /dev/null"
+
 def sessionModes : List (String × String × List String) :=
   [ ("loops with -c", "\"$2\" -c '. ./loops' </dev/null", loopWant),
     ("loops with --repl", "\"$2\" --repl <loops", loopWant),
@@ -208,7 +212,11 @@ def sessionModes : List (String × String × List String) :=
     ("endless recursion with -c", "\"$2\" -c 'f() { f; }; f || echo k=5; echo no'; [ $? = 1 ] && echo 'k=5 rc=1'", deepWant),
     ("endless recursion in a substitution", "\"$2\" -c 'f() { f; }; echo no >bad$(f)'; [ $? = 1 ] && [ ! -e bad ] && echo 'k=5 rc=1'", deepWant),
     ("endless recursion on a terminal", onTerminal "env -u NO_COLOR" "deep", deepWant),
-    ("endless recursion on a terminal without color", onTerminal "NO_COLOR=1" "deep", deepWant) ]
+    ("endless recursion on a terminal without color", onTerminal "NO_COLOR=1" "deep", deepWant),
+    ("TERM at an idle prompt", idleSignal ["(sleep 1; kill \\$\\$) &"], ["st2ay"]),
+    ("kill of the shell at a prompt", idleSignal ["kill \\$\\$; echo al\\$((40+2))ive \\$?"], ["al42ive 0", "st2ay"]),
+    ("HUP at an idle prompt", idleSignal ["trap 'echo by\\$((1+1))e \\$?' EXIT", "(sleep 1; kill -HUP \\$\\$) &"], ["by2e 0"]),
+    ("trapped signal at an idle prompt", idleSignal ["trap 'echo us\\$((1+1))r' USR1", "(sleep 1; kill -USR1 \\$\\$) &"], ["us2r", "st2ay"]) ]
 
 def sessionCheck (shell : String) (base : System.FilePath) (run : String) (want : List String) : IO Bool := do
   let dir := base / "s"
@@ -652,7 +660,23 @@ def smallCases : List (String × String) :=
     ("small: declare -u in a script and on stdin", "cat > s <<'END_S'\ndeclare -u x=abc; echo $x; x=def; echo $x; x+=gh; echo $x; declare -p x; declare +u x; x=low; echo $x; declare -l y=ABC; echo $y; y+=DEF; echo $y; declare -p y\nEND_S\nb=$(readlink /proc/$$/exe); $b ./s; echo $?; $b < s; echo $?"),
     ("small: fn source in a script and on stdin", "cat > s <<'END_S'\necho 'echo \"src ${FUNCNAME[*]}|$FUNCNAME\"; g() { echo \"g ${FUNCNAME[*]}\"; }; g' > l; . ./l; f() { . ./l; }; f; g\nEND_S\nb=$(readlink /proc/$$/exe); $b ./s; echo $?; $b < s; echo $?") ]
 
-def allCases : List (String × String) := cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases ++ appendCases ++ exitTrapCases ++ arithErrorCases ++ modeCases ++ timeCases ++ processCases ++ quitCases ++ nameCases ++ printfCases ++ quoteCases ++ allexportCases ++ subscriptCases ++ smallCases
+def readSignalCases : List (String × String) :=
+  [ ("read signal: read trapped", "trap 'echo t $?' TERM; trap 'echo bye $?' EXIT; (sleep 0.3; kill -TERM $$) & (exit 7); read x < <(sleep 1); echo r $?"),
+    ("read signal: read trapped exit", "trap 'echo t $?; exit' TERM; (sleep 0.3; kill -TERM $$) & (exit 7); read x < <(sleep 1); echo r $?"),
+    ("read signal: a pipe", "trap 'echo t $?' TERM; mkfifo p; exec 3<>p; (sleep 0.3; kill -TERM $$; sleep 0.3; echo hi > p) & (exit 7); read x <p; echo r $? $x"),
+    ("read signal: b exit", "trap 'echo bye $?' EXIT; mkfifo p; exec 3<>p; (sleep 0.3; kill -TERM $$) & (exit 7); read x <&3; echo r $?"),
+    ("read signal: c trapped exit", "trap 'echo t $?; exit' TERM; mkfifo p; exec 3<>p; (sleep 0.3; kill -TERM $$) & (exit 7); read x <&3; echo r $?"),
+    ("read signal: d both", "trap 'echo t $?; exit' TERM; trap 'echo bye $?' EXIT; mkfifo p; exec 3<>p; (sleep 0.3; kill -TERM $$) & (exit 7); read x <&3; echo r $?"),
+    ("read signal: e both noexit", "trap 'echo t $?' TERM; trap 'echo bye $?' EXIT; mkfifo p; exec 3<>p; (sleep 0.3; kill -TERM $$; sleep 0.3; echo hi >&3) & (exit 7); read x <&3; echo r $? $x"),
+    ("read signal: f fn", "trap 'echo bye $?' EXIT; mkfifo p; exec 3<>p; (sleep 0.3; kill -TERM $$) & f() { (exit 7); read x; }; f <&3; echo r $?"),
+    ("read signal: g group", "trap 'echo bye $?' EXIT; mkfifo p; exec 3<>p; (sleep 0.3; kill -TERM $$) & { (exit 7); read x; } <&3; echo r $?"),
+    ("read signal: h fn2", "trap 'echo bye $?' EXIT; mkfifo p; exec 3<>p; (sleep 0.3; kill -TERM $$) & f() { (exit 7); read x <&3; }; f; echo r $?"),
+    ("read signal: i if", "trap 'echo bye $?' EXIT; mkfifo p; exec 3<>p; (sleep 0.3; kill -TERM $$) & if (exit 7); read x <&3; then :; fi; echo r $?"),
+    ("read signal: k trap procsub", "trap 'echo t $?' TERM; (sleep 0.3; kill -TERM $$) & cat < <(sleep 0.6; echo q); echo r $?"),
+    ("read signal: p4", "trap 'echo t' TERM; read x < <(echo q; kill -TERM $$; sleep 0.2); echo $x; kill -TERM $$; echo r"),
+    ("read signal: p5", "trap 'echo t' TERM; (sleep 0.3; kill -TERM $$) & read x < <(sleep 0.6; echo q); echo r $x") ]
+
+def allCases : List (String × String) := cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases ++ appendCases ++ exitTrapCases ++ arithErrorCases ++ modeCases ++ timeCases ++ processCases ++ quitCases ++ nameCases ++ printfCases ++ quoteCases ++ allexportCases ++ subscriptCases ++ smallCases ++ readSignalCases
 
 def interruptCases : List (String × String × String) :=
   [ ("external command", "sleep @", "130"),
