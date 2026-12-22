@@ -249,7 +249,6 @@ unproven Leash.Eval.isIfsChar
 unproven Leash.Eval.isIfsWsChar
 unproven Leash.Eval.isKeyedWord
 unproven Leash.Eval.isNounsetExempt
-unproven Leash.Eval.isPatOp
 unproven Leash.Eval.isPlainLiteralRegex
 unproven Leash.Eval.jobControl
 unproven Leash.Eval.jobExit

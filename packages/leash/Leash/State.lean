@@ -603,6 +603,10 @@ def arrayVals (s : ReplState) (name : String) : List String :=
     | none => match getShellVar s name with | some v => [v] | none => []
 
 def arrayKeyList (s : ReplState) (name : String) : List String :=
+  if name.endsWith "*" then
+    let names := s.vars.map (·.1) ++ s.env.map (·.1) ++ s.arrays.map (·.1) ++ s.x.assocs.map (·.1)
+    (names.filter (fun n => n.startsWith (name.dropEnd 1).toString && n.toList.all (fun c => c.isAlphanum || c == '_'))).eraseDups.mergeSort (· ≤ ·)
+  else
   match getAssocArr s name with
   | some m => m.map (·.2.1)
   | none =>
