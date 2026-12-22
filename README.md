@@ -153,8 +153,36 @@ What it does not promise:
 - A second run can find more. In JavaScript, removing a comment in front of `#!` turns that into a first line, which changes how the rest reads (`second_run_can_find_more`). Removing a Python docstring can make the next string the docstring.
 - In HTML, Python and TSX some cuts are found by other means, and nothing proves that those cuts stay out of strings. In HTML one kind does not: a CSS comment in a `<style>` written inside a JavaScript string is cut (`html_can_cut_inside_a_script_string`). A Python docstring is itself a string that is cut on purpose. Protected text that no cut touches is kept byte for byte there too.
 - In HTML, protected text inside `<script>` and `<style>` means the strings of JavaScript and CSS. Text in `<pre>` or `<textarea>`, and text between JSX tags, does not count as protected.
+- A comment on the opening line of a heredoc (`cat <<E # c`) is not removed: everything from `<<` to the end marker counts as protected text.
 - `--strip-tests`, Markdown removal and formatters are not covered.
 - It is assumed that reading a file gives its real contents, that writing stores what was asked, and that nobody changes the file in between.
+
+### What Leash's arithmetic promises
+
+This covers `+ - * / %`, unary `+` and `-`, and `+= -= *= /= %=` inside `$(( ))`, `(( ))`, `let`, subscripts and every other place that evaluates an arithmetic expression.
+
+The rules are in `Leash/ArithRules.lean`, in ordinary whole numbers and without using the code that computes them:
+
+- `+ - *` give the one number from -2^63 to 2^63-1 that equals the true result modulo 2^64.
+- For `a / b` and `a % b` there are `q` and `r` with `a = b * q + r`, `r` closer to zero than `b`, and `r` either 0 or with the sign of `a`. So `/` rounds toward zero. `%` gives `r`, and `/` gives `q` wrapped like the others. Only the smallest number divided by -1 needs that wrap, and gives itself. Anything `% -1` is 0.
+- `/` and `%` by zero have no answer, only the error `division by zero`.
+
+`exactly_one` proves there is exactly one answer for every pair of operands in the 64-bit range, except for division by zero. Every value the parser handles has type `Num`, a number with proof that it is in that range, so the code cannot pass any other.
+
+`Follows` in `Leash/ShellArith.lean` says which tokens are the operands of which operator, in which order, and that these operators group from the left. The functions that run (`pAddT`, `pMulT`, `pUnaryF`, `applyAssignOp`, up to `evalArithAt`) return their result with proof that it follows this. In a part that Bash skips, such as `0 && 1/0`, division by zero is not an error and no value is promised. `one_value` in `Leash/ArithLaws.lean` proves that the same tokens cannot have two different values.
+
+What it does not promise:
+
+- Turning text into tokens and numbers, and reading variables and array elements. `++` and `--` count as reading.
+- What the comparison, logical, bitwise, shift and `**` operators compute, and that the order of precedence is Bash's. `Follows` names the code's own function or repeats its order for these, so an error there would be in both. `martel check` still counts their helpers as covered, because only promised functions call them.
+- That every expression gets a value: `arithmetic expression too complex` is always allowed as an answer.
+- What happens around the evaluator in `Leash/Eval.lean`: storing the results, `+=` on a `declare -i` variable, and the separate `expr` command. When an expression fails, Bash keeps the assignments made before the error and Leash drops them: after `a=1; echo $(((a=5) + 1/0))`, `a` is 5 in Bash and 1 in Leash.
+
+To compare random expressions with Bash:
+
+```sh
+lake env lean --run packages/leash/scripts/ArithCompare.lean bash /path/to/leash /tmp 250000
+```
 
 ### Check that the code that runs carries its promises
 
@@ -196,7 +224,7 @@ LEANOS_KERNEL=/path/to/bzImage lake exe leanos-check
 `lake exe leanos-check` enforces all 7 gates:
 - **Gate 0:** Package boundaries (6/6 standalone builds, 0 cross-package imports, 0 `Leash.`/`LeanOS.` refs in `martel`, 7/7 identical `lean-toolchain` and strict `leanOptions`).
 - **Gate 1:** Hard repo purity (`git ls-files` allowlist, 0 comments, 0 forbidden tokens, 0 `partial` in `leash`).
-- **Gate 2:** Axiom audit across all 7 axiom scripts (752 declarations across `leash`, `leanos`, `lean-grep`, `cleanker` and `tsp`; `martel check` audits the 4 in `martel`; standard axioms only).
+- **Gate 2:** Axiom audit across all 7 axiom scripts (767 declarations across `leash`, `leanos`, `lean-grep`, `cleanker` and `tsp`; `martel check` audits the 4 in `martel`; standard axioms only).
 - **Gate 3:** 7/7 negative compile-time law tests rejected by `decide`.
 - **Gate 4:** 4/4 zero-C static x86-64 ELF64 host execution tests.
 - **Gate 5:** Pure-Lean `leash` CLI, streaming, memory-safety, NDJSON `--json`, and `--sandbox` E2E tests.
