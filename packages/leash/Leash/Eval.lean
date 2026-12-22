@@ -961,6 +961,7 @@ structure WordFields where
   done : List (List (String × Bool)) := []
   cur : List (String × Bool) := []
   edge : WordEdge := .fresh
+  noItems : Bool := false
 
 inductive WordMode where
   | plain
@@ -4610,7 +4611,7 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
           else
             pure (s, .ok (valOpt.getD ""))
       else
-      let valOpt := lookupParamVal s name
+      let valOpt := if s.posArgs.isEmpty && (name == "@" || name == "*") then none else lookupParamVal s name
       if s.nounset && valOpt.isNone && !isNounsetExempt name && !opAllowsUnset op then
         pure (s, .error s!"\x01{name}: unbound variable")
       else
@@ -4728,7 +4729,8 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
               pure (s2, .error s!"\x03[{idx}]: bad array subscript")
             else pure (s2, .ok (toString ((getArrayElem s2 name idx).getD "").length))
     | .arrKeys name idx =>
-      pure (s, .ok ((lookupParamVal { s with posArgs := arrayKeyList s name } idx).getD ""))
+      let ifs := if idx == "*" then (getShellVar s "IFS").getD " " else " "
+      pure (s, .ok (String.intercalate (ifs.take 1).toString (arrayKeyList s name)))
     | .replace name all patPs repPs anchor =>
       let v := (lookupParamVal s name).getD ""
       let (s1, pr) ← expandPartsFlatFuel f s patPs psRefOpt
@@ -4783,22 +4785,17 @@ def expandWordFieldsFuel (fuel : Nat) (s : ReplState) (mode : WordMode) (w : SWo
       if t.isEmpty then o else if quoted then keep o t else split (ifsOf st) o t
     let putAll := fun (st : ReplState) (o : WordFields) (ts : List String) =>
       match ts, quoted, (ifsOf st).toList with
-      | [], _, _ => o
+      | [], _, _ => { o with noItems := true }
       | t :: more, true, _ => more.foldl (fun o x => keep (next o) x) (keep o t)
       | t :: more, false, [] => more.foldl (fun o x => put st (next o) x) (put st o t)
       | _, false, c :: _ => put st o (String.intercalate (String.singleton c) ts)
-    let each := fun (inQuotes : Bool) (idx : String) => idx == "@" || (idx == "*" && !inQuotes)
-    let isList := fun (inQuotes : Bool) (p : SPart) =>
-      match p with
-      | .param name _ _ | .substr name _ => each inQuotes name
-      | .arrElem _ [.lit idx] _ _ | .arrKeys _ idx => each inQuotes idx
-      | _ => false
+    let each := fun (idx : String) => idx == "@" || (idx == "*" && !quoted)
     let isElse := fun (op : String) => op == ":-" || op == "-" || op == ":+" || op == "+"
     let home := fun (ps : SWord) =>
       match quoted, ps with
       | false, .lit t :: more =>
         if t == "~" && more.isEmpty then [.tilde ""]
-        else if t.startsWith "~/" then .tilde "" :: .lit (t.drop 1).toString :: more
+        else if t.startsWith "~/" || (t.startsWith "~:" && more.isEmpty) then .tilde "" :: .lit (t.drop 1).toString :: more
         else ps
       | _, _ => ps
     let mut cur := s
@@ -4812,16 +4809,16 @@ def expandWordFieldsFuel (fuel : Nat) (s : ReplState) (mode : WordMode) (w : SWo
       | .tilde u => out := keep out (expandHome cur u)
       | .keyed _ _ _ => pure ()
       | .dq ps =>
-        let (cur', r) ← expandWordFieldsFuel f cur .quoted ps out psRefOpt
+        let (cur', r) ← expandWordFieldsFuel f cur .quoted ps { out with noItems := quoted && out.noItems } psRefOpt
         cur := cur'
         match r with
         | .error e => return (cur, .error e)
-        | .ok o => out := if ps.any (isList true) then o else keep o ""
+        | .ok o => out := if quoted || o.noItems then o else keep o ""
       | _ =>
         let slice := match p with
-          | .substr _ spec => if isList quoted p then some (spec, sliceParams) else none
-          | .arrElem name _ ":sub" spec =>
-            if isList quoted p then some (spec, fun st r => sliceArray st r name) else none
+          | .substr name spec => if each name then some (spec, sliceParams) else none
+          | .arrElem name [.lit idx] ":sub" spec =>
+            if each idx then some (spec, fun st r => sliceArray st r name) else none
           | _ => none
         if let some (spec, take) := slice then
           let (cur', r) ← expandPartsFlatFuel f cur spec psRefOpt
@@ -4843,20 +4840,20 @@ def expandWordFieldsFuel (fuel : Nat) (s : ReplState) (mode : WordMode) (w : SWo
         match r, instead with
         | .error e, _ => return (cur, .error e)
         | .ok "\x00", some arg =>
-          let (cur', r) ← expandWordFieldsFuel f cur (if quoted then .quoted else .instead) (home arg) out psRefOpt
+          let (cur', r) ← expandWordFieldsFuel f cur (if quoted then .quoted else .instead) (home arg) { out with noItems := false } psRefOpt
           cur := cur'
           match r with
           | .error e => return (cur, .error e)
-          | .ok o => out := o
+          | .ok o => out := { o with noItems := out.noItems && !o.noItems }
         | .ok t, _ =>
           out := match p with
             | .procSubIn _ | .procSubOut _ => keep out t
-            | .param _ op _ =>
-              if isList quoted p && (op.isEmpty || isElse op) then putAll cur out cur.posArgs
-              else put cur out t
-            | .arrElem name _ op _ =>
-              if isList quoted p && (op.isEmpty || isElse op) then putAll cur out (arrayVals cur name) else put cur out t
-            | .arrKeys name _ => if isList quoted p then putAll cur out (arrayKeyList cur name) else put cur out t
+            | .param name op _ =>
+              if each name && (cur.posArgs.isEmpty || op.isEmpty || isElse op) then putAll cur out cur.posArgs else put cur out t
+            | .arrElem name [.lit idx] op _ =>
+              let items := if each idx then arrayVals cur name else []
+              if each idx && (items.isEmpty || op.isEmpty || isElse op) then putAll cur out items else put cur out t
+            | .arrKeys name idx => if each idx then putAll cur out (arrayKeyList cur name) else put cur out t
             | _ => put cur out t
     pure (cur, .ok out)
 
@@ -4867,7 +4864,9 @@ def expandWordsFuel (fuel : Nat) (s : ReplState) (ws : List SWord)
   | 0 => do pure (← limitHit s, .error "")
   | f + 1 =>
     expandWordsM (fun st w => do
-      let (cur, r) ← expandWordFieldsFuel f st .plain w {} psRefOpt
+      let (cur, r) ← match w with
+        | [.lit t] => pure (st, .ok (if t.isEmpty then {} else { cur := [(t, false)], edge := .inside }))
+        | _ => expandWordFieldsFuel f st .plain w {} psRefOpt
       match r with
       | .error e => pure (cur, .error e)
       | .ok o =>

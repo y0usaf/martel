@@ -222,6 +222,21 @@ def umaskCases : List (String × String) :=
     ("umask from the parent", "for u in 077 002 0 027; do (umask $u; /proc/$$/exe -c 'umask; umask -S; echo > in; stat -c %a in; rm in; touch in; stat -c %a in; rm in; (umask 011; echo > in); stat -c %a in; rm in; umask; sh -c umask'); done"),
     ("umask of programs", "umask 027; sh -c umask; touch a; X=$(printf 'q\\377') touch b; touch \"$(printf 'c\\377')\"; mkdir d; (umask 0; sh -c umask; touch e); echo > g; umask 0777; echo > h; umask 022; stat -c %a *; rm -f c*; (umask 077; exec sh -c 'umask; touch f; stat -c %a f')") ]
 
+def wordCases : List (String × String) :=
+  [ ("alternative with all parameters", "s() { printf \"%s:\" $#; printf \"[%s]\" \"$@\"; echo; }; set -- 1 2 3; s ${1+\"$@\"}; s ${1:+\"$@\"}; s ${x-\"$@\"}; set -- 'a b' c; s ${1+\"$@\"}; s ${1+\"$@\"}z; s ${1+\"$*\"}; s \"${1+$@}\"; set --; s ${1+\"$@\"}; s ${@+\"$@\"}"),
+    ("alternative with all elements", "s() { printf \"%s:\" $#; printf \"[%s]\" \"$@\"; echo; }; a=('p q' r); s ${a+\"${a[@]}\"}; s ${a[@]+\"${a[@]}\"}; for i in ${a+\"${a[@]}\"}; do echo \"<$i>\"; done; e=(); s ${e[@]+\"${e[@]}\"}; s \"${e[@]-}\"; s \"${e[@]+x}\"; s \"${e[@]:-n o}\""),
+    ("blanks at the edge of a value split", "s() { printf \"%s:\" $#; printf \"[%s]\" \"$@\"; echo; }; o=' -v'; s ls$o; o='-a '; s $o$o; s $o\"f\"; v=' '; s \"a\"$v\"b\"; s a$v$v\"b\"; s a$(echo ' b ')c; s $(echo 'm ')n; a=('1 ' ' 2'); s x${a[@]}y; s x${a[1]}; o=$'x\\n'; s $o\"y\"; s $v; s \"\"$v; s $v\"\""),
+    ("quoted part of a default stays whole", "s() { printf \"%s:\" $#; printf \"[%s]\" \"$@\"; echo; }; y='p q'; s ${x:-\"a b\"c}; s ${x:-\"a b\" c}; s ${x:-\"a b\"$y}; s ${x:-$y\"a b\"}; s ${x:-\"\"}; s ${x:-\"\" \"\"}; s ${x:-'a b'\"c d\"e f}; s pre${x:-\"a b\"c d}post; s ${x:-a\\ b c}; s ${y:+\"a b\"c}; s \"${x:-\"a b\"c d}\""),
+    ("nested defaults", "s() { printf \"%s:\" $#; printf \"[%s]\" \"$@\"; echo; }; y='p q'; s ${x:-${z:-\"a b\"c} d}; s ${x:-\"${z:-e  f}\"g}; s ${x:-${z:-$y}\"$y\"}; a=(1); s ${a[3]:-\"m n\"o}; s ${a[0]:+\"m n\"o}"),
+    ("tilde in a default", "s() { printf \"%s:\" $#; printf \"[%s]\" \"$@\"; echo; }; HOME='/h i'; s ${x:-~}; s ${x:-~/\"q r\"/s}; s ${x:-~/c d}; s ${x:-a~}; s ${x:-\"\"~}; s \"${x:-~/b}\"; s ${x:=~/q}"),
+    ("side effects of a default happen once and in order", "s() { printf \"%s:\" $#; printf \"[%s]\" \"$@\"; echo; }; n=0; s ${x:-\"$((n+=1)) k\"$((n+=1))}; echo $n; s ${a[n+=1]:-\"$n\"$((n+=1))}$n; echo $n; s ${n:-$((n+=1))}; echo $n"),
+    ("text beside all parameters", "s() { printf \"%s:\" $#; printf \"[%s]\" \"$@\"; echo; }; set -- 'a b' c; s x\"$@\"y; s \"x$@y\"; s \"$@\"z; s \"$@$@\"; s \"$*\"z; a=('p q' r); s \"${a[@]}\"k; s x\"${a[@]}\"; s \"x${!a[@]}\"; s \"x${!a[*]}\"; s \"${a[@]:1}k${@:1:1}\"; set --; s x\"$@\"; s \"$@\"; s \"$@\"\"\"; s \"$x$@\""),
+    ("separators that are not blanks", "s() { printf \"%s:\" $#; printf \"[%s]\" \"$@\"; echo; }; IFS=' :'; for v in 'x : y' : x::y ' :x: ' x: ': :' ' '; do s $v; s a$v\"b\"; s $v\"\"; done; IFS=:; set -- a '' 'b c'; s $@; s $*; s \"$*\"; s ${x:-\"a:b\"c:d}; s ${x:-a:\"b c\"}; IFS=; v=' a b '; s $v; s $@"),
+    ("array assignment and loop split alike", "s() { printf \"%s:\" $#; printf \"[%s]\" \"$@\"; echo; }; IFS=' :'; v=' x : y:'; a=($v\"\" ${z:-\"a b\"c} \"$@\"z); s \"${a[@]}\"; for i in $v\"\" ${z:-\"a b\"c}; do echo \"<$i>\"; done"),
+    ("partly quoted default as a redirect target", "echo x > ${x:-\"a b\"c}; echo $?; set -- 'o p'; echo y > ${1+\"$@\"}; echo $?; set -- 1 2; echo z > ${1+\"$@\"}; echo $?; v=' '; echo z > \"l\"$v\"m\"; echo $?; ls"),
+    ("places that do not split", "s() { printf \"%s:\" $#; printf \"[%s]\" \"$@\"; echo; }; v=' a  b '; y=$v; s \"$y\"; y=x$v\"z\"; s \"$y\"; y=${x:-\"a b\" c}; s \"$y\"; [[ $v == ' a  b ' ]]; echo $?; [[ x${x:-a  \"b\"} == 'xa  b' ]]; echo $?; case $v in ' a  b ') echo same;; esac; set -- 'a b' ' c'; s \"$*\"; y=$@; s \"$y\"; cat <<E\nh $v ${x:-a  b} $*\nE\ncat <<< $v"),
+    ("read splits by its own rules", "s() { printf \"%s:\" $#; printf \"[%s]\" \"$@\"; echo; }; for i in ' :' : ' '; do for l in 'x : y' ' :x: ' 'a::b' 'a b  c ' ': :' 'x:'; do IFS=$i read -r p q r <<< \"$l\"; s \"$p\" \"$q\" \"$r\"; done; done") ]
+
 def loopText : String :=
   "i=0; while [ $i -lt 1000000 ]; do i=$((i+1)); done; echo \"while rc=$? i=$i\"\n\
 i=0; while [ $i -lt 150000 ]; do i=$((i+1)); done; echo \"while rc=$? i=$i\"\n\
@@ -783,7 +798,7 @@ def procSubCases : List (String × String) :=
     ("process substitution: exit trap", "trap \"head -n 1 <(yes)\" EXIT; echo a"),
     ("process substitution: exit inside", "while read a; do echo $a; exit 6; done < <(yes x)") ]
 
-def allCases : List (String × String) := cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases ++ appendCases ++ exitTrapCases ++ arithErrorCases ++ modeCases ++ timeCases ++ processCases ++ quitCases ++ nameCases ++ printfCases ++ quoteCases ++ allexportCases ++ subscriptCases ++ smallCases ++ readSignalCases ++ errexitCases ++ failedWriteCases ++ noclobberCases ++ ambiguousCases ++ umaskCases ++ procSubCases.map (fun (name, script) => (name, eachMode script))
+def allCases : List (String × String) := cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases ++ appendCases ++ exitTrapCases ++ arithErrorCases ++ modeCases ++ timeCases ++ processCases ++ quitCases ++ nameCases ++ printfCases ++ quoteCases ++ allexportCases ++ subscriptCases ++ smallCases ++ readSignalCases ++ errexitCases ++ failedWriteCases ++ noclobberCases ++ ambiguousCases ++ umaskCases ++ wordCases ++ procSubCases.map (fun (name, script) => (name, eachMode script))
 
 def interruptCases : List (String × String × String) :=
   [ ("external command", "sleep @", "130"),
