@@ -193,15 +193,29 @@ def signalsPending : IO Bool := withPage fun page => do
   let _ ← Posix.syscall6 127 page 8 0 0 0 0
   [0, 1, 2, 3].anyM fun (i : USize) => do pure ((← Posix.memrchr (page + i) 0 1) == 0)
 
-def awaitReady (fd : UInt32) (mask : Nat) : IO Unit := do
+def pollWait : Option Nat → IO USize
+  | none => pure (0 - 1)
+  | some deadline => do pure (USize.ofNat (min ((deadline - (← IO.monoNanosNow) + 999999) / 1000000) 2000000000))
+
+def awaitWithin (deadline : Option Nat) (fd : UInt32) (mask : Nat) (beside : List UInt32 := []) : IO Bool := do
   let sig ← withWords [mask] fun page => Posix.syscall6 289 (0 - 1) page 8 0x80000 0 0
   let entry := fun (n : Nat) => n % 4294967296 + 4294967296
-  let _ ← withWords [entry fd.toNat, entry sig.toNat] fun page => Posix.syscall6 7 page 2 (0 - 1) 0 0 0
+  let got ← withWords (entry fd.toNat :: entry sig.toNat :: beside.map (entry ·.toNat)) fun page => do
+    Posix.syscall6 7 page (USize.ofNat (2 + beside.length)) (← pollWait deadline) 0 0 0
   closeFd sig.toUInt32
+  pure (got != 0)
 
-def readable (mask : Nat) (fd : UInt32) : IO Bool := do
+def awaitReady (fd : UInt32) (mask : Nat) (beside : List UInt32 := []) : IO Unit := do
+  let _ ← awaitWithin none fd mask beside
+
+def inputWaiting (fd : UInt32) : IO Bool := withPage fun page => do
+  let _ ← Posix.syscall6 16 fd.toUSize 0x541B page 0 0 0
+  [0, 1, 2, 3].anyM fun (i : USize) => do pure ((← Posix.memrchr (page + i) 0 1) == 0)
+
+def readable (mask : Nat) (fd : UInt32) (deadline : Option Nat := none) : IO Bool := do
+  if mask == 0 && deadline.isNone then return true
+  if !(← awaitWithin deadline fd mask) then return false
   if mask == 0 then return true
-  awaitReady fd mask
   pure (← pendingSignal mask).isNone
 
 def readLoop (mask : Nat) (fd : UInt32) (page : USize) : Nat → ByteArray → IO ByteArray
@@ -216,10 +230,10 @@ def readLoop (mask : Nat) (fd : UInt32) (page : USize) : Nat → ByteArray → I
 def readAll (fd : UInt32) (mask : Nat := 0) : IO ByteArray := withPage fun page =>
   readLoop mask fd page (1 <<< 40) ByteArray.empty
 
-def readByteLoop (mask : Nat) (fd : UInt32) (page : USize) (delim : UInt8) : Nat → Nat → ByteArray → IO (ByteArray × Bool)
+def readByteLoop (deadline : Option Nat) (mask : Nat) (fd : UInt32) (page : USize) (delim : UInt8) : Nat → Nat → ByteArray → IO (ByteArray × Bool)
   | 0, _, acc => pure (acc, false)
   | fuel + 1, len, acc => do
-    if !(← readable mask fd) then return (acc, false)
+    if !(← readable mask fd deadline) then return (acc ++ (← peek page len), false)
     let at_ := page + USize.ofNat len
     let k ← Posix.read fd at_ 1
     if k.toNat != 1 then
@@ -227,9 +241,9 @@ def readByteLoop (mask : Nat) (fd : UInt32) (page : USize) (delim : UInt8) : Nat
     else if (← Posix.memrchr at_ delim.toUInt32 1) != 0 then
       pure (acc ++ (← peek page len), true)
     else if len + 1 ≥ pageSize.toNat then
-      readByteLoop mask fd page delim fuel 0 (acc ++ (← peek page (len + 1)))
+      readByteLoop deadline mask fd page delim fuel 0 (acc ++ (← peek page (len + 1)))
     else
-      readByteLoop mask fd page delim fuel (len + 1) acc
+      readByteLoop deadline mask fd page delim fuel (len + 1) acc
 
 def readSeekLoop (fd : UInt32) (page : USize) (delim : UInt8) : Nat → ByteArray → IO (ByteArray × Bool)
   | 0, acc => pure (acc, false)
@@ -245,14 +259,14 @@ def readSeekLoop (fd : UInt32) (page : USize) (delim : UInt8) : Nat → ByteArra
         pure (acc ++ chunk.extract 0 i, true)
       | none => readSeekLoop fd page delim fuel (acc ++ chunk)
 
-def readDelim (fd : UInt32) (delim : UInt8) (mask : Nat := 0) : IO (ByteArray × Bool) := do
+def readDelim (fd : UInt32) (delim : UInt8) (mask : Nat := 0) (deadline : Option Nat := none) : IO (ByteArray × Bool) := do
   let seekable := (← seekPos fd).isSome
   withPage fun page =>
     if seekable then readSeekLoop fd page delim (1 <<< 40) ByteArray.empty
-    else readByteLoop mask fd page delim (1 <<< 40) 0 ByteArray.empty
+    else readByteLoop deadline mask fd page delim (1 <<< 40) 0 ByteArray.empty
 
-def readByte (fd : UInt32) (mask : Nat := 0) : IO (Option UInt8) := withPage fun page => do
-  if !(← readable mask fd) then return none
+def readByte (fd : UInt32) (mask : Nat := 0) (deadline : Option Nat := none) : IO (Option UInt8) := withPage fun page => do
+  if !(← readable mask fd deadline) then return none
   let k ← Posix.read fd page 1
   if k.toNat != 1 then pure none
   else
@@ -315,6 +329,27 @@ def childState (pid : Nat) (block : Bool) : IO ChildState := withPage fun page =
     if got != interrupted then break
   pure .gone
 
+def nextWaitable (stops : Bool) : IO (Option Nat) := withPage fun page => do
+  let opts : USize := if stops then 0x1000006 else 0x1000004
+  repeat
+    let got ← Posix.syscall6 247 0 0 page opts 0 0
+    if got == 0 then return some (le32 (← peek page 20) 16).toNat
+    if got != interrupted then break
+  pure none
+
+def reapUntil (targets others : List Nat) (stops : Bool := false) : IO (List (Nat × Nat)) := do
+  let mut wanted := targets
+  let mut known := targets ++ others
+  let mut seen := []
+  repeat
+    if known.isEmpty || (wanted.isEmpty && !targets.isEmpty) then break
+    let some pid ← nextWaitable stops | break
+    if !known.contains pid then break
+    if let .changed status ← childState pid false then seen := (pid, status) :: seen
+    known := known.erase pid
+    wanted := wanted.erase pid
+  pure seen
+
 def sendSignal (target : USize) (sig : Nat) : IO Bool := do
   pure ((← Posix.syscall6 62 target (USize.ofNat sig) 0 0 0 0) == 0)
 
@@ -352,12 +387,32 @@ def enterForeground (leader : Nat) : IO Unit := do
   giveTerminal (if leader == 0 then own else leader)
   setSignalMask 0
 
-def awaitChild (pid mask : Nat) : IO Unit := do
+def watchFds (pids : List Nat) : IO (List UInt32) := do
+  let fds ← pids.mapM fun pid => Posix.syscall6 434 (USize.ofNat pid) 0 0 0 0 0
+  pure ((fds.filter (!noPid ·)).map (·.toUInt32))
+
+def awaitChild (pid mask : Nat) (others : List Nat := []) : IO Unit := do
   let fd ← Posix.syscall6 434 (USize.ofNat pid) 0 0 0 0 0
   if noPid fd then IO.sleep 5
   else
-    awaitReady fd.toUInt32 mask
+    let beside ← watchFds others
+    awaitReady fd.toUInt32 mask beside
+    for other in beside do closeFd other
     closeFd fd.toUInt32
+
+def exposeFd (fd : UInt32) : IO UInt32 := do
+  for i in [0:54] do
+    let slot := UInt32.ofNat (63 - i)
+    if !(← isOpen slot) then
+      let got ← Posix.fcntl fd 0 slot
+      if got == slot then
+        closeFd fd
+        return slot
+      if !(failed got) then closeFd got
+  let got ← Posix.fcntl fd 0 64
+  closeFd fd
+  if failed got then throw (IO.userError "too many open files")
+  pure got
 
 def withSavedFds {α : Type} (fds : List UInt32) (act : IO α) : IO α := do
   let saved ← fds.mapM (fun fd => do pure (fd, ← saveFd fd))

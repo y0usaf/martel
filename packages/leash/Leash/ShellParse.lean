@@ -1795,6 +1795,7 @@ def readCondRegexWord (st : PSt) : Except SynErr (SWord × PSt) := do
 def peekCondOp (st : PSt) : Option (String × PSt) :=
   let s := pSkipHws st
   match pPeek s, pPeekAt s 1 with
+  | some '<', some '(' | some '>', some '(' => none
   | some '<', _ => some ("<", pAdv s)
   | some '>', _ => some (">", pAdv s)
   | _, _ =>
@@ -1804,7 +1805,7 @@ def peekCondOp (st : PSt) : Option (String × PSt) :=
 
 def readCondWord (st : PSt) : Except SynErr (SWord × PSt) := do
   let s := pSkipHws st
-  if pPeek s == some '<' || pPeek s == some '>' then
+  if (pPeek s == some '<' || pPeek s == some '>') && pPeekAt s 1 != some '(' then
     return ([.lit (String.singleton (pPeek s |>.getD '<'))], pAdv s)
   readSWord s
 

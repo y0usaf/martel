@@ -133,6 +133,8 @@ structure EditHooks where
   head : String := ""
   reHead : Nat → IO String := fun _ => pure ""
   wake : Nat := 0
+  children : IO (List Nat) := pure []
+  settle : IO Unit := pure ()
   drop : Nat := 0
 
 def suggestion (history : List String) (buf : List Char) : List Char :=
@@ -492,10 +494,21 @@ def eofOut : IO Unit := putOut ("\r" ++ esc ++ "2K" ++ esc ++ "J\r\n")
 
 def signalMark : String := "\x00"
 
-def awaitKey (wake : Nat) : IO Key := do
+def awaitWake (hk : EditHooks) : IO Unit := do
+  repeat
+    let pids ← hk.children
+    let beside ← Leash.Sys.watchFds pids
+    let _ ← Leash.Sys.awaitWithin none 0 hk.wake beside
+    for fd in beside do Leash.Sys.closeFd fd
+    if beside.isEmpty then break
+    hk.settle
+    if (← hk.children).length == pids.length then break
+
+def awaitKey (hk : EditHooks) : IO Key := do
+  let wake := hk.wake
   if ← nativePollWinch then return .winch
   if wake != 0 then
-    Leash.Sys.awaitReady 0 wake
+    awaitWake hk
     if (← Leash.Sys.pendingSignal wake).isSome then return .signal
     if ← nativePollWinch then return .winch
   readKey
@@ -516,7 +529,7 @@ def editLoop (t : Theme) (p2 : String) (env : List (String × String))
   let mut head := hk.head
   while !done do
     redraw t p2 history width st hk.rprompt
-    let k ← awaitKey hk.wake
+    let k ← awaitKey hk
     if let .signal := k then
       if hk.drop != 0 && (← Leash.Sys.takeSignal hk.drop).isSome then continue
       out := some signalMark

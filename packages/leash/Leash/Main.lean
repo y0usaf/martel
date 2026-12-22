@@ -617,6 +617,8 @@ def runInteractive (init : ReplState) (cliTheme : Option String) (cliSymbols : O
       head := if first then shown ++ preOut else ""
       reHead := startupHead cfg.bannerMode t stRef tail
       wake := wakeMask st
+      children := pendingSubs <$> stRef.get
+      settle := do stRef.set (← settleJobs (← stRef.get))
       drop := dropMask st }
     let lineOpt ← Leash.Tty.readLineInteractive t p2 st.env interactiveHist st.cwd width osc cfg.aliases cfg.completions hk
     first := false

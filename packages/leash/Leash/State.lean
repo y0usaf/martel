@@ -19,6 +19,7 @@ structure JobEntry where
   foreign : Bool := false
   aged : Bool := false
   stopSig : Nat := 20
+  sub : Bool := false
 
 structure HistoryBuf where
   cur : List String := []
@@ -389,6 +390,13 @@ def addJob (s : ReplState) (pid : Nat) (cmd : String) (status : JobStatus := .ru
       jobs := s.jobs ++ [entry]
       nextJobId := id + 1
       lastBgPid := some pid }, id)
+
+def addProcSub (s : ReplState) (pid : Nat) : ReplState :=
+  let kept := s.jobs.filter (fun j => j.id != 0 || j.pid != pid)
+  let kept := if kept.length > 1024 then kept.filter (fun j => j.id != 0 || !(j.status matches .done _)) else kept
+  { s with
+    jobs := kept ++ [{ id := 0, pid := pid, cmd := "", status := .running, members := [(pid, none)], sub := true }]
+    lastBgPid := some pid }
 
 def updateJobStatusList (id : Nat) (st : JobStatus) : List JobEntry → List JobEntry
   | [] => []
