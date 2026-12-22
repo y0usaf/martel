@@ -126,7 +126,7 @@ def SpillState.alloc (st : SpillState) (cls : RegClass) (s e : Nat) (pref : Loc)
     let o := alignUp st.cursor 8
     (o, { st with cursor := o + 8 })
   | .gpr =>
-    let p := match findIdx? st.free (fun (fe, fo) => fe ≤ s && pref == .spill fo) with
+    let p := if s == 0 then none else match findIdx? st.free (fun (fe, fo) => fe ≤ s && pref == .spill fo) with
       | some p => some p
       | none => findIdx? st.free (fun (fe, _) => fe ≤ s)
     let (o, st) := match p with
