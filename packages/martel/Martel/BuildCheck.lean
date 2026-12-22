@@ -124,7 +124,7 @@ def scanCodeGo (cs : Array Char) (fuel i depth : Nat) (acc : LexScan) : Nat × L
         scanCodeGo cs fuel (i + 1) (depth + 1) acc
       else if c == '}' then
         if depth == 1 then (i + 1, acc)
-        else scanCodeGo cs fuel (i + 1) (if depth == 0 then 0 else depth - 1) acc
+        else scanCodeGo cs fuel (i + 1) (depth - 1) acc
       else if (c.isAlpha || c == '_') && !prevIdent then
         let j := identStopGo cs i (cs.size - i + 1)
         let tok := String.ofList (cs.extract i j).toList
@@ -138,7 +138,7 @@ def forbiddenWords : Array String :=
 
 def scanSource (src : String) : LexScan :=
   let cs := src.toList.toArray
-  let (_, acc) := scanCodeGo cs (cs.size + 1) 0 0 {}
+  let (_, acc) := scanCodeGo cs (cs.size + 1) 0 (cs.size + 2) {}
   let forb := acc.idents.filterMap fun (pos, tok) =>
     if (tok.splitOn ".").any (fun part => arrContainsStr forbiddenWords part) then
       some (⟨lineAt cs pos, s!"forbidden token {tok}"⟩ : LexFinding)
@@ -276,6 +276,9 @@ def runInternalSelfTests : Array String := Id.run do
   let scanBad := scanSource "def x := sorry\n"
   if scanBad.findings.isEmpty then
     errs := errs.push "lexer failed to detect forbidden token"
+  let scanLate := scanSource "def a := { b := 1 }\ndef x := sorry\n"
+  if scanLate.findings.isEmpty then
+    errs := errs.push "lexer stopped at the first closing brace"
   let scanOk := scanSource "def s := \"sorry\"\n"
   if !scanOk.findings.isEmpty then
     errs := errs.push "lexer false positive inside string literal"
