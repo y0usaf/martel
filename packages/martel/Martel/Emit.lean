@@ -20,7 +20,8 @@ def rtRc : Nat := 5
 def rtRcSlow : Nat := 37
 def rtActor : Nat := 39
 def rtStartArgs : Nat := 40
-def rtLabelCount : Nat := 41
+def rtOutOfMemory : Nat := 41
+def rtLabelCount : Nat := 42
 
 def icmpCc : CmpOp → UInt8
   | .eq => 0x4 | .ne => 0x5 | .lt => 0xc | .le => 0xe | .gt => 0xf | .ge => 0xd
@@ -830,6 +831,30 @@ def emitMainStack (bytes : Nat) : AsmM Unit := do
   movImm64 0 10
   syscall
 
+def outOfMemoryMessage : String := "INTERNAL PANIC: out of memory\n"
+
+def packWord (b : ByteArray) (off : Nat) : UInt64 := Id.run do
+  let mut w : UInt64 := 0
+  for i in [0:8] do
+    w := w ||| ((if h : off + i < b.size then b[off + i] else 0).toUInt64 <<< (8 * i).toUInt64)
+  return w
+
+def emitOutOfMemory : AsmM Unit := do
+  let msg := outOfMemoryMessage.toUTF8
+  let words := (msg.size + 7) / 8
+  for i in [0:words] do
+    movImmI64 0 ⟨packWord msg (8 * (words - 1 - i))⟩
+    push 0
+  movImm64 7 2
+  movRR 6 4
+  movImm64 2 msg.size
+  movImm64 0 1
+  syscall
+  movImm64 7 1
+  movImm64 0 231
+  syscall
+  emitList [0x0f, 0x0b]
+
 def emitRuntime (mainId : UInt32) (mainPlen : UInt8) (needs : UInt32) (mainStack : Nat) : AsmM Unit := do
   label rtStart
   let exitNr : Int := if (needs &&& 512) != 0 then 231 else 60
@@ -862,7 +887,11 @@ def emitRuntime (mainId : UInt32) (mainPlen : UInt8) (needs : UInt32) (mainStack
     movImm64 9 0
     movImm64 0 9
     syscall
+    cmpRI 0 (-4095)
+    jcc 0x3 rtOutOfMemory.toUInt32
     ret
+    label rtOutOfMemory
+    emitOutOfMemory
   if (needs &&& 4) != 0 then
     label rtMunmap
     movImm64 0 11

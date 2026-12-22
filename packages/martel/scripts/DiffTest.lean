@@ -1527,6 +1527,53 @@ def cmdCases (c : Cfg) (dir : String) : IO UInt32 := do
   IO.println (tally vs)
   return if vs.all (·.2 == .same) then 0 else 1
 
+def memorySource : String := "def grow (n : Nat) : IO Nat := do
+  let mut xs : List Nat := []
+  for i in [0:n] do xs := i :: xs
+  return xs.length
+
+def growBytes (n : Nat) : IO Nat := do
+  let mut kept : Array ByteArray := #[]
+  for i in [0:n] do kept := kept.push (ByteArray.mk (Array.replicate 100000 i.toUInt8))
+  return kept.size
+
+def growThreads (n : Nat) : IO Nat := do
+  let mut ts : Array (Task (Except IO.Error Unit)) := #[]
+  for _ in [0:n] do ts := ts.push (← IO.asTask (IO.sleep 2000))
+  return ts.size
+
+def main (args : List String) : IO UInt32 := do
+  match args.headD \"\" with
+  | \"small\" => IO.println (← grow 10000000)
+  | \"large\" => IO.println (← growBytes 1000)
+  | \"thread\" => IO.println (← growThreads 200)
+  | _ => IO.println (← grow 1000)
+  return 0
+"
+
+def memoryStep : String :=
+  "for k in none small large thread; do (ulimit -v 60000; ulimit -c 0; timeout -k 1 20 ./martel $k >$k.out 2>$k.err; echo $? >$k.rc); done"
+
+def cmdMemory (c : Cfg) : IO UInt32 := do
+  let dir := s!"{c.work}/memory"
+  IO.FS.createDirAll dir
+  IO.FS.writeFile s!"{dir}/B.lean" memorySource
+  let l ← shell dir leanStep
+  let m ← shell dir martelStep (#[c.exporter, c.martel] ++ c.flags)
+  if l.exitCode != 0 || m.exitCode != 0 then
+    IO.println s!"memory: build failed, lean {l.exitCode} martel {m.exitCode}"
+    return 1
+  let _ ← shell dir memoryStep
+  let mut bad := 0
+  for (k, rc, err) in [("none", "0", ""), ("small", "1", "INTERNAL PANIC: out of memory\n"),
+      ("large", "1", "INTERNAL PANIC: out of memory\n"), ("thread", "1", "INTERNAL PANIC: out of memory\n")] do
+    let gotRc := (← IO.FS.readFile s!"{dir}/{k}.rc").trimAscii.toString
+    let gotErr ← IO.FS.readFile s!"{dir}/{k}.err"
+    let ok := gotRc == rc && gotErr == err
+    unless ok do bad := bad + 1
+    IO.println s!"memory {k}: {if ok then "ok" else "MISMATCH"} exit {gotRc} stderr «{clip gotErr}»"
+  return if bad == 0 then 0 else 1
+
 def cmdRecheck (c : Cfg) : IO UInt32 := do
   let all ← IO.mkRef #[]
   let out ← IO.getStdout
@@ -1586,7 +1633,8 @@ def main (args : List String) : IO UInt32 := do
     | ["shrink", k] => DiffTest.cmdShrink c k.toNat!
     | ["probe"] => DiffTest.cmdProbe c
     | ["recheck"] => DiffTest.cmdRecheck c
+    | ["memory"] => DiffTest.cmdMemory c
     | ["cases", d] => DiffTest.cmdCases c d
     | _ =>
-      IO.eprintln "usage: DiffTest [--martel P] [--export P] [--work D] [--jobs N] [--batch N] [--no-opt] [--no-avx512] [--keep] run LO HI | recheck | ops | show SEED | shrink SEED | probe | cases DIR"
+      IO.eprintln "usage: DiffTest [--martel P] [--export P] [--work D] [--jobs N] [--batch N] [--no-opt] [--no-avx512] [--keep] run LO HI | recheck | ops | show SEED | shrink SEED | probe | memory | cases DIR"
       return 2
