@@ -112,7 +112,7 @@ end
 
 def parseRegex (pat : String) : Option (Re × Nat) :=
   let cs := pat.toList
-  let fuel := cs.length * 2 + 16
+  let fuel := cs.length * 8 + 64
   match parseAltF fuel 1 cs with
   | some (r, nc, []) => some (r, nc)
   | _ => none
@@ -232,8 +232,7 @@ def regexMatch (pat text : String) : Option (List String) :=
   | none => none
   | some (r, numCaps) =>
     let cs := text.toList
-    let fuel := (pat.length + 1) * (cs.length + 2) * 8 + 64
-    searchFromList fuel cs r numCaps (List.range (cs.length + 1))
+    searchFromList (1 <<< 60) cs r numCaps (List.range (cs.length + 1))
 
 theorem regexMatch_zero_fuel (cs : List Char) (pos : Nat) (caps : Caps) (ks : List K) :
     matchK 0 cs pos caps ks = none := rfl

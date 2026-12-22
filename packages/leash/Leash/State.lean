@@ -37,6 +37,8 @@ structure ShellExt where
   keyBinds : List (String × String × String) := []
   dirStack : List String := []
   hooks : Bool := false
+  abort : Option Int := none
+  waited : List Nat := []
 
 structure ReplState where
   cwd : String

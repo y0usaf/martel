@@ -4,7 +4,9 @@ namespace Leash.ShellBrace
 
 open Leash.ShellAst
 
-def maxBraceExpand : Nat := 1024
+def maxSeqLen : Nat := 2147483647
+
+def seqLen (a b step : Int) : Nat := (b - a).natAbs / step.natAbs + 1
 
 def wordToRawParts : SWord → List (SPart × Bool)
   | [] => []
@@ -75,10 +77,10 @@ def expandIntSeq (aStr bStr : String) (stepOpt : Option String) : Option (List S
   let step :=
     if a <= b then (if rawStep < 0 then -rawStep else rawStep)
     else (if rawStep > 0 then -rawStep else rawStep)
-  if step == 0 then none
+  if step == 0 || seqLen a b step > maxSeqLen then none
   let padded := hasLeadingZeroPad aStr || hasLeadingZeroPad bStr
   let width := if padded then max aStr.length bStr.length else 0
-  some (goIntSeq maxBraceExpand step b padded width a [])
+  some (goIntSeq (seqLen a b step) step b padded width a [])
 
 def expandCharSeq (aStr bStr : String) (stepOpt : Option String) : Option (List String) :=
   match aStr.toList, bStr.toList with
@@ -102,7 +104,7 @@ def expandCharSeq (aStr bStr : String) (stepOpt : Option String) : Option (List 
         let step :=
           if a <= b then (if rs < 0 then -rs else rs)
           else (if rs > 0 then -rs else rs)
-        some (goCharSeq maxBraceExpand step b a [])
+        some (goCharSeq (seqLen a b step) step b a [])
   | _, _ => none
 
 def splitDotDotAux (curRev : List Char) (accRev : List (List Char)) : List Char → List (List Char)
@@ -201,9 +203,7 @@ def expandBraceFuel (fuel : Nat) (w : SWord) : List SWord :=
             match alts with
             | [single] => (tryExpandSeq (coalesceLits (single.map (·.1)))).getD [coalesceLits (single.map (·.1))]
             | _ => []
-        let combined := bodyWords.flatMap (fun bw =>
-          afterWords.map (fun aw => coalesceLits (preW ++ bw ++ aw)))
-        combined.take maxBraceExpand
+        bodyWords.flatMap (fun bw => afterWords.map (fun aw => coalesceLits (preW ++ bw ++ aw)))
 
 def expandBraceWord (w : SWord) : List SWord :=
   expandBraceFuel (w.foldl (fun n p => n + match p with | .lit s => s.length | _ => 1) 0 * 4 + 16) w

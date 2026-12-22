@@ -142,6 +142,17 @@ import Leash.FastScan
 #print axioms Leash.ShellArith.pComma_or_short_circuit
 #print axioms Leash.ShellArith.pComma_div_zero
 #print axioms Leash.ShellArith.pComma_div_zero_unevaluated
+#print axioms Leash.ShellArith.pComma_div_truncates
+#print axioms Leash.ShellArith.pComma_mod_truncates
+#print axioms Leash.ShellArith.pComma_add_wraps
+#print axioms Leash.ShellArith.pComma_min_div_minus_one
+#print axioms Leash.ShellArith.pComma_min_mod_minus_one
+#print axioms Leash.ShellArith.pComma_unary_minus_before_power
+#print axioms Leash.ShellArith.quot_eq_tdiv
+#print axioms Leash.ShellArith.rem_eq_tmod
+#print axioms Leash.ShellArith.fromU64_range
+#print axioms Leash.ShellArith.wrap64_range
+#print axioms Leash.ShellArith.wrap64_of_range
 
 #print axioms Leash.Eval.fuel_zero_terminates
 #print axioms Leash.Eval.evalControl_deterministic
@@ -170,6 +181,10 @@ import Leash.FastScan
 #print axioms Leash.Eval.evalPipeStages_preserves_outer_state
 #print axioms Leash.Eval.evalPipeStages_last_exit
 #print axioms Leash.Eval.finishCmdSub_exit
+#print axioms Leash.Eval.runLoop_unfold
+#print axioms Leash.Eval.runLoop_after_rounds
+#print axioms Leash.Eval.runLoop_finishes
+#print axioms Leash.Eval.enforceAbort_nonzero
 #print axioms Leash.Eval.finishCmdSub_stdout
 #print axioms Leash.Eval.dropWhile_nl_idempotent
 #print axioms Leash.Eval.trimTrailingNewlines_idempotent

@@ -137,7 +137,7 @@ def runJsonLoop (initState : ReplState) : IO UInt32 := do
       stdout.putStr (frameLine resp ++ "\n")
       stdout.flush
     | .ok req =>
-      let (nextState, res) ← evalInput state req.code req.reset
+      let (nextState, res) ← evalInput state req.code req.reset true true
       state := nextState
       let t1 ← IO.monoMsNow
       let resp : WireResp := {
@@ -209,7 +209,7 @@ def displayCwd (env : List (String × String)) (cwd : String) : String :=
     else cwd
   | none => cwd
 
-def gitBranch (dir : String) (fuel : Nat := 32) : IO String := do
+def gitBranch (dir : String) (fuel : Nat := 4096) : IO String := do
   match fuel with
   | 0 => return ""
   | fuel' + 1 =>
@@ -609,7 +609,7 @@ def runInteractive (init : ReplState) (cliTheme : Option String) (cliSymbols : O
         out (Leash.Style.osc133Mark osc s!"D;{res.exitCode}")
       | none =>
         let expanded := expandAlias cfg.aliases line
-        let (st', raw) ← evalInput st expanded false false
+        let (st', raw) ← evalInput st expanded false false true
         let res := { raw with stdout := printable raw.stdout, stderr := printable raw.stderr }
         let t1 ← IO.monoNanosNow
         let finalHist := if res.didReset && trimmed == "reset" then [] else nextHist

@@ -808,6 +808,10 @@ def buildFgRun : IrFunc := mkFn .unit do
     let sig ← ibinImm .and st 0x7f
     let lbl_exited ← freshLbl
     brCmpImm .eq sig 0 lbl_exited
+    let lbl_killed ← freshLbl
+    brCmpImm .ne sig 2 lbl_killed
+    emitWriteStopStatus status_path pid
+    label lbl_killed
     let scode ← ibinImm .add sig 128
     let _ ← syscall 231 #[scode]
     label lbl_exited
