@@ -486,6 +486,8 @@ def toEnd (history : List String) (st : LineSt) : LineSt :=
 
 def eofOut : IO Unit := putOut ("\r" ++ esc ++ "2K" ++ esc ++ "J\r\n")
 
+def interruptMark : String := "\x03"
+
 def ctrlCOut (t : Theme) (p2 : String) (st : LineSt) : IO Unit :=
   putOut ("\r" ++ esc ++ "2K" ++ esc ++ "J" ++ p2 ++ highlightCmd t (String.ofList st.buf) ++ t.paint t.muted " ^C" ++ "\r\n")
 
@@ -563,7 +565,7 @@ def editLoop (t : Theme) (p2 : String) (env : List (String × String))
       | .backspace => st := { delBack st with menu := {} }
       | .ctrl 'C' =>
         ctrlCOut t p2 st
-        out := some ""
+        out := some interruptMark
         done := true
       | .eof =>
         eofOut
@@ -615,7 +617,7 @@ def editLoop (t : Theme) (p2 : String) (env : List (String × String))
         st := { st with buf := keep ++ st.buf.drop st.cur, cur := keep.length }
       | .ctrl 'C' =>
         ctrlCOut t p2 st
-        out := some ""
+        out := some interruptMark
         done := true
       | .ctrl 'D' =>
         if st.buf.isEmpty then

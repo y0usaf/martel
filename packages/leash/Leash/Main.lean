@@ -163,14 +163,29 @@ def emitExit (res : EvalResult) : IO UInt32 := do
   writeErr (encode res.stderr)
   pure (if res.exitCode < 0 then 1 else res.exitCode.toNat.toUInt32)
 
+def runCommand (s : ReplState) (terminal : Bool) (act : ReplState → IO (ReplState × EvalResult)) : IO UInt32 := do
+  let (st, res) ← act (← if terminal then startSession s .command else pure s)
+  let code ← emitExit res
+  if terminal && st.x.abort == some 130 then dieInterrupted
+  pure code
+
+def promptInterrupted (s : ReplState) : IO (ReplState × EvalResult) := do
+  let (s', res) ← evalInput s ((getTrap s "INT").getD "") false false true
+  pure (setLastExit s' 130, res)
+
 def runReplLoop (initState : ReplState) : IO UInt32 := do
-  let mut state := initState
+  let mut state ← if initState.interactiveTty then startSession initState .nested else pure initState
   let mut lastCode : UInt32 := 0
   let mut buf := ""
   repeat
     state := (← reapZombies).foldl noteStatus state
     let (bytes, newline) ← readDelim 0 10
     let line := decode bytes ++ (if newline then "\n" else "")
+    if state.x.session != .none && (← takeSignal state.x.sigMask).isSome then
+      let (nextState, res) ← promptInterrupted state
+      state := nextState
+      let _ ← emitExit res
+      buf := ""
     if line.isEmpty then
       if !buf.trimAscii.toString.isEmpty then
         let (nextState, res) ← evalInputDirect state buf
@@ -510,7 +525,7 @@ def runInteractive (init : ReplState) (cliTheme : Option String) (cliSymbols : O
     (mode : Leash.Style.ColorMode) (term : Option String) (osc : Bool) : IO UInt32 := do
   let out := fun (s : String) => Leash.Tty.putOut s
   let w0 ← Leash.Tty.termWidth
-  let initW := { setEnvVar init "LEASH_COLS" (toString w0) with x.hooks := true }
+  let initW := { setEnvVar (← startSession init .nested) "LEASH_COLS" (toString w0) with x.hooks := true }
   let baseCfg0 := configFromEnv initW.env
   let baseCfg := { baseCfg0 with aliases := initW.aliases }
   let (rcCfg, rcSt0, rcOut0) ← loadRcConfig baseCfg initW
@@ -577,6 +592,12 @@ def runInteractive (init : ReplState) (cliTheme : Option String) (cliSymbols : O
     match lineOpt with
     | none => break
     | some line =>
+      if line == Leash.Tty.interruptMark then
+        let (st', res) ← promptInterrupted st
+        st := st'
+        lastExit := 130
+        out (printable (res.stdout ++ res.stderr))
+        continue
       let trimmed := line.trimAscii.toString
       if trimmed.isEmpty then continue
       let (stX, preX) ← runHooks st "preexec" [line]
@@ -779,15 +800,13 @@ def main (argv : List String) : IO UInt32 := do
       match opts.cmd with
       | some c =>
         let isTty ← Leash.Tty.isInteractiveTty
-        let (_, res) ← runCmdWithConfig { initState with interactiveTty := isTty } c
-        emitExit res
+        runCommand { initState with interactiveTty := isTty } isTty fun s => runCmdWithConfig s c
       | none =>
         match opts.scriptFile with
         | some path =>
           try
             let src := decode (← IO.FS.readBinFile (System.FilePath.mk path))
-            let (_, res) ← evalInputStream initState src false false
-            emitExit res
+            runCommand initState (← Leash.Tty.isInteractiveTty) fun s => evalInputStream s src false false
           catch e =>
             stderr.putStr s!"leash: {path}: {e}\n"
             pure 127

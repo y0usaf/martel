@@ -27,6 +27,17 @@ structure HistoryBuf where
 
 abbrev AssocArr := List (Nat × String × String)
 
+inductive Session where
+  | none
+  | prompt
+  | nested
+  | command
+deriving BEq
+
+def Session.inner : Session → Session
+  | .prompt => .nested
+  | m => m
+
 structure ShellExt where
   assocs : List (String × AssocArr) := []
   localAssocs : List (List (String × Option AssocArr)) := []
@@ -47,6 +58,9 @@ structure ShellExt where
   sigMask : Nat := 0
   holdTraps : Bool := false
   abort : Option Int := none
+  session : Session := .none
+  looping : Bool := false
+  line : String := ""
 
 structure ReplState where
   cwd : String

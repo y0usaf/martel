@@ -1669,8 +1669,18 @@ def signalJob (j : JobEntry) (sig : Nat) : IO Bool := do
       let _ ← sendSignal (0 - USize.ofNat j.pid) 18
   pure ok
 
+def trapSignals (s : ReplState) : List (Nat × String) :=
+  s.traps.filterMap (fun (k, cmd) =>
+    match parseKillSig k with
+    | some (_, n) => if n == 0 || n == 9 || n == 19 then none else some (n, cmd)
+    | none => none)
+
+def intMask (s : ReplState) : Nat :=
+  if s.x.session == .none || (trapSignals s).lookup 2 == some "" then 0 else signalBit 2
+
 def trappedSignal (s : ReplState) : IO (Option Nat) :=
-  if s.x.sigMask == 0 || s.x.holdTraps then pure none else pendingSignal s.x.sigMask
+  let mask := if s.x.session != .none then intMask s else if s.x.holdTraps then 0 else s.x.sigMask
+  if mask == 0 then pure none else pendingSignal mask
 
 def waitForJob (s : ReplState) (j : JobEntry) : IO (ReplState × Int × String × String) := do
   let mut st := s
@@ -1753,39 +1763,6 @@ def evalWait (s : ReplState) (args : List String) : IO (ReplState × EvalResult)
   let (st', r) := done st last pid
   return (st', { r with stderr := err })
 
-def isStaticSelf : IO Bool := do
-  try
-    let maps ← IO.FS.readFile "/proc/self/maps"
-    pure ((maps.splitOn "libc.so").length == 1)
-  catch _ => pure false
-
-def findLeashBin : IO (Option String) := do
-  try
-    let exe ← IO.appPath
-    if ← isStaticSelf then
-      return some exe.toString
-    match exe.parent with
-    | some dir =>
-      let cand := dir / "leash"
-      if ← cand.pathExists then return some cand.toString
-    | none => pure ()
-  catch _ => pure ()
-  pure none
-
-def mkFgStatusPath (tag : String) : IO String := do
-  let ns ← IO.monoNanosNow
-  pure s!"/tmp/.leash_fg_{tag}_{ns}"
-
-def parseStopStatus (txt : String) : Option Nat :=
-  let t := txt.trimAscii.toString
-  if t.startsWith "S " then
-    (String.ofList (t.toList.drop 2)).trimAscii.toString.toNat?
-  else
-    none
-
-def cmdDisplayStr (cmd : String) (args : List String) : String :=
-  if args.isEmpty then cmd else cmd ++ " " ++ String.intercalate " " args
-
 def withTerminal {α : Type} (act : IO α) : IO α := do
   let tty ← try pure (some (← openHigh "/dev/tty" .readWrite)) catch _ => pure none
   match tty with
@@ -1799,17 +1776,15 @@ def withTerminal {α : Type} (act : IO α) : IO α := do
     finally
       closeFd fd
 
-def trapSignals (s : ReplState) : List (Nat × String) :=
-  s.traps.filterMap (fun (k, cmd) =>
-    match parseKillSig k with
-    | some (_, n) => if n == 0 || n == 9 || n == 19 then none else some (n, cmd)
-    | none => none)
-
 def signalMask (s : ReplState) : Nat :=
   let sigs := trapSignals s
   let caught := (sigs.filter (!·.2.isEmpty)).map (·.1)
   let fatal := if s.x.jobPid != 0 && (getTrap s "EXIT").any (!·.isEmpty) then [1, 15].filter (fun n => (sigs.lookup n).isNone) else []
   (caught ++ fatal).foldl (fun m n => m ||| signalBit n) 0
+
+def abortEval (code : Int) (s : ReplState) : ReplState × EvalResult :=
+  ({ s with lastExit := code, x.abort := some code },
+   { ok := false, exitCode := code, stdout := "", stderr := "", shouldExit := true, flow := .exit code })
 
 def watchChild (pid fatal : Nat) : IO Int := do
   if fatal == 0 then return ← waitPid (UInt32.ofNat pid)
@@ -1817,23 +1792,81 @@ def watchChild (pid fatal : Nat) : IO Int := do
     if let .changed st ← childState pid false then
       if st % 256 != 127 && st != 0xffff then return exitOfStatus st
     if let some sig ← pendingSignal fatal then return Int.ofNat (128 + sig)
-    IO.sleep 5
+    awaitChild pid fatal
   pure 127
 
+def readMask (s : ReplState) : Nat :=
+  if (trapSignals s).any (·.1 == 2) && !s.x.holdTraps then 0 else intMask s
+
+def childEnded (s : ReplState) (code : Int) : IO Unit := do
+  if s.x.session == .command && code != 130 then
+    let _ ← takeSignal (readMask s)
+
+def jobControl (s : ReplState) : Bool :=
+  s.x.session == .prompt
+
+def interrupted (s : ReplState) : ReplState × EvalResult :=
+  if s.x.looping || (trapSignals s).all (·.1 != 2) then abortEval 130 s
+  else (s, { ok := false, exitCode := 130, stdout := "", stderr := "" })
+
+def awaitForeground (s : ReplState) (pid : Nat) : IO (ReplState × EvalResult) := do
+  let find := fun (st : ReplState) => st.jobs.reverse.find? (·.pid == pid)
+  let mut st := s
+  repeat
+    match (find st).map (fun (j : JobEntry) => (j.status, pendingMembers j)) with
+    | some (JobStatus.running, member :: _) => st ← pollMember true st member
+    | _ => break
+  takeTerminal
+  match find st with
+  | some j =>
+    if j.status matches .stopped then
+      return (st, { ok := false, exitCode := Int.ofNat (128 + j.stopSig), stdout := formatJobLine j ++ "\n", stderr := "" })
+    let codes := j.members.map (fun (_, status) => exitOfStatus (status.getD 0))
+    let ended := { st with jobs := st.jobs.filter (·.pid != pid) }
+    if j.members.any (fun (_, status) => status.any (· % 128 == 2)) then
+      let (st', res) := interrupted ended
+      return (st', { res with codes := codes })
+    let code := jobExit j
+    pure (ended, { ok := code == 0, exitCode := code, stdout := "", stderr := "", codes := codes })
+  | none => pure (st, errRes "" 127)
+
+def runForeground (s : ReplState) (src : String) (fork : (Nat → IO Unit) → IO (List UInt32)) :
+    IO (ReplState × EvalResult) := do
+  let outs ← claimCaptures false
+  try
+    let pids ← fork fun leader => do
+      enterForeground leader
+      for (fd, own) in outs do
+        let _ ← Posix.dup2 own fd
+    let members := pids.map (·.toNat)
+    let leader := members.headD 0
+    for pid in members do setGroup pid leader
+    giveTerminal leader
+    let job := members.getLastD 0
+    let (st, _) := addJob { s with nextJobId := nextFreeJobId s } job src .running (members.map (·, none)) s.pipefail true
+    awaitForeground { st with lastBgPid := s.lastBgPid } job
+  finally
+    for (_, own) in outs do closeFd own
+
+def cmdDisplayStr (cmd : String) (args : List String) : String :=
+  if args.isEmpty then cmd else cmd ++ " " ++ String.intercalate " " args
+
 def evalExternal (s : ReplState) (cmdEnv : List (String × String))
-    (cmd : String) (args : List String) : IO EvalResult := do
-  if s.x.sigMask == 0 then return ← spawnExternal s cmdEnv cmd args
-  let pid ← forkChild do
-    let res ← spawnExternal { s with x.sigMask := 0, x.execTail := true, traps := [] } cmdEnv cmd args
+    (cmd : String) (args : List String) : IO (ReplState × EvalResult) := do
+  if s.x.sigMask == 0 then return (s, ← spawnExternal s cmdEnv cmd args)
+  let child := do
+    defaultSigpipe
+    let res ← spawnExternal { s with x.sigMask := 0, x.session := .none, x.execTail := true, traps := [] } cmdEnv cmd args
     writeErr (encode res.stderr)
     pure res.exitCode
+  if jobControl s then
+    return ← runForeground s (cmdDisplayStr cmd args) fun enter => do pure [← forkChild (do enter 0; child)]
+  let pid ← forkChild child
   let caught := (trapSignals s).foldl (fun m (n, _) => m ||| signalBit n) 0
-  let code ← watchChild pid.toNat (if s.x.holdTraps then 0 else s.x.sigMask ^^^ (s.x.sigMask &&& caught))
-  pure { ok := code == 0, exitCode := code, stdout := "", stderr := "" }
-
-def abortEval (code : Int) (s : ReplState) : ReplState × EvalResult :=
-  ({ s with lastExit := code, x.abort := some code },
-   { ok := false, exitCode := code, stdout := "", stderr := "", shouldExit := true, flow := .exit code })
+  let fatal := if s.x.holdTraps then 0 else s.x.sigMask ^^^ (s.x.sigMask &&& caught)
+  let code ← watchChild pid.toNat (if s.x.session == .none then fatal else 0)
+  childEnded s code
+  pure (s, { ok := code == 0, exitCode := code, stdout := "", stderr := "" })
 
 def evalExternalState (s : ReplState) (cmdEnv : List (String × String))
     (cmd : String) (args : List String) (stdinOpt : Option String) : IO (ReplState × EvalResult) := do
@@ -1851,55 +1884,12 @@ def evalExternalState (s : ReplState) (cmdEnv : List (String × String))
         | .error e => return (s, errRes s!"{cmd}: {e}" 126)
         | .ok _ => pure ()
     | none => pure ()
-    match ← findLeashBin with
-    | none =>
-      let res ← evalExternal s cmdEnv cmd args
-      pure (s, res)
-    | some leashBin =>
-      let (runCmd, runArgs) :=
-        if s.umask != 18 then
-          ("sh", ["-c", s!"umask {formatUmask s.umask}; exec \"$@\"", "_", cmd] ++ args)
-        else
-          (cmd, args)
-      match ← findInPathExt cmdEnv runCmd s.sandboxRoot s.cwd with
-      | none => pure (s, errRes s!"{runCmd}: command not found" 127)
-      | some exePath =>
-        let statusFile ← mkFgStatusPath "run"
-        let envArr := buildEnvOverrides s.initEnv cmdEnv
-        try
-          let (exitCode, reaped) ← asSubreaper do
-            let child ← IO.Process.spawn {
-              cmd := leashBin
-              args := (#["--fg-run", statusFile, exePath] ++ runArgs.toArray)
-              cwd := spawnDir s
-              env := envArr
-              stdin := .inherit
-              stdout := .inherit
-              stderr := .inherit
-            }
-            waitPidReaping child.pid
-          let s := reaped.foldl noteStatus s
-          let stTxt ← try IO.FS.readFile statusFile catch _ => pure ""
-          try IO.FS.removeFile statusFile catch _ => pure ()
-          if exitCode == 148 then
-            match parseStopStatus stTxt with
-            | some pid =>
-              let dcmd := cmdDisplayStr cmd args
-              let (s', id) := addJob { s with nextJobId := nextFreeJobId s } pid dcmd .stopped (group := true)
-              let j : JobEntry := { id := id, pid := pid, cmd := dcmd, status := .stopped }
-              pure (s', { ok := false, exitCode := 148, stdout := formatJobLine j ++ "\n", stderr := "" })
-            | none =>
-              pure (s, { ok := false, exitCode := 148, stdout := "", stderr := "" })
-          else
-            let codeInt : Int := Int.ofNat exitCode.toNat
-            if exitCode == 130 && (parseStopStatus stTxt).isSome then return abortEval 130 s
-            pure (s, { ok := exitCode == 0, exitCode := codeInt, stdout := "", stderr := "" })
-        catch e =>
-          try IO.FS.removeFile statusFile catch _ => pure ()
-          pure (s, errRes s!"{cmd}: {e}" 127)
+    if (← findInPathExt cmdEnv cmd s.sandboxRoot s.cwd).isNone then
+      return (s, errRes s!"{cmd}: command not found" 127)
+    evalExternal s cmdEnv cmd args
   else
-    let res ← evalExternal s cmdEnv cmd args
-    pure (← settleJobs s, res)
+    let (s', res) ← evalExternal s cmdEnv cmd args
+    pure (← settleJobs s', res)
 
 def defaultEvalFuel : Nat := 16384
 
@@ -2436,7 +2426,11 @@ def keptTraps (s : ReplState) : List (String × String) :=
   s.traps.filter (fun (k, cmd) => cmd.isEmpty || (k == "ERR" && s.x.errtrace))
 
 def syncSignals (old new : ReplState) : IO ReplState := do
-  if (old.traps.isEmpty && new.traps.isEmpty) || new.interactiveTty then return new
+  if old.traps.isEmpty && new.traps.isEmpty then return new
+  if new.x.session != .none then
+    let _ ← Posix.signal 2 (if (trapSignals new).lookup 2 == some "" then 1 else 0)
+    return { new with x.holdTraps := new.x.holdTraps && new.traps == old.traps }
+  if new.interactiveTty then return new
   let was := trapSignals old
   let now := trapSignals new
   let mask := signalMask new
@@ -2461,8 +2455,12 @@ def pollTraps (run : ReplState → SCmd → IO (ReplState × EvalResult)) :
     match (trapSignals s).lookup sig with
     | none =>
       let code := Int.ofNat (128 + sig)
-      pure (setLastExit s code, { res with ok := false, exitCode := code, shouldExit := true, flow := .exit code })
+      let next := if s.x.session == .none then setLastExit s code else (abortEval code s).1
+      pure (next, { res with ok := false, exitCode := code, shouldExit := true, flow := .exit code })
     | some act =>
+      let (s, res) :=
+        if s.x.abort.isNone then (s, res)
+        else (setLastExit { s with x.abort := none } 130, { res with exitCode := 130, shouldExit := false, flow := .none })
       match parseScript act with
       | .error e =>
         reportSyntax "trap" e
@@ -2475,14 +2473,23 @@ def pollTraps (run : ReplState → SCmd → IO (ReplState × EvalResult)) :
           pollTraps run n (setLastExit s2 s.lastExit,
             { res with stdout := res.stdout ++ tr.stdout, stderr := res.stderr ++ tr.stderr })
 
-def forkStages (run : ReplState → SCmd → IO (ReplState × EvalResult)) (enter : IO Unit) (s : ReplState) :
+def settleSignals (run : ReplState → SCmd → IO (ReplState × EvalResult)) (r : ReplState × EvalResult) :
+    IO (ReplState × EvalResult) := do
+  let (s, res) := r
+  if (s.x.holdTraps && s.x.session == .none) || !(← signalsPending) then return r
+  if s.x.holdTraps then
+    if s.x.abort.isSome || (← trappedSignal s).isNone then return r
+    return ((abortEval 130 s).1, { res with ok := false, exitCode := 130, shouldExit := true, flow := .exit 130 })
+  if s.x.abort.isNone || (s.x.session != .none && s.x.abort == some 130) then pollTraps run 64 r else pure r
+
+def forkStages (run : ReplState → SCmd → IO (ReplState × EvalResult)) (enter : Nat → IO Unit) (s : ReplState) :
     Option UInt32 → List UInt32 → List SCmd → IO (List UInt32)
   | _, pids, [] => pure pids.reverse
   | prev, pids, stage :: rest => do
     let link ← if rest.isEmpty then pure none else pure (some (← pipe))
     let pid ← forkChild do
       defaultSigpipe
-      enter
+      enter (pids.getLastD 0).toNat
       if let some fd := prev then
         let _ ← Posix.dup2 fd 0
         closeFd fd
@@ -2491,19 +2498,42 @@ def forkStages (run : ReplState → SCmd → IO (ReplState × EvalResult)) (ente
         closeFd p.wr
         closeFd p.rd
       let self ← Posix.syscall6 39 0 0 0 0 0 0
-      let (_, res) ← run { s with x.jobPid := self.toNat, x.sigMask := 0, x.jobStdin := stageStdin s prev.isSome stage } stage
+      let (_, res) ← run { s with x.jobPid := self.toNat, x.sigMask := 0, x.session := .none, x.jobStdin := stageStdin s prev.isSome stage } stage
       pure res.exitCode
     if let some fd := prev then closeFd fd
     if let some p := link then closeFd p.wr
     forkStages run enter s (link.map (·.rd)) (pid :: pids) rest
 
-def runPipeline (run : ReplState → SCmd → IO (ReplState × EvalResult)) (s : ReplState)
-    (stages : List SCmd) : IO (List Int) := do
-  (← forkStages run (pure ()) (detachJobs s false) none [] stages).mapM waitPid
+def startSession (s : ReplState) (mode : Session) : IO ReplState := do
+  let _ ← Posix.signal 2 0
+  let extra := if mode == .command then [] else [3, 20, 21, 22]
+  setSignalMask (extra.foldl (fun m n => m ||| signalBit n) (signalBit 2))
+  pure { s with x.session := mode, x.sigMask := signalBit 2 }
 
-def enterJob (control : Bool) (outs : List (UInt32 × UInt32)) : IO Unit := do
+def dieInterrupted : IO Unit := do
+  let _ ← sendSignal (← selfPid) 2
+  setSignalMask 0
+
+def ownInterrupts (run : ReplState → SCmd → IO (ReplState × EvalResult)) (s : ReplState) (cmd : SCmd) :
+    IO (ReplState × EvalResult) := do
+  if cmd matches .simple _ _ _ then return ← run s cmd
+  let r ← run (← startSession { s with traps := keptTraps s } .command) cmd
+  if r.1.x.abort == some 130 then dieInterrupted
+  pure r
+
+def runPipeline (run : ReplState → SCmd → IO (ReplState × EvalResult)) (s : ReplState)
+    (stages : List SCmd) : IO (ReplState × EvalResult) := do
+  let inner := { detachJobs s false with interactiveTty := false }
+  if jobControl s then
+    return ← runForeground s s.x.line fun enter => forkStages (ownInterrupts run) enter inner none [] stages
+  let codes ← (← forkStages run (fun _ => pure ()) inner none [] stages).mapM waitPid
+  childEnded s (codes.getLastD 0)
+  let code := if s.pipefail then codes.foldl (fun acc c => if c != 0 then c else acc) 0 else codes.getLastD 0
+  pure (s, { ok := code == 0, exitCode := code, stdout := "", stderr := "", codes := codes })
+
+def enterJob (control ignore : Bool) (outs : List (UInt32 × UInt32)) : IO Unit := do
   for sig in [2, 3] do
-    let _ ← Posix.signal sig (if control then 0 else 1)
+    let _ ← Posix.signal sig (if ignore then 1 else 0)
   if control then
     for sig in [20, 21, 22] do
       let _ ← Posix.signal sig 0
@@ -2514,7 +2544,7 @@ def enterJob (control : Bool) (outs : List (UInt32 × UInt32)) : IO Unit := do
 def launchJob (run : ReplState → SCmd → IO (ReplState × EvalResult)) (s0 : ReplState)
     (cmd : SCmd) (src : String) : IO ReplState := do
   let s ← settleJobs s0
-  let control := s.interactiveTty && s.x.hooks
+  let control := s.interactiveTty && (s.x.hooks || jobControl s)
   let stages :=
     match cmd with
     | .pipe _ cs => if control && cs.length > 1 then [.pipe false cs] else cs
@@ -2523,7 +2553,7 @@ def launchJob (run : ReplState → SCmd → IO (ReplState × EvalResult)) (s0 : 
   try
     let input ← if control || s.x.jobStdin != 0 then pure none else some <$> openHigh "/dev/null" .read
     let inner := { detachJobs s true with interactiveTty := false, x.holdTraps := false, traps := keptTraps s }
-    let pids ← forkStages (fun st c => do closeInternalFds; run st c) (enterJob control outs) inner input [] stages
+    let pids ← forkStages (fun st c => do closeInternalFds; run st c) (fun _ => enterJob control (!control && s.x.session != .nested) outs) inner input [] stages
     if control then
       for pid in pids do
         let _ ← Posix.syscall6 109 pid.toUSize pid.toUSize 0 0 0 0
@@ -3464,37 +3494,37 @@ def parseReadOpts : Nat → ReadOpts → List String → Except String ReadOpts
 def utf8Tail (b : UInt8) : Nat :=
   if b ≥ 0xC2 && b < 0xE0 then 1 else if b ≥ 0xE0 && b < 0xF0 then 2 else if b ≥ 0xF0 && b < 0xF5 then 3 else 0
 
-def readCharsLoop (fd : UInt32) (delim : Option UInt8) (raw : Bool) : Nat → ByteArray → IO (ByteArray × Bool)
+def readCharsLoop (mask : Nat) (fd : UInt32) (delim : Option UInt8) (raw : Bool) : Nat → ByteArray → IO (ByteArray × Bool)
   | 0, acc => pure (acc, true)
   | left + 1, acc => do
-    match ← readByte fd with
+    match ← readByte fd mask with
     | none => pure (acc, false)
     | some b =>
       if delim == some b then return (acc, true)
       if !raw && b == 92 then
-        match ← readByte fd with
+        match ← readByte fd mask with
         | none => return (acc, false)
         | some next =>
-          if next == 10 then return ← readCharsLoop fd delim raw (left + 1 - 1) acc
-          return ← readCharsLoop fd delim raw left ((acc.push 92).push next)
+          if next == 10 then return ← readCharsLoop mask fd delim raw (left + 1 - 1) acc
+          return ← readCharsLoop mask fd delim raw left ((acc.push 92).push next)
       let mut out := acc.push b
       for _ in [0:utf8Tail b] do
-        match ← readByte fd with
+        match ← readByte fd mask with
         | some c => out := out.push c
         | none => return (out, false)
-      readCharsLoop fd delim raw left out
+      readCharsLoop mask fd delim raw left out
 
 def oddBackslashes (b : ByteArray) : Bool :=
   (b.toList.reverse.takeWhile (· == 92)).length % 2 == 1
 
-def readLineLoop (fd : UInt32) (delim : UInt8) (raw : Bool) : Nat → ByteArray → IO (ByteArray × Bool)
+def readLineLoop (mask : Nat) (fd : UInt32) (delim : UInt8) (raw : Bool) : Nat → ByteArray → IO (ByteArray × Bool)
   | 0, acc => pure (acc, false)
   | fuel + 1, acc => do
-    let (chunk, found) ← readDelim fd delim
+    let (chunk, found) ← readDelim fd delim mask
     let joined := acc ++ chunk
     if !raw && found && oddBackslashes joined then
       let kept := joined.extract 0 (joined.size - 1)
-      readLineLoop fd delim raw fuel (if delim == 10 then kept else kept.push delim)
+      readLineLoop mask fd delim raw fuel (if delim == 10 then kept else kept.push delim)
     else pure (joined, found)
 
 def evalShellRead (s : ReplState) (args : List String) (prefixIfs : Option String) : IO (ReplState × EvalResult) := do
@@ -3503,9 +3533,10 @@ def evalShellRead (s : ReplState) (args : List String) (prefixIfs : Option Strin
   | .ok o =>
     let fd := UInt32.ofNat o.fd
     if !(← isOpen fd) then return (s, errRes s!"read: {o.fd}: invalid file descriptor: Bad file descriptor")
+    let mask := readMask s
     let (bytes, complete) ← match o.limit with
-      | some n => readCharsLoop fd (if o.exact then none else some o.delim) o.raw n ByteArray.empty
-      | none => readLineLoop fd o.delim o.raw (1 <<< 40) ByteArray.empty
+      | some n => readCharsLoop mask fd (if o.exact then none else some o.delim) o.raw n ByteArray.empty
+      | none => readLineLoop mask fd o.delim o.raw (1 <<< 40) ByteArray.empty
     let line := decode (dropNul bytes)
     let ifs := if o.exact || (o.names.isEmpty && o.array.isNone) then "" else prefixIfs.getD ((getShellVar s "IFS").getD " \t\n")
     let status := fun (st : ReplState) =>
@@ -3536,11 +3567,11 @@ def mapfileUnit : Nat → List String → Nat × List String
     let (fd, others) := mapfileUnit fuel rest
     (fd, a :: others)
 
-def readRecords (fd : UInt32) (delim : UInt8) : Nat → ByteArray → IO ByteArray
+def readRecords (mask : Nat) (fd : UInt32) (delim : UInt8) : Nat → ByteArray → IO ByteArray
   | 0, acc => pure acc
   | n + 1, acc => do
-    let (chunk, found) ← readDelim fd delim
-    if found then readRecords fd delim n ((acc ++ chunk).push delim)
+    let (chunk, found) ← readDelim fd delim mask
+    if found then readRecords mask fd delim n ((acc ++ chunk).push delim)
     else pure (acc ++ chunk)
 
 def cutRecordsAtNul (delim : UInt8) (data : ByteArray) : ByteArray :=
@@ -3556,7 +3587,7 @@ def evalMapfileFd (s : ReplState) (args : List String) : IO (ReplState × EvalRe
   if !(← isOpen fd) then return (s, errRes s!"mapfile: {unit}: invalid file descriptor: Bad file descriptor")
   let opts := parseMapfileArgs {} rest
   let delim := (encode (String.singleton opts.delim))[0]?.getD 0
-  let data ← if opts.count > 0 then readRecords fd delim (opts.count + opts.skip) ByteArray.empty else readAll fd
+  let data ← if opts.count > 0 then readRecords (readMask s) fd delim (opts.count + opts.skip) ByteArray.empty else readAll fd (readMask s)
   pure (evalMapfile s rest (decode (if delim == 0 then data else cutRecordsAtNul delim data)))
 
 
@@ -3689,8 +3720,8 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
           reportSyntax "process substitution" e
           pure (s, ByteArray.empty)
         | .ok cmd =>
-          let sub : ReplState := { detachJobs (freshLocals s) false with interactiveTty := false }
-          let ((subAfter, _), captured) ← captureOut (evalSCmdFuel f sub cmd none)
+          let sub : ReplState := { detachJobs (freshLocals s) false with interactiveTty := false, x.session := s.x.session.inner }
+          let ((subAfter, _), captured) ← captureOut (intMask s) (evalSCmdFuel f sub cmd none)
           pure (keepAbort s subAfter, captured)
       if s.x.abort.isSome then return (s, .error "")
       try
@@ -3722,7 +3753,7 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
             reportSyntax "process substitution" e
             pure 2
           | .ok body =>
-            let sub : ReplState := { detachJobs (freshLocals s) false with interactiveTty := false }
+            let sub : ReplState := { detachJobs (freshLocals s) false with interactiveTty := false, x.sigMask := 0, x.session := .none }
             let (_, res) ← evalSCmdFuel f sub body none
             pure res.exitCode
         closeFd reader
@@ -4009,14 +4040,14 @@ def runCmdSubFuel (fuel : Nat) (s : ReplState) (src : String) : IO (String × Re
       pure ("", setLastExit s 2)
     | .ok cmd =>
       let s ← settleJobs s
-      let sub : ReplState := { detachJobs (freshLocals s) false with interactiveTty := false, x.holdTraps := true, traps := if s.x.errtrace then s.traps else s.traps.filter (·.1 != "ERR") }
+      let sub : ReplState := { detachJobs (freshLocals s) false with interactiveTty := false, x.session := s.x.session.inner, x.holdTraps := true, traps := if s.x.errtrace then s.traps else s.traps.filter (·.1 != "ERR") }
       let body : SCmd := match cmd with
         | .simple [] [] [r] =>
           match r.op with
           | .inp => .redir (.simple [] [[.lit "cat"]] []) [r]
           | _ => cmd
         | _ => cmd
-      let ((subAfter, res), raw) ← captureOut (evalSCmdFuel f sub body none)
+      let ((subAfter, res), raw) ← captureOut (intMask s) (evalSCmdFuel f sub body none)
       let clean := dropNul raw
       if clean.size != raw.size then
         writeErr "leash: warning: command substitution: ignored null byte in input\n".toUTF8
@@ -4339,40 +4370,13 @@ def evalArgvFuel (fuel : Nat) (s : ReplState) (cmdEnv : List (String × String))
           match parseJobSpec s spec with
           | none => pure (s, errRes s!"fg: {spec}: no such job")
           | some j =>
-            match ← (if s.interactiveTty && j.group then findLeashBin else pure none) with
-            | some leashBin =>
-              let statusFile ← mkFgStatusPath "cont"
-              try
-                let child ← IO.Process.spawn {
-                  cmd := leashBin
-                  args := #["--fg-cont", statusFile, toString ((j.members.head?.map (·.1)).getD j.pid)]
-                  cwd := spawnDir s
-                  stdin := .inherit
-                  stdout := .inherit
-                  stderr := .inherit
-                }
-                let (exitCode, reaped) ← waitPidReaping child.pid
-                let s := reaped.foldl noteStatus s
-                let stTxt ← try IO.FS.readFile statusFile catch _ => pure ""
-                try IO.FS.removeFile statusFile catch _ => pure ()
-                if exitCode == 148 then
-                  match parseStopStatus stTxt with
-                  | some _ =>
-                    let j' := { j with status := .stopped }
-                    let s' := updateJobStatus s j.id .stopped
-                    pure (s', { ok := false, exitCode := 148, stdout := formatJobLine j' ++ "\n", stderr := "" })
-                  | none =>
-                    let s' := removeJob s j.id
-                    pure (s', { ok := false, exitCode := 148, stdout := "", stderr := "" })
-                else
-                  let (s', ec, _, _) ← waitForJob s j
-                  pure (s', { ok := ec == 0, exitCode := ec, stdout := "", stderr := "" })
-              catch e =>
-                try IO.FS.removeFile statusFile catch _ => pure ()
-                pure (s, errRes s!"fg: {e}" 1)
-            | none =>
+            let s1 := updateJobStatus s j.id .running
+            if jobControl s && j.group then
+              giveTerminal ((j.members.head?.map (·.1)).getD j.pid)
               let _ ← signalJob j 18
-              let s1 := updateJobStatus s j.id .running
+              awaitForeground s1 j.pid
+            else
+              let _ ← signalJob j 18
               let (s2, ec, out, err) ← waitForJob s1 j
               pure (s2, { ok := ec == 0, exitCode := ec, stdout := out, stderr := err })
         | "eval", [] => pure (s, okRes)
@@ -4660,6 +4664,9 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
     let tail := s.x.execTail && execTailPos cmd
     let s := if s.x.execTail then { s with x.execTail := false } else s
     let s := if s.x.jobStdin == 2 && !(cmd matches .subshell _) then { s with x.jobStdin := 1 } else s
+    let looping := s.x.looping
+    let loops := s.x.session != .none && (cmd matches .forC _ _ _ | .forArith _ _ _ _ | .whileC _ _ _)
+    let s := if loops then { s with x.looping := true } else s
     let done ← (do
         match cmd with
         | .seq cmds =>
@@ -4675,10 +4682,8 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
             | [single] => evalSCmdFuel f s single stdinOpt (suppressErrexit || neg)
             | stages =>
               let s ← settleJobs s
-              let codes ← runPipeline (fun st c => evalSCmdFuel f st c stdinOpt true) { s with interactiveTty := false } stages
-              let lastCode := codes.getLastD 0
-              let code := if s.pipefail then codes.foldl (fun acc c => if c != 0 then c else acc) 0 else lastCode
-              pure (setLastExit (← settleJobs s) code, { ok := code == 0, exitCode := code, stdout := "", stderr := "", codes := codes })
+              let (s', res) ← runPipeline (fun st c => evalSCmdFuel f st c stdinOpt true) s stages
+              pure (setLastExit (← settleJobs s') res.exitCode, res)
           let (s'', r2) ←
             if cmds.length ≥ 2 then leafPost (fun st c => evalSCmdFuel f st c none true) (suppressErrexit || neg) rawRes.codes (s', rawRes)
             else pure (s', rawRes)
@@ -4777,6 +4782,9 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
               cleanupProcSubs psRef
           leafPost (fun st c => evalSCmdFuel f st c none true) suppressErrexit [] r
         | .subshell body =>
+          if jobControl s then
+            let (s', res) ← runPipeline (fun st c => evalSCmdFuel f st c stdinOpt suppressErrexit) (← settleJobs s) [cmd]
+            return ← emitRes (← leafPost (fun st c => evalSCmdFuel f st c none true) suppressErrexit [] (setLastExit (← settleJobs s') res.exitCode, res))
           let sub : ReplState := {
             detachJobs (freshLocals s) true with
             traps := keptTraps s
@@ -4960,8 +4968,9 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
                 cur := exportShellVar cur name
             pure (setLastExit cur 0, okRes)
       : IO (ReplState × EvalResult))
-    let polls := done.1.x.abort.isNone && done.1.x.sigMask != 0 && !done.1.x.holdTraps && (cmd matches .simple _ _ _ | .subshell _ | .pipe _ _)
-    emitRes (enforceAbort (← if polls then pollTraps (fun st c => evalSCmdFuel f st c none true) 64 done else pure done))
+    let done := if loops then ({ done.1 with x.looping := looping }, done.2) else done
+    let polls := done.1.x.sigMask != 0 && (cmd matches .simple _ _ _ | .subshell _ | .pipe _ _ | .arithC _ | .condC _)
+    emitRes (enforceAbort (← if polls then settleSignals (fun st c => evalSCmdFuel f st c none true) done else pure done))
 
 end
 
@@ -5016,7 +5025,7 @@ def evalInputBody (s : ReplState) (input : String) (forceReset : Bool := false)
               | .ok tc =>
                 let stTrap := { setLastExit (clearTrap cur0 "EXIT") res0.exitCode with x.abort := none }
                 let (stAfter, trRes) ← evalSCmd stTrap tc none
-                pure (setLastExit stAfter res0.exitCode,
+                pure (setLastExit (keepAbort stAfter cur0) res0.exitCode,
                       { res0 with stdout := res0.stdout ++ trRes.stdout, stderr := res0.stderr ++ trRes.stderr })
           | none => pure (cur0, res0)
         else
@@ -5029,7 +5038,11 @@ def evalInputBody (s : ReplState) (input : String) (forceReset : Bool := false)
 
 def evalInputStream (s : ReplState) (input : String) (forceReset : Bool := false)
     (recordHist : Bool := true) (keepAlive : Bool := false) : IO (ReplState × EvalResult) := do
-  emitRes (← evalInputBody s input forceReset recordHist keepAlive)
+  if s.x.session == .none then return ← emitRes (← evalInputBody s input forceReset recordHist keepAlive)
+  let start := if (← takeSignal s.x.sigMask).isSome then setLastExit s 130 else s
+  let (s', res) ← evalInputBody { start with x.session := if keepAlive then .prompt else s.x.session, x.line := input.trimAscii.toString } input forceReset recordHist keepAlive
+  let _ ← takeSignal s.x.sigMask
+  emitRes ({ s' with x.session := s.x.session }, res)
 
 def evalInputDirect (s : ReplState) (input : String) (forceReset : Bool := false)
     (recordHist : Bool := true) (keepAlive : Bool := false) : IO (ReplState × EvalResult) := do

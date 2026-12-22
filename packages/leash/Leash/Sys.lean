@@ -133,139 +133,11 @@ def seekPos (fd : UInt32) : IO (Option UInt64) := do
   let pos ← Posix.lseek fd 0 1
   pure (if pos == 0xFFFFFFFFFFFFFFFF then none else some pos)
 
-def readLoop (fd : UInt32) (page : USize) : Nat → ByteArray → IO ByteArray
-  | 0, acc => pure acc
-  | fuel + 1, acc => do
-    let k ← Posix.read fd page pageSize
-    let n := k.toNat
-    if n == 0 || n > pageSize.toNat then pure acc
-    else readLoop fd page fuel (acc ++ (← peek page n))
-
-def readAll (fd : UInt32) : IO ByteArray := withPage fun page =>
-  readLoop fd page (1 <<< 40) ByteArray.empty
-
-def readByteLoop (fd : UInt32) (page : USize) (delim : UInt8) : Nat → Nat → ByteArray → IO (ByteArray × Bool)
-  | 0, _, acc => pure (acc, false)
-  | fuel + 1, len, acc => do
-    let at_ := page + USize.ofNat len
-    let k ← Posix.read fd at_ 1
-    if k.toNat != 1 then
-      pure (acc ++ (← peek page len), false)
-    else if (← Posix.memrchr at_ delim.toUInt32 1) != 0 then
-      pure (acc ++ (← peek page len), true)
-    else if len + 1 ≥ pageSize.toNat then
-      readByteLoop fd page delim fuel 0 (acc ++ (← peek page (len + 1)))
-    else
-      readByteLoop fd page delim fuel (len + 1) acc
-
-def readSeekLoop (fd : UInt32) (page : USize) (delim : UInt8) : Nat → ByteArray → IO (ByteArray × Bool)
-  | 0, acc => pure (acc, false)
-  | fuel + 1, acc => do
-    let k ← Posix.read fd page 4096
-    let n := k.toNat
-    if n == 0 || n > 4096 then pure (acc, false)
-    else
-      let chunk ← peek page n
-      match chunk.findIdx? (· == delim) with
-      | some i =>
-        let _ ← Posix.lseek fd (0 - UInt64.ofNat (n - i - 1)) 1
-        pure (acc ++ chunk.extract 0 i, true)
-      | none => readSeekLoop fd page delim fuel (acc ++ chunk)
-
-def readDelim (fd : UInt32) (delim : UInt8) : IO (ByteArray × Bool) := do
-  let seekable := (← seekPos fd).isSome
-  withPage fun page =>
-    if seekable then readSeekLoop fd page delim (1 <<< 40) ByteArray.empty
-    else readByteLoop fd page delim (1 <<< 40) 0 ByteArray.empty
-
-def readByte (fd : UInt32) : IO (Option UInt8) := withPage fun page => do
-  let k ← Posix.read fd page 1
-  if k.toNat != 1 then pure none
-  else
-    let b ← peek page 1
-    pure (some (b.get! 0))
-
-structure Pipe where
-  rd : UInt32
-  wr : UInt32
-
 def le32 (b : ByteArray) (i : Nat) : UInt32 :=
   (b.get! i).toUInt32 ||| ((b.get! (i + 1)).toUInt32 <<< 8) |||
     ((b.get! (i + 2)).toUInt32 <<< 16) ||| ((b.get! (i + 3)).toUInt32 <<< 24)
 
-def pipe : IO Pipe := do
-  let (r, w) ← withPage fun page => do
-    let rc ← Posix.pipe2 page 0x80000
-    if failed rc then throw (IO.userError "pipe failed")
-    let b ← peek page 8
-    pure (le32 b 0, le32 b 4)
-  pure { rd := ← moveHigh r, wr := ← moveHigh w }
-
-def defaultSigpipe : IO Unit := do
-  let _ ← Posix.signal 13 0
-
-def exitOfStatus (st : Nat) : Int :=
-  Int.ofNat (if st % 128 == 0 then st / 256 % 256 else 128 + st % 128)
-
-def peekStatus (page : USize) : IO Nat := do
-  pure (le32 (← peek page 4) 0).toNat
-
-def decodeStatus (page : USize) : IO Int := do
-  pure (exitOfStatus (← peekStatus page))
-
-def waitPid (pid : UInt32) : IO Int := withPage fun page => do
-  let rc ← Posix.waitpid pid page 0
-  if failed rc then pure 127
-  else decodeStatus page
-
-def anyChild : USize := 0 - 1
-
-def interrupted : USize := 0 - 4
-
-def setSubreaper (on : Bool) : IO Unit := do
-  let _ ← Posix.syscall6 157 36 (if on then 1 else 0) 0 0 0 0
-
-def asSubreaper {α : Type} (act : IO α) : IO α := do
-  setSubreaper true
-  try act
-  finally setSubreaper false
-
 def noPid (r : USize) : Bool := r == 0 || r > 0x7fffffff
-
-def reapZombies : IO (List (Nat × Nat)) :=
-  withPage fun page => do
-    let mut seen := []
-    repeat
-      let got ← Posix.syscall6 61 anyChild page 1 0 0 0
-      if noPid got then break
-      seen := (got.toNat, ← peekStatus page) :: seen
-    pure seen
-
-def waitPidReaping (pid : UInt32) : IO (Int × List (Nat × Nat)) := withPage fun page => do
-  let mut seen := []
-  repeat
-    let got ← Posix.syscall6 61 anyChild page 0 0 0 0
-    if got == pid.toUSize then return (← decodeStatus page, seen)
-    if got ≤ 0x7fffffff then seen := (got.toNat, ← peekStatus page) :: seen
-    else if got != interrupted then break
-  pure (127, seen)
-
-inductive ChildState where
-  | same
-  | gone
-  | changed (status : Nat)
-
-def childState (pid : Nat) (block : Bool) : IO ChildState := withPage fun page => do
-  let opts : USize := if block then 2 else 11
-  repeat
-    let got ← Posix.syscall6 61 (USize.ofNat pid) page opts 0 0 0
-    if got == 0 then return .same
-    if got ≤ 0x7fffffff then return .changed (← peekStatus page)
-    if got != interrupted then break
-  pure .gone
-
-def sendSignal (target : USize) (sig : Nat) : IO Bool := do
-  pure ((← Posix.syscall6 62 target (USize.ofNat sig) 0 0 0 0) == 0)
 
 def le64 (n : Nat) : ByteArray :=
   (List.range 8).foldl (fun acc i => acc.push (UInt8.ofNat (n >>> (8 * i)))) ByteArray.empty
@@ -297,6 +169,135 @@ def pendingSignal (mask : Nat) : IO (Option Nat) := withPage fun page => do
   let set := (le32 (← peek page 4) 0).toNat &&& mask
   pure ((List.range 32).find? (fun i => set.testBit i) |>.map (· + 1))
 
+def signalsPending : IO Bool := withPage fun page => do
+  let _ ← Posix.syscall6 127 page 8 0 0 0 0
+  [0, 1, 2, 3].anyM fun (i : USize) => do pure ((← Posix.memrchr (page + i) 0 1) == 0)
+
+def awaitReady (fd : UInt32) (mask : Nat) : IO Unit := do
+  let sig ← withWords [mask] fun page => Posix.syscall6 289 (0 - 1) page 8 0x80000 0 0
+  let entry := fun (n : Nat) => n % 4294967296 + 4294967296
+  let _ ← withWords [entry fd.toNat, entry sig.toNat] fun page => Posix.syscall6 7 page 2 (0 - 1) 0 0 0
+  closeFd sig.toUInt32
+
+def readable (mask : Nat) (fd : UInt32) : IO Bool := do
+  if mask == 0 then return true
+  awaitReady fd mask
+  pure (← pendingSignal mask).isNone
+
+def readLoop (mask : Nat) (fd : UInt32) (page : USize) : Nat → ByteArray → IO ByteArray
+  | 0, acc => pure acc
+  | fuel + 1, acc => do
+    if !(← readable mask fd) then return acc
+    let k ← Posix.read fd page pageSize
+    let n := k.toNat
+    if n == 0 || n > pageSize.toNat then pure acc
+    else readLoop mask fd page fuel (acc ++ (← peek page n))
+
+def readAll (fd : UInt32) (mask : Nat := 0) : IO ByteArray := withPage fun page =>
+  readLoop mask fd page (1 <<< 40) ByteArray.empty
+
+def readByteLoop (mask : Nat) (fd : UInt32) (page : USize) (delim : UInt8) : Nat → Nat → ByteArray → IO (ByteArray × Bool)
+  | 0, _, acc => pure (acc, false)
+  | fuel + 1, len, acc => do
+    if !(← readable mask fd) then return (acc, false)
+    let at_ := page + USize.ofNat len
+    let k ← Posix.read fd at_ 1
+    if k.toNat != 1 then
+      pure (acc ++ (← peek page len), false)
+    else if (← Posix.memrchr at_ delim.toUInt32 1) != 0 then
+      pure (acc ++ (← peek page len), true)
+    else if len + 1 ≥ pageSize.toNat then
+      readByteLoop mask fd page delim fuel 0 (acc ++ (← peek page (len + 1)))
+    else
+      readByteLoop mask fd page delim fuel (len + 1) acc
+
+def readSeekLoop (fd : UInt32) (page : USize) (delim : UInt8) : Nat → ByteArray → IO (ByteArray × Bool)
+  | 0, acc => pure (acc, false)
+  | fuel + 1, acc => do
+    let k ← Posix.read fd page 4096
+    let n := k.toNat
+    if n == 0 || n > 4096 then pure (acc, false)
+    else
+      let chunk ← peek page n
+      match chunk.findIdx? (· == delim) with
+      | some i =>
+        let _ ← Posix.lseek fd (0 - UInt64.ofNat (n - i - 1)) 1
+        pure (acc ++ chunk.extract 0 i, true)
+      | none => readSeekLoop fd page delim fuel (acc ++ chunk)
+
+def readDelim (fd : UInt32) (delim : UInt8) (mask : Nat := 0) : IO (ByteArray × Bool) := do
+  let seekable := (← seekPos fd).isSome
+  withPage fun page =>
+    if seekable then readSeekLoop fd page delim (1 <<< 40) ByteArray.empty
+    else readByteLoop mask fd page delim (1 <<< 40) 0 ByteArray.empty
+
+def readByte (fd : UInt32) (mask : Nat := 0) : IO (Option UInt8) := withPage fun page => do
+  if !(← readable mask fd) then return none
+  let k ← Posix.read fd page 1
+  if k.toNat != 1 then pure none
+  else
+    let b ← peek page 1
+    pure (some (b.get! 0))
+
+structure Pipe where
+  rd : UInt32
+  wr : UInt32
+
+def pipe : IO Pipe := do
+  let (r, w) ← withPage fun page => do
+    let rc ← Posix.pipe2 page 0x80000
+    if failed rc then throw (IO.userError "pipe failed")
+    let b ← peek page 8
+    pure (le32 b 0, le32 b 4)
+  pure { rd := ← moveHigh r, wr := ← moveHigh w }
+
+def defaultSigpipe : IO Unit := do
+  let _ ← Posix.signal 13 0
+
+def exitOfStatus (st : Nat) : Int :=
+  Int.ofNat (if st % 128 == 0 then st / 256 % 256 else 128 + st % 128)
+
+def peekStatus (page : USize) : IO Nat := do
+  pure (le32 (← peek page 4) 0).toNat
+
+def decodeStatus (page : USize) : IO Int := do
+  pure (exitOfStatus (← peekStatus page))
+
+def waitPid (pid : UInt32) : IO Int := withPage fun page => do
+  let rc ← Posix.waitpid pid page 0
+  if failed rc then pure 127
+  else decodeStatus page
+
+def anyChild : USize := 0 - 1
+
+def interrupted : USize := 0 - 4
+
+def reapZombies : IO (List (Nat × Nat)) :=
+  withPage fun page => do
+    let mut seen := []
+    repeat
+      let got ← Posix.syscall6 61 anyChild page 1 0 0 0
+      if noPid got then break
+      seen := (got.toNat, ← peekStatus page) :: seen
+    pure seen
+
+inductive ChildState where
+  | same
+  | gone
+  | changed (status : Nat)
+
+def childState (pid : Nat) (block : Bool) : IO ChildState := withPage fun page => do
+  let opts : USize := if block then 2 else 11
+  repeat
+    let got ← Posix.syscall6 61 (USize.ofNat pid) page opts 0 0 0
+    if got == 0 then return .same
+    if got ≤ 0x7fffffff then return .changed (← peekStatus page)
+    if got != interrupted then break
+  pure .gone
+
+def sendSignal (target : USize) (sig : Nat) : IO Bool := do
+  pure ((← Posix.syscall6 62 target (USize.ofNat sig) 0 0 0 0) == 0)
+
 def forkChild (act : IO Int) : IO UInt32 := do
   (← IO.getStdout).flush
   let pid ← Posix.fork
@@ -309,6 +310,34 @@ def forkChild (act : IO Int) : IO UInt32 := do
     try (← IO.getStdout).flush catch _ => pure ()
     let _ ← Posix.syscall6 231 (USize.ofNat (code % 256).toNat) 0 0 0 0 0
   pure pid
+
+def selfPid : IO USize := Posix.syscall6 39 0 0 0 0 0 0
+
+def setGroup (pid leader : Nat) : IO Unit := do
+  let _ ← Posix.syscall6 109 (USize.ofNat pid) (USize.ofNat leader) 0 0 0 0
+
+def giveTerminal (group : Nat) : IO Unit := do
+  let tty ← pathCall "/dev/tty" fun p => Posix.syscall6 2 p 0o2000002 0 0 0 0
+  if tty ≤ 0x7fffffff then
+    let _ ← withWords [group] fun page => Posix.syscall6 16 tty 0x5410 page 0 0 0
+    closeFd tty.toUInt32
+
+def takeTerminal : IO Unit := do
+  giveTerminal (← Posix.syscall6 111 0 0 0 0 0 0).toNat
+
+def enterForeground (leader : Nat) : IO Unit := do
+  setGroup 0 leader
+  setSignalMask (signalBit 22)
+  let own := (← selfPid).toNat
+  giveTerminal (if leader == 0 then own else leader)
+  setSignalMask 0
+
+def awaitChild (pid mask : Nat) : IO Unit := do
+  let fd ← Posix.syscall6 434 (USize.ofNat pid) 0 0 0 0 0
+  if noPid fd then IO.sleep 5
+  else
+    awaitReady fd.toUInt32 mask
+    closeFd fd.toUInt32
 
 def withSavedFds {α : Type} (fds : List UInt32) (act : IO α) : IO α := do
   let saved ← fds.mapM (fun fd => do pure (fd, ← saveFd fd))
@@ -396,7 +425,7 @@ def capture {α : Type} (tails : List Tail) (act : IO α) : IO (α × ByteArray 
     closeFd err
     throw e
 
-def captureOut {α : Type} (act : IO α) : IO (α × ByteArray) := keepDir do
+def captureOut {α : Type} (mask : Nat) (act : IO α) : IO (α × ByteArray) := keepDir do
   (← IO.getStdout).flush
   let out ← captureFd captureMark
   try
@@ -405,7 +434,12 @@ def captureOut {α : Type} (act : IO α) : IO (α × ByteArray) := keepDir do
       let r ← act
       (← IO.getStdout).flush
       pure r
-    let _ ← flock out 2
+    if mask == 0 then
+      let _ ← flock out 2
+    else
+      repeat
+        if (← flock out 6) || (← pendingSignal mask).isSome then break
+        IO.sleep 5
     pure (res, ← IO.FS.readBinFile (fdPath out))
   finally
     closeFd out
