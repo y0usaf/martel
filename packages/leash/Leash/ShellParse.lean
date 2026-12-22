@@ -777,7 +777,9 @@ def decodeAnsiCFuel : Nat → List Char → List Char → String
         let (v, tl') := takeOctalChars 2 (c.toNat - '0'.toNat) tl
         decodeAnsiCFuel f tl' (byteChar (v % 256) :: acc)
       else
-        decodeAnsiCFuel f tl (c :: '\\' :: acc)
+        let digits := if c == 'u' || c == 'U' then (tl.take (if c == 'u' then 4 else 8)).takeWhile (hexDigitVal · |>.isSome) else []
+        if digits.isEmpty then decodeAnsiCFuel f tl (c :: '\\' :: acc)
+        else decodeAnsiCFuel f (tl.drop digits.length) (Char.ofNat (digits.foldl (fun v d => v * 16 + (hexDigitVal d).getD 0) 0) :: acc)
   | f + 1, c :: rest, acc => decodeAnsiCFuel f rest (c :: acc)
 
 def decodeAnsiC (raw : String) : String :=

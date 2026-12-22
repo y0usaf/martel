@@ -1249,9 +1249,38 @@ def evalTestArgs (s : ReplState) : List String → IO (Option Bool)
   | _ => pure none
 
 def evalEchoArgs (args : List String) : String :=
-  match args with
-  | "-n" :: rest => String.intercalate " " rest
-  | _ => String.intercalate " " args ++ "\n"
+  let rec flags (line decode : Bool) : List String → Bool × Bool × List String
+    | a :: rest =>
+      let given := (a.drop 1).toString.toList
+      if a.startsWith "-" && !given.isEmpty && given.all (fun c => c == 'n' || c == 'e' || c == 'E') then
+        flags (line && !given.contains 'n') (given.foldl (fun d c => if c == 'n' then d else c == 'e') decode) rest
+      else (line, decode, a :: rest)
+    | [] => (line, decode, [])
+  let rec decoded : Nat → List Char → List Char → List Char × Bool
+    | f + 1, '\\' :: c :: rest, acc =>
+      let width := if c == 'x' then 2 else if c == 'u' then 4 else if c == 'U' then 8 else 0
+      let digits := (rest.take width).takeWhile (Leash.ShellParse.hexDigitVal · |>.isSome)
+      if c == 'c' then (acc, true)
+      else if c == '0' then
+        let (v, rest) := Leash.ShellParse.takeOctalChars 3 0 rest
+        decoded f rest (Leash.ShellParse.byteChar (v % 256) :: acc)
+      else if !digits.isEmpty then
+        let v := digits.foldl (fun v d => v * 16 + (Leash.ShellParse.hexDigitVal d).getD 0) 0
+        decoded f (rest.drop digits.length) ((if c == 'x' then Leash.ShellParse.byteChar v else Char.ofNat v) :: acc)
+      else if "abefnrtvE\\".contains c then
+        decoded f rest ((Leash.ShellParse.decodeAnsiC (String.ofList ['\\', c])).toList.reverse ++ acc)
+      else decoded f rest (c :: '\\' :: acc)
+    | f + 1, c :: rest, acc => decoded f rest (c :: acc)
+    | _, _, acc => (acc, false)
+  if !(args.headD "").startsWith "-" then String.intercalate " " args ++ "\n"
+  else
+    let (line, decode, words) := flags true false args
+    let text := String.intercalate " " words
+    let (text, stopped) := if decode then
+        let (cs, stopped) := decoded (text.length + 1) text.toList []
+        (String.ofList cs.reverse, stopped)
+      else (text, false)
+    if line && !stopped then text ++ "\n" else text
 
 def saveLocalBinding (s : ReplState) (k : String) : ReplState :=
   match s.locals with

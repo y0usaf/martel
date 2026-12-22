@@ -932,7 +932,10 @@ def operatorCases : List (String × String) :=
     ("read with named variables", shown ++ "for v in a:b a::b ' a : b ' ''; do IFS=' :' read -r p q <<< \"$v\"; s \"$p\" \"$q\"; IFS=: read p q t <<< \"$v\"; s \"$p\" \"$q\" \"$t\"; done"),
     ("names that start alike", shown ++ "pfa=1; pfb=2; s ${!pf@} \"${!pf@}\" \"${!pf*}\" \"${!nosuch@}\"; IFS=-; s \"${!pf*}\""),
     ("declared values are not split", shown ++ "f() { local b=$1 c=${1##*/} d=$(echo \"$1\"); s \"$b\" \"$c\" \"$d\"; }; f \"d d/s f.gz\"; export e=$*; declare g=${a[1]} h=${a[@]%c}; readonly r=x$g/y; typeset t+=$g; s \"$e\" \"$g\" \"$h\" \"$r\" \"$t\"; q='* *'; export w=$q; s \"$w\""),
-    ("declared values after an assignment or with a redirect", shown ++ "v=\"p  q\"; Z=1 export x=$v; s \"$x\"; export y=~/m:$v:~/n 2>/dev/null; s \"${y#\"$HOME\"}\"; if declare z=$v; then s \"$z\"; fi; printf \"<%s>\" z=$v; export \"k=$v\" 2>/dev/null; s \"$k\"") ]
+    ("declared values after an assignment or with a redirect", shown ++ "v=\"p  q\"; Z=1 export x=$v; s \"$x\"; export y=~/m:$v:~/n 2>/dev/null; s \"${y#\"$HOME\"}\"; if declare z=$v; then s \"$z\"; fi; printf \"<%s>\" z=$v; export \"k=$v\" 2>/dev/null; s \"$k\""),
+    ("echo: escapes", "echo -e \"a\\nb\\tc\" 'd\\\\e' \"\\x41\\x4g\\101\\0101\\0\" | od -c; echo -e 'x\\cy' z; echo; echo -e '\\u00e9\\U1F600 \\xc3\\xa9 \\q\\\"\\' \"\\'\"; echo -e a\\\\ b; echo -e"),
+    ("echo: flags", "echo -n a; echo -ne \"b\\n\"; echo -n -e \"c\\td\"; echo -en \"\\n\"; echo -eE \"e\\n\"; echo -E -e \"f\\ng\"; echo -nx h; echo - i; echo -- j; echo k -e \"l\\n\"; echo -n; echo \"-e\" \"m\\n\"; v=\"-n q\"; echo $v; echo; echo \"a\\nb\""),
+    ("unicode in a quoted string", "printf '%s|' $'\\u00e9' $'\\U0001F600x' $'\\u41g' $'\\u' $'\\Uzz' ") ]
 
 def allCases : List (String × String) := cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases ++ appendCases ++ exitTrapCases ++ arithErrorCases ++ modeCases ++ timeCases ++ processCases ++ quitCases ++ nameCases ++ printfCases ++ quoteCases ++ allexportCases ++ subscriptCases ++ keptCases ++ smallCases ++ readSignalCases ++ errexitCases ++ failedWriteCases ++ orderCases ++ noclobberCases ++ ambiguousCases ++ umaskCases ++ wordCases ++ procSubCases.map (fun (name, script) => (name, eachMode script)) ++ operatorCases
 

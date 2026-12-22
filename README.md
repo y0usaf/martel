@@ -152,6 +152,7 @@ Differences the random words do not reach:
 - **`set -u`:** an unset array element such as `${a[3]}` is empty instead of an error.
 - **`${!n%x}`:** an indirect name with an operator is refused when the script is read. Plain `${!n}` works.
 - **Slices of an associative array:** Bash counts `"${m[@]:1}"` from the first element, `leash` from the second.
+- **`echo -e` and `$'...'`:** `\U` with a number above `10FFFF`, which is no character, gives a zero byte.
 - **`declare a[0]=$x`:** `leash` does not accept an array element as a declared name, and has no `builtin` command.
 - **`read` with named variables:** when the last name takes a single field that ends in a separator, Bash drops that separator (`IFS=: read a b <<< x:y:` gives `y`), and `leash` keeps it.
 
