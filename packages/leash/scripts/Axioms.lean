@@ -167,6 +167,10 @@ import Leash.FastScan
 #print axioms Leash.ShellArith.pCommaIn
 #print axioms Leash.ShellArith.evalArithAt
 #print axioms Leash.ShellArith.evalArithIn_follows
+#print axioms Leash.ShellArith.one_outcome
+#print axioms Leash.ShellArith.Follows.never_cut
+#print axioms Leash.ShellArith.evalArithIn_only
+#print axioms Leash.Eval.evalArithInt_keeps
 #print axioms Leash.ShellArith.Follows.one_result
 #print axioms Leash.ShellArith.one_value
 #print axioms Leash.ShellArith.grouped_from_the_left
