@@ -9,6 +9,7 @@ structure CliArgs where
   optimize : Bool := true
   avx512 : Bool := true
   shellJobctl : Bool := false
+  keepSigpipe : Bool := false
   autoHooks : Bool := false
   overrides : Array Martel.LeanIr.NativeOverrideDesc := Martel.LeanIr.defaultNativeOverrides
   pins : Array String := #[]
@@ -21,6 +22,7 @@ def parseArgs (cur : CliArgs) : List String → Except String CliArgs
   | "--no-opt" :: rest => parseArgs { cur with optimize := false } rest
   | "--no-avx512" :: rest => parseArgs { cur with avx512 := false } rest
   | "--shell-jobctl" :: rest => parseArgs { cur with shellJobctl := true } rest
+  | "--keep-sigpipe" :: rest => parseArgs { cur with keepSigpipe := true } rest
   | "--auto-hooks" :: rest => parseArgs { cur with autoHooks := true } rest
   | "--override" :: spec :: rest =>
     match Martel.LeanIr.parseNativeOverride spec with
@@ -52,6 +54,7 @@ def compileLirFile (a : CliArgs) : IO UInt32 := do
       optimize := a.optimize
       avx512 := a.avx512
       shellJobctl := shellJobctl
+      keepSigpipe := a.keepSigpipe
       overrides := overrides
       pins := pins
     }

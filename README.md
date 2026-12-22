@@ -83,6 +83,8 @@ lake env packages/martel/.lake/build/bin/martel-ir-export \
 packages/martel/.lake/build/bin/martel lean-build /tmp/cleanker.lir -o /tmp/cleanker
 ```
 
+Programs ignore `SIGPIPE`, as with stock Lean, so a write to a closed pipe fails with an error. With `--keep-sigpipe` a program keeps the setting it was started with, as C programs do: by default a closed pipe then ends it silently.
+
 ### Compare `martel` with the stock Lean compiler on random programs
 
 `DiffTest.lean` generates well-typed, terminating programs from fixed seeds, builds each with `martel` and with stock Lean's C backend, and compares stdout, stderr, exit code, crashes and memory growth. `cases` holds the smallest program for each mismatch it has found. `memory` runs a program under a small `ulimit -v` and expects `INTERNAL PANIC: out of memory` and exit status 1 for a failed heap chunk, large block and thread stack.

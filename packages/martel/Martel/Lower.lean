@@ -830,7 +830,7 @@ def emitCStrEq (a lit : VReg) : BldM VReg := do
 def errorToString : String := "IO.Error.toString"
 
 def buildEntryMain (entryId : UInt32) (entryArity : Nat) (initFns : Array (UInt32 × Nat))
-    (rt : RtIds) (ro : RodataPool) (shellJobctl : Bool) (winchFns : Option (UInt32 × UInt32))
+    (rt : RtIds) (ro : RodataPool) (shellJobctl keepSigpipe : Bool) (winchFns : Option (UInt32 × UInt32))
     (errToString : Option UInt32) : IrFunc × RodataPool := Id.run do
   let mut ro := ro
   let (uncaught, roU) := ro.internCStr "uncaught exception: "
@@ -875,7 +875,8 @@ def buildEntryMain (entryId : UInt32) (entryArity : Nat) (initFns : Array (UInt3
     store .i64 sigAct 24 sigZ
     let sigpipe ← cI64 13
     let sigsz ← cI64 8
-    let _ ← syscall 13 #[sigpipe, sigAct, sigZ, sigsz]
+    unless keepSigpipe do
+      let _ ← syscall 13 #[sigpipe, sigAct, sigZ, sigsz]
     match winchFns with
     | some (winchFn, sigretFn) =>
       let h ← leaFunc winchFn
@@ -1027,6 +1028,7 @@ structure CompileOpts where
   optimize : Bool := true
   avx512 : Bool := true
   shellJobctl : Bool := false
+  keepSigpipe : Bool := false
   overrides : Array NativeOverrideDesc := defaultNativeOverrides
   pins : Array String := #[]
   deriving Inhabited
@@ -1142,7 +1144,7 @@ def lowerModule (mod0 : Module) (opts : CompileOpts := {}) : Except String Lower
       pure (some (winchId, sigretId))
     else
       pure none
-  let (mainFn, ro3) := buildEntryMain entryId entryArity initEntries rt ro shellJobctl winchFns (fnIds.get? errorToString)
+  let (mainFn, ro3) := buildEntryMain entryId entryArity initEntries rt ro shellJobctl opts.keepSigpipe winchFns (fnIds.get? errorToString)
   ro := ro3
   let mainId := funcs.size.toUInt32
   funcs := funcs.push mainFn
