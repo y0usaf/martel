@@ -3,8 +3,8 @@
 **A 100% pure-Lean 4 monorepo containing a self-hosting native x86-64 compiler (tested, not proven correct), a POSIX/Bash 5.3 shell, a formally verified comment/hygiene linter, a verified SIMD grep engine, and compile-time-proved Linux OS laws.**
 
 - **Toolchain:** Lean `4.35.0` / Lake `5.0.0` (`lean-toolchain`), `warningAsError := true` with 28 strict linters enabled identically across all 7 `lakefile.lean`s.
-- **Codebase:** 167 `.lean` files, 61,616 LOC, **0 tracked non-Lean code files**, **0 comments** (`--`/`/-`), **0** `sorry`/`admit`/`native_decide`/`axiom`/`unsafe`/`dbg_trace`.
-- **Verification:** machine-checked declarations per package, audited with `#print axioms` (standard axioms `propext`, `Classical.choice`, `Quot.sound` only): `leash` **412**, `leanos` **120**, `lean-grep` **88**, `cleanker` **64**, `tsp` **12**, `martel` **0** audited. `martel` has 6 small theorems, all about ELF header sizes and offsets. **No theorem says that code compiled by `martel` behaves like its Lean source**; that rests on the tests below. The proofs in the other packages are about their Lean definitions, not about the binaries `martel` builds from them. 7/7 automated workspace gates (`lake exe leanos-check`).
+- **Codebase:** 174 `.lean` files, 62,625 LOC, **0 tracked non-Lean code files**, **0 comments** (`--`/`/-`), **0** `sorry`/`admit`/`native_decide`/`axiom`/`unsafe`/`dbg_trace`.
+- **Verification:** machine-checked declarations per package, audited with `#print axioms` (standard axioms `propext`, `Classical.choice`, `Quot.sound` only): `leash` **412**, `leanos` **120**, `lean-grep` **88**, `cleanker` **64**, `tsp` **12**, `martel` **4** audited. `martel` has 6 small theorems about ELF header sizes and offsets, and 29 behind two sanity checks of its register-assignment statement (below). **No theorem says that code compiled by `martel` behaves like its Lean source**; that rests on the tests below. The proofs in the other packages are about their Lean definitions, not about the binaries `martel` builds from them. 7/7 automated workspace gates (`lake exe leanos-check`).
 - **License:** [Apache-2.0](LICENSE) (matching `leanprover/lean4`).
 
 ## Modular Workspace Layout
@@ -13,7 +13,7 @@ All six packages under `packages/` are **standalone Lake packages with zero cros
 
 | Package | Path | Files / LOC | Executables | Role |
 |---|---|---:|---|---|
-| **martel** | `packages/martel/` | 54 / 22,486 | `martel`, `martel-ir-export`, `martel-core-check`, `martel-x86-selftest`, `martel-semantics` | Self-hosting Lean 4 LIR1 → native static zero-libc x86-64 ELF64 compiler, register allocator, optimizer, runtime, and LIR1 exporter (`MartelExport` + `MartelKernel`). Not verified: 6 theorems, all about ELF header layout. Zero references to sibling packages; target hooks are passed via CLI (`--override`, `--pin`, `--shell-jobctl`). |
+| **martel** | `packages/martel/` | 61 / 22,972 | `martel`, `martel-ir-export`, `martel-core-check`, `martel-x86-selftest`, `martel-semantics` | Self-hosting Lean 4 LIR1 → native static zero-libc x86-64 ELF64 compiler, register allocator, optimizer, runtime, and LIR1 exporter (`MartelExport` + `MartelKernel`). Not verified: its theorems cover only ELF header layout and two example register assignments. Zero references to sibling packages; target hooks are passed via CLI (`--override`, `--pin`, `--shell-jobctl`). |
 | **leash** | `packages/leash/` | 26 / 18,171 | `leash` | Pure-Lean POSIX + Bash 5.3 compatible shell with interactive TTY/plugins, NDJSON `--repl --json` agent protocol, sandboxed file builtins, and **412** proved theorems (0 `partial` defs). |
 | **cleanker** | `packages/cleanker/` | 18 / 4,591 | `cleanker` | Formally verified multi-language comment stripper and repository hygiene linter with **64** proved theorems (idempotence, comment-freeness, shebang/string/nested-block preservation, ByteArray fast-skip soundness). |
 | **lean-grep** | `packages/lean-grep/` | 13 / 2,419 | `lean-grep-ref`, `lean-grep-emit`, `lean-grep-pure` | Formally verified fixed-string / SWAR / AVX-512 grep engine (**88** proved theorems). |
@@ -101,7 +101,15 @@ Known differences from stock Lean: `martel` rejects programs that use runtime ca
 
 ### Check register assignment against the meaning of `martel`'s instructions
 
-`Martel/Semantics/` defines what `martel`'s internal instructions do. `Martel/RegCheck.lean` checks the register assignment of every function in every build; a rejection stops the build and names the function. `AllocationPreservesBehaviour` in `Martel/Semantics/Allocation.lean` states what an accepted assignment guarantees. **It is a statement, not yet a theorem: nothing proves it.** It covers register assignment only, not the choices made while emitting machine code.
+`Martel/Semantics/` defines what `martel`'s internal instructions do. `Martel/RegCheck.lean` checks the register assignment of every function in every build; a rejection stops the build and names the function. `AllocationPreservesBehaviour` in `Martel/Semantics/Allocation.lean` states what an accepted assignment guarantees. **It is stated, not proved.** It covers register assignment only, not the choices made while emitting machine code.
+
+**Threads are not covered.** `.spawnThread` counts as stuck, so the statement says nothing about a program after its first thread. That affects `lean-grep`'s search, `martel`'s own build driver, and `leash` at `Leash/Render.lean:461`.
+
+`Martel/Semantics/Sanity.lean` proves two things about the statement, so that it is known not to hold trivially:
+- `spill_across_call_runs`: the checker accepts a small program that keeps a value in a spill slot across a call. With its assigned registers, the program can return the right value for every argument, and its only other possible ending is running out of stack.
+- `shared_register_breaks_conclusion`: the checker rejects an assignment that puts two live values in one register, and with that assignment the statement's conclusion is false.
+
+The statement and everything it depends on are frozen. `martel check` fails and names the file if one of the files in `Martel/Frozen.lean` no longer matches its sha256. It also fails if the statement reaches a definition, or imports a file, that is not on that list. There is no option to skip this. To change a frozen file on purpose, update its hash in `Martel/Frozen.lean` in a commit of its own.
 
 `martel-semantics` runs a `.lir` file by that definition, with an unlimited set of registers or with the assigned ones (`--allocated`). `selftest` compares the endings with real binaries and checks that corrupted assignments are rejected.
 
@@ -133,7 +141,7 @@ LEANOS_KERNEL=/path/to/bzImage lake exe leanos-check
 `lake exe leanos-check` enforces all 7 gates:
 - **Gate 0:** Package boundaries (6/6 standalone builds, 0 cross-package imports, 0 `Leash.`/`LeanOS.` refs in `martel`, 7/7 identical `lean-toolchain` and strict `leanOptions`).
 - **Gate 1:** Hard repo purity (`git ls-files` allowlist, 0 comments, 0 forbidden tokens, 0 `partial` in `leash`).
-- **Gate 2:** Axiom audit across all 7 axiom scripts (696 declarations across `leash`, `leanos`, `lean-grep`, `cleanker` and `tsp`; none in `martel`; standard axioms only).
+- **Gate 2:** Axiom audit across all 7 axiom scripts (696 declarations across `leash`, `leanos`, `lean-grep`, `cleanker` and `tsp`; `martel check` audits the 4 in `martel`; standard axioms only).
 - **Gate 3:** 7/7 negative compile-time law tests rejected by `decide`.
 - **Gate 4:** 4/4 zero-C static x86-64 ELF64 host execution tests.
 - **Gate 5:** Pure-Lean `leash` CLI, streaming, memory-safety, NDJSON `--json`, and `--sandbox` E2E tests.
