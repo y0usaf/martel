@@ -903,6 +903,8 @@ def operatorCases : List (String × String) :=
     ("each: the match in a replacement", shown ++ "x=abc; r='<&>'; s \"${x/b/<&>}\" \"${x//?/&&}\" \"${x/b/\\&}\" \"${x/b/\"&\"}\" \"${x/b/$r}\" \"${x/b/\"$r\"}\"; a=(ab b); s \"${a[@]/b/[&]}\""),
     ("each: a slash as the pattern", shown ++ "x=/a/b; s \"${x////_}\" \"${x//\\//_}\" \"${x/\\//_}\" \"${x///}\" \"${x/#\\//_}\""),
     ("each: brace inside an expansion", shown ++ "x='a}b{c'; s \"${x#*{}\" \"${x%\\}*}\" \"${x:+{}}\""),
+    ("each: a list with an operator as one string", shown ++ "a=(p.c 'q r.c' s); set -- \"${a[@]}\"; IFS=-; y=\"${a[@]%.c}\"; s \"$y\"; y=${@%.c}; s \"$y\"; y=${a[@]/p/z}; s \"$y\"; y=\"${@:2}\"; s \"$y\"; y=${@:2}; s \"$y\"; y=\"${a[*]@Q}\"; s \"$y\"; cat <<< \"${a[@]^}\"; case ${a[*]%.c} in 'p-q r-s') echo yes; esac"),
+    ("each: declarations with control characters", shown ++ "a=($'x\\n' 'y\"$z' \"it's\"); s \"${a[@]@A}\"; declare -A m=([\"a b\"]=$'v\\t'); s \"${m[*]@A}\"; IFS=:; s \"${a[@]@A}\""),
     ("each: a letter that is no operator", shown ++ "echo a; if false; then echo \"${x@Z}\"; fi; echo b; x=1; echo \"${x@Z}\"; echo c"),
     ("slices joined with the first separator", shown ++ "a=(p 'q r' s); set -- \"${a[@]}\"; IFS=-; s \"${a[*]:1}\" \"${*:2}\" \"x${*:1:2}y\"; y=${*:2}; s \"$y\"; IFS=; s \"${*:2}\"; unset IFS; s \"${*:2}\""),
     ("single quotes in a quoted default", shown ++ "s \"${x:-'q r'}\" \"${x-a'b c'd}\" \"${x:-'}'}\" \"${x:-\"'\"}\" \"${x:-'\"q\"'}\" \"${x:-${z:-'k'}}\"; y=1; s \"${y:+'q r'}\" ${x:-'q r'}; s \"${x:='z w'}\" \"$x\""),

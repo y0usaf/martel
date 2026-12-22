@@ -126,19 +126,31 @@ packages/martel/.lake/build/bin/martel-semantics selftest /tmp/semantics-test
 lake env lean --run packages/leash/scripts/Parity.lean /path/to/leash
 ```
 
-`WordCompare.lean` makes random words from literals, quotes, variables, defaults, `$@`, arrays and `$( )` under several values of `IFS`, and compares the arguments, loop items and array elements they become. Add `blanks` to keep `IFS` at its usual value.
+`WordCompare.lean` makes random words from literals, quotes, variables, defaults, operators such as `%`, `/`, `^` and `@Q`, `~`, `$@`, arrays and `$( )` under several values of `IFS`, and compares the arguments, loop items, array elements and assigned values they become. Add `blanks` to keep `IFS` at its usual value.
 
 ```sh
 lake env lean --run packages/leash/scripts/WordCompare.lean /path/to/leash bash /tmp 40000 1
 ```
 
-About 1 word in 300 still differs, or 1 in 1,000 with `blanks`. The kinds seen:
+About 1 word in 500 still differs, with or without `blanks`. The kinds seen:
 
 - **A list inside a default:** when an unquoted default or alternative contains `$@` or an array, Bash drops separators at its edges (`${v:+"$@" }c` joins `c` to the last argument), and with an unusual `IFS` it may not split the rest. `leash` splits it like any other default.
 - **An unquoted list that starts with a blank, with `IFS` holding both blanks and other characters:** Bash counts the blank and the separator after it as one, although it gives an empty argument for the same text in a plain variable. `leash` gives the empty argument for both.
 - **An empty quoted list beside a default:** `"${x-"$@"}$@"` without parameters is one empty argument in Bash and none in `leash`.
-- **`${*:-w}` with an empty `IFS` and only empty parameters:** `leash` uses the default, Bash does not.
+- **`:-` and `:+` on a list whose only elements are empty:** `leash` counts the list as empty. Bash does not with an empty `IFS` or, for some forms, in an assignment.
 - **`~:` in a default:** Bash treats what follows it as plain text.
+- **`"${@%x}${*%x}"`:** with operators or slices of `@` and `*` in the same quotes, Bash also splits the `*` part. `leash` keeps it whole.
+- **An empty `IFS`:** Bash makes one argument of an unquoted `${a[@]%x}`, `${a[@]#x}` or `${!a[*]}`. `leash` keeps the elements apart.
+- **`${a[n+=1]@A}` and `${a[n+=1]@a}`:** Bash evaluates the subscript twice, `leash` once.
+
+Differences the random words do not reach:
+
+- **An unusual `IFS`:** in `[[ ]]`, Bash joins `"${@%x}"` with spaces, and `leash` with the first `IFS` character, as both do in an assignment. In a here-document Bash joins `$*` with spaces, and `leash` with the first `IFS` character.
+- **Letters outside ASCII:** `^`, `,`, `@U`, `@L` and `@u` leave them as they are.
+- **`~user`** is looked up in `/etc/passwd` only. `~1`, `~+1` and `~-1` (the directory stack) are not expanded.
+- **`${x@P}`:** `\!` and `\#` are always 1, and `\V` gives `5.3`. `${a[@]@K}` and `${a[@]@k}` are refused when they run.
+- **`set -u`:** an unset array element such as `${a[3]}` is empty instead of an error.
+- **`read` with named variables:** when the last name takes a single field that ends in a separator, Bash drops that separator (`IFS=: read a b <<< x:y:` gives `y`), and `leash` keeps it.
 
 ### Compare the `tsp` encoder with Tern's Python SDK
 

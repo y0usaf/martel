@@ -28,8 +28,21 @@ def joined (piece : G String) (most : Nat) : G String := do
 
 def name : G String := pick #["x", "e", "v", "w", "1", "2", "a[0]", "a[1]", "a[n+=1]", "@", "*", "a[@]", "a[*]"]
 
+def operand : G String :=
+  joined (pick #["a", "b", "?", "*", "[ab]", "-v", " ", ":", "\"*\"", "'b'", "$v", "\"$w\"", "\\*", "$((n+=1))", "~"]) 2
+
+def replacement : G String :=
+  joined (pick #["X", "<&>", "\"&\"", "\\&", "y z", ":", "$w", "\"$v\"", "$((n+=1))", "'q r'", "~/r"]) 2
+
+def operated : G String := do
+  let on ← pick #["@", "@", "*", "*", "a[@]", "a[@]", "a[*]", "a[*]", "m[@]", "m[*]", "m[k]", "a[1]", "a[n+=1]", "v", "x", "e", "1"]
+  match ← below 5 with
+  | 0 | 1 => return s!"$\{{on}{← pick #["%", "%%", "#", "##", "^", "^^", ",", ",,"]}{← operand}}"
+  | 2 | 3 => return s!"$\{{on}{← pick #["/", "//", "/#", "/%"]}{← operand}/{← replacement}}"
+  | _ => return s!"$\{{on}@{← pick #["Q", "U", "L", "u", "E", "P", "A", "a"]}}"
+
 def plain : G String := do
-  match ← below 10 with
+  match ← below 14 with
   | 0 => return "$x"
   | 1 => return "$e"
   | 2 => pick #["$1", "${a[1]}", "${v%b}", "${#v}"]
@@ -37,6 +50,8 @@ def plain : G String := do
   | 4 => pick #["$*", "${a[*]}"]
   | 5 => pick #["$(printf ' b ')", "$(printf 'c d\n\n')", "$(printf :)", "$(printf '%s' \"$v\")", "$(printf '%s ' \"$@\")"]
   | 6 => return "$((n+=1))"
+  | 7 | 8 | 9 => operated
+  | 10 => pick #["${*:2}", "${a[*]:1}", "${*:1:1}", "${!a[*]}", "${#a[@]}", "${#a[*]}", "${!n@}", "${!n*}"]
   | _ => pick #["$v", "$w", "${v}"]
 
 mutual
@@ -44,14 +59,14 @@ def other (inQuotes : Bool) : Nat → G String
   | 0 => plain
   | f + 1 => do
     let op ← pick #[":-", "-", ":+", "+"]
-    let start ← if !inQuotes && (← below 8) == 0 then pick #["~", "~/", "~/c d"] else pure ""
+    let start ← if !inQuotes && (← below 8) == 0 then pick #["~", "~/", "~/c d", "~root", "~root/x", "~nosuchuser", "~+", "a:~/x"] else pure ""
     return s!"$\{{← name}{op}{start}{← joined (if inQuotes then inside f else within f) 3}}"
 
 def inside : Nat → G String
   | 0 => pick #["k", " ", ":", "l m", "$v", "$@"]
   | f + 1 => do
     match ← below 6 with
-    | 0 | 1 => pick #["k", " ", ":", "l m"]
+    | 0 | 1 => pick #["k", " ", ":", "l m", "'q r'", "\\a"]
     | 2 | 3 | 4 => plain
     | _ => other true f
 
@@ -73,7 +88,8 @@ def within : Nat → G String
 end
 
 def piece : G String := do
-  match ← below 9 with
+  match ← below 10 with
+  | 9 => pick #["~/x", "c:~/d", ":~root", "~nosuchuser:", "k=~/x", "~+"]
   | 0 | 1 => pick #["c", "s:t", "-u"]
   | 2 | 3 => quote 3
   | 4 | 5 | 6 => plain
@@ -85,11 +101,12 @@ def line (all : Bool) : G String := do
   let given : G String := return s!"'{← value}'"
   let list : G String := joined (return s!" {← given}") 3
   let ifs ← if (← below 2) == 0 then pure "unset IFS" else pure s!"IFS={← pick (if all then ifsValues else ifsValues.take 1)}"
-  let start := s!"unset IFS x; e=; n=0; v={← given}; w={← given}; a=({← list}); set --{← list}; {ifs}"
+  let start := s!"unset IFS x m; HOME=/h; declare -A m; m[k]={← given}; e=; n=0; v={← given}; w={← given}; a=({← list}); set --{← list}; {ifs}"
   let word ← joined piece 3
-  let use := match ← below 3 with
+  let use := match ← below 4 with
     | 0 => s!"show {word}"
     | 1 => s!"r=(); for i in {word}; do r+=(\"$i\"); done; show \"$\{r[@]}\""
+    | 2 => s!"y={word}; show \"$y\""
     | _ => s!"r=({word}); show \"$\{r[@]}\""
   return s!"{start}\n{use}\nprintf ' n=%s \\036' \"$n\"\n"
 
