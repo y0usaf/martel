@@ -139,7 +139,8 @@ For every file whose contents it decides to replace:
 1. **What a comment is** is written in `Cleanker/Meaning.lean`, separately from the code that finds them. A file is read from the start. At each position a fixed list of rules is tried and the first that fits says whether the next piece is code, protected text (a string, a character, a heredoc, a first `#!` line) or a comment. `Cleanker/Policy.lean` says which markers each language uses. There is proof that every file has exactly one such reading, and the code that runs returns it.
 2. **Only comments go.** Leaving blanks aside, the new text is the old text minus the pieces cut out, in the same order (`only_cuts_change_text`).
 3. **Every removable comment goes,** apart from those `Directives.lean` says to keep, for every language except HTML, Python and TSX (`exactly_the_comments`). A Cleanker that changes nothing breaks this (`doing_nothing_fails`).
-4. **One result.** Any two results the promise allows have the same lines, except for how many blank lines there are (`one_result_up_to_blank_lines`).
+4. **No skipping without cause.** A file that needs cleaning is only refused as risky if cleaning it would change its code brackets or empty a JSX container (`Danger` in `Clean.lean`).
+5. **One result.** Any two results the promise allows have the same lines, except for how many blank lines there are (`one_result_up_to_blank_lines`).
 
 What it does not promise:
 

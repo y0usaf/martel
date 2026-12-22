@@ -23,10 +23,13 @@ inductive Verdict where
 
 def edit (alter : Option (ByteArray → ByteArray)) (c : ByteArray) : ByteArray := match alter with | none => c | some f => f c
 
+def Danger (lang : String) (d : ByteArray) (ns : List SNode) (c : ByteArray) : Prop :=
+  (containers lang d).2.any (collapses d (ns.map toRw) ·) = true ∨ sameBrackets lang d c = false
+
 def Fair (lang : String) (dry : Bool) (alter : Option (ByteArray → ByteArray)) (d : ByteArray) : Verdict → Prop
   | .same => ∃ c, Cleaned lang d c ∧ edit alter c = d
   | .badText => String.fromUTF8? d = none
-  | .risky _ => dry = false ∧ ∃ c, Cleaned lang d c ∧ c ≠ d
+  | .risky _ => dry = false ∧ ∃ ns c, Found lang d ns ∧ Cleaned lang d c ∧ c ≠ d ∧ Danger lang d ns c
   | .write new _ => new ≠ d ∧ ∃ c, Cleaned lang d c ∧ new = edit alter c ∧ (dry = false → c = d ∨ sameBrackets lang d c = true)
 
 def judge (lang : String) (hot : Hots (specOf lang)) (dry : Bool) (alter : Option (ByteArray → ByteArray)) (d : ByteArray) :
@@ -46,7 +49,7 @@ def judge (lang : String) (hot : Hots (specOf lang)) (dry : Bool) (alter : Optio
       if h3 : (Arr.bytesEq (edit alter c.1) d).1 = true then ⟨.same, c.1, hc, (Arr.bytesEq _ _).2.mp h3⟩
       else ⟨.write (edit alter c.1) ns.1.length, fun h => h3 ((Arr.bytesEq _ _).2.mpr h), c.1, hc, rfl, fun _ => .inl h2⟩
     else if h4 : dry = false ∧ (box.2.any (collapses d rw ·) = true ∨ sameBrackets lang d c.1 = false) then
-      ⟨.risky ns.1.length, h4.1, c.1, hc, fun h => h2 ((Arr.bytesEq _ _).2.mpr h)⟩
+      ⟨.risky ns.1.length, h4.1, ns.1, c.1, ns.2, hc, fun h => h2 ((Arr.bytesEq _ _).2.mpr h), h4.2⟩
     else if h3 : (Arr.bytesEq (edit alter c.1) d).1 = true then ⟨.same, c.1, hc, (Arr.bytesEq _ _).2.mp h3⟩
     else ⟨.write (edit alter c.1) ns.1.length, fun h => h3 ((Arr.bytesEq _ _).2.mpr h), c.1, hc, rfl, fun hd => .inr (by
       simp only [hd, true_and, not_or, Bool.not_eq_false] at h4; exact h4.2)⟩
