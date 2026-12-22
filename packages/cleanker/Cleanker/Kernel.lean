@@ -369,6 +369,18 @@ def rename (k : Kit) (a b : Place) : IO (Except Nat Unit) := do
   put k (first ++ nameText b.name)
   return plain (← Posix.syscall6 264 (← folderOf k a.home) k.page (← folderOf k b.home) (k.page + USize.ofNat first.size) 0 0)
 
+def watch (k : Kit) (h : Home) : IO (Except Nat Unit) := do
+  if let .ok _ ← onWatch k h.drive fun _ => pure 0 then return .ok ()
+  let fd ← openPath k (← folderOf k h) "." 0o2200000
+  if failed fd then return .error (errno fd)
+  k.watches.modify ((h.drive, fd) :: ·)
+  return .ok ()
+
+def unwatch (k : Kit) (v : Nat) : IO (Except Nat Unit) :=
+  onWatch k v fun fd => do
+    k.watches.modify (·.filter (·.1 ≠ v))
+    Posix.syscall6 3 fd 0 0 0 0 0
+
 def perform (k : Kit) : (c : Call) → IO (Answer c)
   | .look p => look k p
   | .peek p => peek k p
@@ -378,14 +390,9 @@ def perform (k : Kit) : (c : Call) → IO (Answer c)
   | .mode m => onHand k fun fd => return plain (← Posix.syscall6 91 fd (USize.ofNat m) 0 0 0 0)
   | .fsync => flush k none
   | .close => onHand k fun fd => do k.hand.set none; return plain (← Posix.syscall6 3 fd 0 0 0 0 0)
-  | .watch h => do
-    if (← k.watches.get).any (·.1 = h.drive) then return .ok ()
-    let fd ← openPath k (← folderOf k h) "." 0o2200000
-    if failed fd then return .error (errno fd)
-    k.watches.modify ((h.drive, fd) :: ·)
-    return .ok ()
+  | .watch h => watch k h
   | .syncfs v => flush k (some v)
-  | .unwatch v => onWatch k v fun fd => do k.watches.modify (·.filter (·.1 ≠ v)); Posix.syscall6 3 fd 0 0 0 0 0
+  | .unwatch v => unwatch k v
   | .rename a b => rename k a b
   | .remove p => do put k (nameText p.name); return plain (← Posix.syscall6 263 (← folderOf k p.home) k.page 0 0 0 0)
 
@@ -493,48 +500,15 @@ theorem enter_hands_on_the_stored_home (k : Kit) (folder : String) (s : Moment) 
       · nomatch h1
   intro home e
   exact ⟨fun x => ⟨x, main home e x⟩, fun y => y.1⟩
-def listFolder : IO String := do
-  let home := Sys.joinPath (← Sys.home) ".local/state"
-  let state := (← IO.getEnv "XDG_STATE_HOME").getD ""
-  return Sys.joinPath (if state.isEmpty then home else state) "cleanker"
-
-def foldersOf (edits : List Edit) : List String := edits.map (·.folder)
-
-def folderText (folders : List String) : ByteArray := folders.foldl (fun b f => b ++ f.toUTF8.push 0) .empty
-
 def lockRun (fd : USize) : IO Bool := do
   let r ← Posix.syscall6 73 fd 6 0 0 0 0
   return !failed r
 
-def noteFolders (k : Kit) (edits : List Edit) : IO Unit := do
-  let fd ← match ← k.list.get with
-    | some fd => pure fd
-    | none =>
-      let dir ← listFolder
-      IO.FS.createDirAll dir
-      let fd ← openPath k (0 - 100) (Sys.joinPath dir k.run.1) 0o2400302
-      if failed fd then throw (.userError "the list of folders cannot be opened")
-      k.list.set (some fd)
-      unless ← lockRun fd do throw (.userError "the list of folders cannot be locked")
-      pure fd
-  let text := folderText (foldersOf edits)
-  if let .ok n ← writeFrom k fd text 0 (text.size / 65536 + 1) then
-    if n = text.size then return
-  throw (.userError "the list of folders cannot be written")
+def listAt (path : String) : IO (Array IO.FS.DirEntry) :=
+  System.FilePath.readDir path
 
-def isRun (s : String) : Bool :=
-  let cs := s.toList
-  cs.length = 42 && cs.take 10 == ".cleanker-".toList && (cs.drop 10).all fun c => c.isDigit || ('a' ≤ c && c ≤ 'f')
-
-def madeBy (run s : String) : Bool :=
-  let mark := run.toList ++ ['-']
-  let count := s.toList.drop mark.length
-  s.toList.take mark.length == mark && !count.isEmpty && count.all Char.isDigit
-
-def dropList (k : Kit) : IO Unit := do
-  if (← k.list.get).isSome && !(← k.left.get) then
-    let _ ← Sys.removeFile (Sys.joinPath (← listFolder) k.run.1)
-    pure ()
+def whoAmI : BaseIO Nat := do
+  return (← Posix.syscall6 107 0 0 0 0 0 0).toNat
 
 structure Desk where
   hands : Hands

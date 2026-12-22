@@ -132,7 +132,7 @@ def apply (repo : String) (o : Opts) (desk : Option Kernel.Desk) (code0 : UInt32
     if let some k := desk then
       if let some kit := k.kit then
         if !edits.isEmpty then
-          try Kernel.noteFolders kit edits
+          try Sweep.noteFolders kit edits
           catch _ => eprint "cleanker: no list of this run could be kept, so if it is stopped its temporary files stay"
       let saves ← Save.saveAll k.hands k.limit edits
       if let some kit := k.kit then
@@ -508,7 +508,7 @@ def runMain (argv : List String) : IO UInt32 := do
         if k == "skip-not-enrolled" || k == "skip-explicit-off" then
           say ("   skipped: " ++ String.ofList (k.toList.drop 5) ++ " (use --force to override)")
       total := n.foldl (fun acc (k, v) => addCount acc k v) total
-    if let some k := kit then Kernel.dropList k
+    if let some k := kit then Sweep.dropList k
     if dry then say "(dry run; nothing written)"
     say ("total " ++ dictRepr total)
     if a.check && total.any (fun (k, _) => k == "strip" || k == "rm-md" || startsWith k "rm-test" || k == "test-wiring") then
