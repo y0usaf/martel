@@ -913,6 +913,7 @@ def operatorCases : List (String × String) :=
     ("home directories in defaults", shown ++ "y=${x:-~/b}; s \"$y\"; y=${x:-a:~root}; s \"$y\"; y=\"${x:-~/b}\"; s \"$y\"; s ${x:-~root/b} \"${x:-~root}\" ${x:-~nosuchuser} ${x:-a:~/b}; v=1; y=${v:+~}; s \"$y\"; s ${x:=~root}"),
     ("current and last directory", shown ++ "cd /; cd /usr; s ~+ ~+/x ~- ~-/x \"~+\"; y=~+:~-; s \"$y\" ${x:-~+}; unset OLDPWD; s ~-"),
     ("home directories in redirects", shown ++ "HOME=$PWD; echo hi > ~/out; cat < ~+/out; cat < ${x:-~/out}; cat < ~nosuchuser/out; echo $?"),
+    ("empty last fields of read -a", shown ++ "for v in a:b:: a:b: a:b :: : '' a::b ':a: ' 'a: :'; do for i in : ' :'; do IFS=$i read -r -a r <<< \"$v\"; s \"${r[@]}\" \"${#r[@]}\"; done; done; IFS=: read -a r <<< 'a\\:b::'; s \"${r[@]}\"; read -r -a r <<< ' p  q '; s \"${r[@]}\""),
     ("read with named variables", shown ++ "for v in a:b a::b ' a : b ' ''; do IFS=' :' read -r p q <<< \"$v\"; s \"$p\" \"$q\"; IFS=: read p q t <<< \"$v\"; s \"$p\" \"$q\" \"$t\"; done"),
     ("names that start alike", shown ++ "pfa=1; pfb=2; s ${!pf@} \"${!pf@}\" \"${!pf*}\" \"${!nosuch@}\"; IFS=-; s \"${!pf*}\"") ]
 

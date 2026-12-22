@@ -1626,7 +1626,12 @@ def splitReadFields (ifs : String) (rawMode : Bool) (nVars : Nat) (line : String
       else
         let (field, rest) := readFieldStep ifs rawMode cs []
         field :: go k rest
-  go nVars start
+  let rec all : Nat → List Char → List String
+    | f + 1, c :: cs =>
+      let (field, rest) := readFieldStep ifs rawMode (c :: cs) []
+      field :: all f rest
+    | _, _ => []
+  if nVars == 0 then all start.length start else go nVars start
 
 def parseReadFlags : List String → Bool × List String
   | "-r" :: rest =>
@@ -4417,9 +4422,7 @@ def evalShellRead (s : ReplState) (args : List String) (prefixIfs : Option Strin
     match o.array with
     | some name =>
       if !Leash.ShellParse.isValidVarName name then return (s, errRes s!"read: not a valid identifier: {name}" 1)
-      let total := line.length + 1
-      let fields := splitReadFields ifs o.raw total line
-      pure (status (setArrayList s name (fields.reverse.dropWhile (·.isEmpty)).reverse))
+      pure (status (setArrayList s name (splitReadFields ifs o.raw 0 line)))
     | none =>
       let targets := if o.names.isEmpty then ["REPLY"] else o.names
       let vals := splitReadFields ifs o.raw targets.length line
