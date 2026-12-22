@@ -171,17 +171,32 @@ The rules are in `Leash/ArithRules.lean`, in ordinary whole numbers and without 
 
 `Follows` in `Leash/ShellArith.lean` says which tokens are the operands of which operator, in which order, and that these operators group from the left. The functions that run (`pAddT`, `pMulT`, `pUnaryF`, `applyAssignOp`, up to `evalArithAt`) return their result with proof that it follows this. In a part that Bash skips, such as `0 && 1/0`, division by zero is not an error and no value is promised. `one_value` in `Leash/ArithLaws.lean` proves that the same tokens cannot have two different values.
 
+When an expression fails, the result is the error together with the variables as they were at that moment, so `a=1; echo $(((a=5) + 1/0))` leaves `a` at 5, as in Bash. `Follows` says which variables those are for every way to fail:
+
+- An operator that fails (`/` or `%` by zero, a negative exponent, a missing `)` or `:`) keeps everything its operands changed.
+- If an operand fails, its variables are passed on unchanged and nothing to its right runs.
+- An assignment that fails does not change its own target: `a /= 0` leaves `a` alone, and `a += (a=7) + 1/0` leaves it at 7. The same goes for a readonly variable, which ends the expression.
+- Text that is not a number or an operator fails where it is reached, so `a=5, 08` keeps the 5.
+
+`one_outcome` proves that the same tokens cannot give two different results, whether they succeed or fail: neither the value, nor the error, nor the variables. `evalArithInt_keeps` in `Leash/Eval.lean` proves that the shell stores the variables of a failed expression in the same way as those of one that succeeds.
+
 What it does not promise:
 
 - Turning text into tokens and numbers, and reading variables and array elements. `++` and `--` count as reading.
 - What the comparison, logical, bitwise, shift and `**` operators compute, and that the order of precedence is Bash's. `Follows` names the code's own function or repeats its order for these, so an error there would be in both. `martel check` still counts their helpers as covered, because only promised functions call them.
-- That every expression gets a value: `arithmetic expression too complex` is always allowed as an answer.
-- What happens around the evaluator in `Leash/Eval.lean`: storing the results, `+=` on a `declare -i` variable, and the separate `expr` command. When an expression fails, Bash keeps the assignments made before the error and Leash drops them: after `a=1; echo $(((a=5) + 1/0))`, `a` is 5 in Bash and 1 in Leash.
+- That every expression gets a value: `arithmetic expression too complex` is always allowed as an answer, also by `one_outcome`.
+- What happens around the evaluator in `Leash/Eval.lean`: how a variable is stored, `+=` on a `declare -i` variable, the separate `expr` command, and that every place which evaluates an expression goes on with the variables it gets back. That last part is tested, not proven.
 
 To compare random expressions with Bash:
 
 ```sh
 lake env lean --run packages/leash/scripts/ArithCompare.lean bash /path/to/leash /tmp 250000
+```
+
+To compare the other places that evaluate arithmetic, such as subscripts, `${x:off:len}`, `for (( ))` and `declare -i`, with 1,000 random cases each (1 is the seed):
+
+```sh
+lake env lean --run packages/leash/scripts/ArithCompare.lean bash /path/to/leash /tmp 1000 1 places
 ```
 
 ### Check that the code that runs carries its promises
@@ -224,7 +239,7 @@ LEANOS_KERNEL=/path/to/bzImage lake exe leanos-check
 `lake exe leanos-check` enforces all 7 gates:
 - **Gate 0:** Package boundaries (6/6 standalone builds, 0 cross-package imports, 0 `Leash.`/`LeanOS.` refs in `martel`, 7/7 identical `lean-toolchain` and strict `leanOptions`).
 - **Gate 1:** Hard repo purity (`git ls-files` allowlist, 0 comments, 0 forbidden tokens, 0 `partial` in `leash`).
-- **Gate 2:** Axiom audit across all 7 axiom scripts (767 declarations across `leash`, `leanos`, `lean-grep`, `cleanker` and `tsp`; `martel check` audits the 4 in `martel`; standard axioms only).
+- **Gate 2:** Axiom audit across all 7 axiom scripts (772 declarations across `leash`, `leanos`, `lean-grep`, `cleanker` and `tsp`; `martel check` audits the 4 in `martel`; standard axioms only).
 - **Gate 3:** 7/7 negative compile-time law tests rejected by `decide`.
 - **Gate 4:** 4/4 zero-C static x86-64 ELF64 host execution tests.
 - **Gate 5:** Pure-Lean `leash` CLI, streaming, memory-safety, NDJSON `--json`, and `--sandbox` E2E tests.

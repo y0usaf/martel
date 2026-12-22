@@ -41,6 +41,8 @@ structure EvalResult where
   flow : Flow := .none
   codes : List Int := []
 
+abbrev Failed := ReplState × String
+
 def okRes (out : String := "") : EvalResult :=
   { ok := true, exitCode := 0, stdout := out, stderr := "" }
 
@@ -1131,9 +1133,9 @@ def applyArithUpdate (st : ReplState) (k v : String) : Except String ReplState :
   else if (getArray st k).isSome && !isReadonly st k then .ok ((setArrayElem st k 0 v).getD st)
   else assignShellVarChecked st k v
 
-def applyArithUpdates (s : ReplState) (before after : List (String × String)) : Except String ReplState :=
+def applyArithUpdates (s : ReplState) (before after : List (String × String)) : Except Failed ReplState :=
   after.foldlM (fun st (k, v) =>
-    if lookupAssoc k before == some v then .ok st else applyArithUpdate st k v) s
+    if lookupAssoc k before == some v then .ok st else (applyArithUpdate st k v).mapError (st, ·)) s
 
 def arithCtx (s : ReplState) : Leash.ShellArith.Ctx where
   scalar name :=
@@ -1144,6 +1146,7 @@ def arithCtx (s : ReplState) : Leash.ShellArith.Ctx where
       | some v => .ok v
       | none => if s.nounset then .error s!"\x01{name}: unbound variable" else .ok ""
   isAssoc := isAssocName s
+  isReadonly name := isReadonly s (refName s name)
   place name i :=
     if i ≥ 0 then .ok (toString i)
     else match sparseResolveIdx ((getArray s name).getD []) i with
@@ -3212,19 +3215,42 @@ def parseArraySubscript (s : String) : Option (String × String) :=
     else none
   | _ => none
 
-def evalArithInt (s : ReplState) (raw : String) : Except String (ReplState × Int) := do
-  let text := if raw.contains '"' then String.ofList (raw.toList.filter (· != '"')) else raw
-  let before := arithVarEnv s text.toList
-  let (v, after) ← Leash.ShellArith.evalArithIn (arithCtx s) text before
-  .ok (← applyArithUpdates s before after, v)
+def arithText (raw : String) : String :=
+  if raw.contains '"' then String.ofList (raw.toList.filter (· != '"')) else raw
 
-def varIsSet (s : ReplState) (arg : String) : Except String (ReplState × Bool) :=
+def evalArithInt (s : ReplState) (raw : String) : Except Failed (ReplState × Int) :=
+  let text := arithText raw
+  let before := arithVarEnv s text.toList
+  match Leash.ShellArith.evalArithIn (arithCtx s) text before with
+  | .ok (v, after) => (applyArithUpdates s before after).map (·, v)
+  | .error (after, e) =>
+    match applyArithUpdates s before after with
+    | .ok s1 | .error (s1, _) => .error (s1, e)
+
+theorem evalArithInt_keeps (s : ReplState) (raw : String) :
+    ∃ out, Leash.ShellArith.Evaluates (arithCtx s) 1024 (arithText raw) (arithVarEnv s (arithText raw).toList) out ∧
+      match out with
+      | .ok (v, after) =>
+        evalArithInt s raw = (applyArithUpdates s (arithVarEnv s (arithText raw).toList) after).map (·, v.1)
+      | .error (after, e) => ∃ s1, evalArithInt s raw = .error (s1, e) ∧
+        (applyArithUpdates s (arithVarEnv s (arithText raw).toList) after = .ok s1 ∨
+          ∃ why, applyArithUpdates s (arithVarEnv s (arithText raw).toList) after = .error (s1, why)) := by
+  obtain ⟨out, h, he⟩ := Leash.ShellArith.evalArithIn_follows (arithCtx s) (arithText raw) (arithVarEnv s (arithText raw).toList)
+  refine ⟨out, h, ?_⟩
+  rcases out with ⟨after, e⟩ | ⟨v, after⟩
+  · simp only [evalArithInt, he, Except.map]
+    rcases applyArithUpdates s (arithVarEnv s (arithText raw).toList) after with ⟨s1, why⟩ | s1
+    · exact ⟨s1, rfl, .inr ⟨why, rfl⟩⟩
+    · exact ⟨s1, rfl, .inl rfl⟩
+  · simp only [evalArithInt, he, Except.map]
+
+def varIsSet (s : ReplState) (arg : String) : Except Failed (ReplState × Bool) :=
   match parseArraySubscript arg with
   | some (name, idx) =>
     if let some m := getAssocArr s name then .ok (s, (assocGet idx m).isSome)
     else if idx == "@" || idx == "*" then .ok (s, getArrayLen s name > 0)
     else do
-      let (s1, i) ← (evalArithInt s idx).mapError tagSubscript
+      let (s1, i) ← (evalArithInt s idx).mapError (Prod.map id tagSubscript)
       .ok (s1, (getArrayElem s1 name i).isSome)
   | none =>
     if !arg.isEmpty && arg.toList.all Char.isDigit then .ok (s, (arg.toNat?.getD 0) ≤ s.posArgs.length)
@@ -3241,9 +3267,10 @@ def splitSubstrSpec : Nat → Nat → List Char → List Char → List Char × O
     else if c == ')' || c == ']' then splitSubstrSpec (d - 1) q (c :: acc) rest
     else splitSubstrSpec d (if c == '?' then q + 1 else q) (c :: acc) rest
 
-def evalSubstrRange (s : ReplState) (spec : String) : Except String (ReplState × Int × Option Int) := do
+def evalSubstrRange (s : ReplState) (spec : String) (reads : Int → Bool) : Except Failed (ReplState × Int × Option Int) := do
   let (off, len) := splitSubstrSpec 0 0 [] spec.toList
   let (s1, o) ← evalArithInt s (String.ofList off)
+  if !reads o then return (s1, o, some 0)
   match len with
   | none => .ok (s1, o, none)
   | some l =>
@@ -3274,22 +3301,27 @@ def sliceIndexed (off : Int) (lenOpt : Option Int) (top : Nat) (xs : List (Nat �
     | none => .ok tail
     | some l => if l < 0 then .error s!"{l}: substring expression < 0" else .ok (tail.take l.toNat)
 
-def substrVal (s : ReplState) (spec v : String) : Except String (ReplState × String) := do
-  let (s1, off, len) ← evalSubstrRange s spec
-  .ok (s1, ← substrOf off len v)
+def substrVal (s : ReplState) (spec v : String) : Except Failed (ReplState × String) := do
+  let (s1, off, len) ← evalSubstrRange s spec (fun o => o ≤ v.length && 0 ≤ o + v.length)
+  .ok (s1, ← (substrOf off len v).mapError (s1, ·))
 
-def sliceArray (s : ReplState) (spec name : String) : Except String (ReplState × List String) := do
-  let (s1, off, len) ← evalSubstrRange s spec
-  match getArray s1 name with
-  | some arr => .ok (s1, ← sliceIndexed off len ((sparseMaxIdx arr).elim 0 (· + 1)) arr)
+def sliceArray (s : ReplState) (spec name : String) : Except Failed (ReplState × List String) := do
+  let vals := arrayVals s name
+  match getArray s name with
+  | some arr =>
+    let top := (sparseMaxIdx arr).elim 0 (· + 1)
+    let (s1, off, len) ← evalSubstrRange s spec (fun o => o < top && 0 ≤ o + top)
+    .ok (s1, ← (sliceIndexed off len top ((getArray s1 name).getD [])).mapError (s1, ·))
   | none =>
-    if isAssocName s1 name then .ok (s1, sliceList off len (arrayVals s1 name))
-    else .ok (s1, ← sliceIndexed off len 1 ((arrayVals s1 name).map ((0, ·))))
+    if isAssocName s name then
+      let (s1, off, len) ← evalSubstrRange s spec (· ≤ vals.length)
+      .ok (s1, sliceList off len (arrayVals s1 name))
+    else (substrVal s spec (vals.headD "")).map fun (s1, t) => (s1, [t])
 
-def sliceParams (s : ReplState) (spec : String) : Except String (ReplState × List String) := do
-  let (s1, off, len) ← evalSubstrRange s spec
+def sliceParams (s : ReplState) (spec : String) : Except Failed (ReplState × List String) := do
+  let (s1, off, len) ← evalSubstrRange s spec (fun o => o ≤ s.posArgs.length + 1 && 0 ≤ o + s.posArgs.length + 1)
   let xs := (lookupParamVal s1 "0").getD "" :: s1.posArgs
-  .ok (s1, ← sliceIndexed off len xs.length ((List.range xs.length).zip xs))
+  .ok (s1, ← (sliceIndexed off len xs.length ((List.range xs.length).zip xs)).mapError (s1, ·))
 
 def splitTarget (name : String) : Option (String × Option String) :=
   let base := String.ofList (name.toList.takeWhile (· != '['))
@@ -3299,14 +3331,14 @@ def splitTarget (name : String) : Option (String × Option String) :=
   else if rest.length > 2 && rest.endsWith "]" then some (base, some ((rest.drop 1).dropEnd 1).toString)
   else none
 
-def appendedVal (s : ReplState) (k old v : String) : Except String (ReplState × String) :=
+def appendedVal (s : ReplState) (k old v : String) : Except Failed (ReplState × String) :=
   if isIntVar s k then do
-    let (s1, a) ← (evalArithInt s old).mapError tagSubscript
-    let (s2, b) ← (evalArithInt s1 v).mapError tagSubscript
+    let (s1, a) ← (evalArithInt s old).mapError (Prod.map id tagSubscript)
+    let (s2, b) ← (evalArithInt s1 v).mapError (Prod.map id tagSubscript)
     .ok (s2, toString (Leash.ShellArith.wrap64 (a + b)))
   else .ok (s, shaped s k (old ++ v))
 
-def intVal (s : ReplState) (k v : String) : Except String (ReplState × String) :=
+def intVal (s : ReplState) (k v : String) : Except Failed (ReplState × String) :=
   if isIntVar s k then appendedVal s k "" v else .ok (s, shaped s k v)
 
 def elemZero (s : ReplState) (k : String) : String :=
@@ -3319,50 +3351,51 @@ def assignElemZero (s : ReplState) (k v : String) : ReplState :=
   else if (getArray s k).isSome then (setArrayElem s k 0 v).getD s
   else assignShellVar s k v
 
-def assignTypedVarChecked (s : ReplState) (k0 v : String) : Except String ReplState := do
+def assignTypedVarChecked (s : ReplState) (k0 v : String) : Except Failed ReplState := do
   let k := if s.x.namerefs.isEmpty || refCycle s k0 then k0 else refName s k0
   if k == "FUNCNAME" then return s
   let (s1, val) ← intVal s k v
-  if isReadonly s1 k then .error s!"{k}: readonly variable"
+  if isReadonly s1 k then .error (s, s!"{k}: readonly variable")
   else if (!s1.arrays.isEmpty && (getArray s1 k).isSome) || (!s1.x.assocs.isEmpty && isAssocName s1 k) then
     .ok (assignElemZero s1 k val)
-  else assignShellVarChecked s1 k val
+  else (assignShellVarChecked s1 k val).mapError (s1, ·)
 
-def assignTarget (s : ReplState) (name : String) (key : Option String) (v : String) : Except String ReplState := do
+def assignTarget (s : ReplState) (name : String) (key : Option String) (v : String) : Except Failed ReplState := do
   let some key := key | assignTypedVarChecked s name v
   let target := refName s name
-  if isReadonly s target then .error s!"{name}: readonly variable"
+  if isReadonly s target then .error (s, s!"{name}: readonly variable")
   if isAssocName s target then
-    if key.isEmpty then .error s!"{name}[{key}]: bad array subscript"
+    if key.isEmpty then .error (s, s!"{name}[{key}]: bad array subscript")
     let (s1, val) ← intVal s target v
     return assignAssocElem s1 target key val
-  if key == "@" || key == "*" then .error s!"{name}[{key}]: bad array subscript"
-  let (s1, i) ← (evalArithInt s key).mapError tagSubscript
+  if key == "@" || key == "*" then .error (s, s!"{name}[{key}]: bad array subscript")
+  let (s1, i) ← (evalArithInt s key).mapError (Prod.map id tagSubscript)
+  if (sparseResolveIdx (arrayBase s1 target) i).isNone then .error (s1, s!"{name}[{key}]: bad array subscript")
   let (s2, val) ← intVal s1 target v
   match setArrayElem s2 target i val with
   | some s3 => .ok s3
-  | none => .error s!"{name}[{key}]: bad array subscript"
+  | none => .error (s2, s!"{name}[{key}]: bad array subscript")
 
-def appendVar (s : ReplState) (k v : String) : Except String ReplState := do
+def appendVar (s : ReplState) (k v : String) : Except Failed ReplState := do
   let target := refName s k
-  if isReadonly s target then .error s!"{k}: readonly variable"
-  if refCycle s k then .error s!"warning: {k}: circular name reference"
+  if isReadonly s target then .error (s, s!"{k}: readonly variable")
+  if refCycle s k then .error (s, s!"warning: {k}: circular name reference")
   let (s1, val) ← appendedVal s target (elemZero s target) v
   .ok (assignElemZero s1 target val)
 
-def assignWordChecked (s : ReplState) (k v : String) : Except String ReplState :=
+def assignWordChecked (s : ReplState) (k v : String) : Except Failed ReplState :=
   match Leash.ShellParse.appendName k with
   | some name => appendVar s name v
   | none => assignTypedVarChecked s k v
 
-def exportAppend (s : ReplState) (k v : String) : Except String ReplState := do
+def exportAppend (s : ReplState) (k v : String) : Except Failed ReplState := do
   .ok (exportShellVar (← appendVar s k v) (refName s k))
 
 def prefixReadonly (s : ReplState) (k : String) : Bool :=
   isReadonly s (refName s ((Leash.ShellParse.appendName k).getD k))
 
 def prefixVal (s : ReplState) (cmdEnv : List (String × String)) (k v : String) :
-    Except String (ReplState × List (String × String)) := do
+    Except Failed (ReplState × List (String × String)) := do
   match Leash.ShellParse.appendName k with
   | none => .ok (s, setAssoc (refName s k) v cmdEnv)
   | some name =>
@@ -3370,7 +3403,7 @@ def prefixVal (s : ReplState) (cmdEnv : List (String × String)) (k v : String) 
     let (s1, val) ← appendedVal s target ((lookupAssoc target cmdEnv).getD (elemZero s target)) v
     .ok (s1, setAssoc target val cmdEnv)
 
-def evalExportArgs (s : ReplState) : List String → Except String ReplState
+def evalExportArgs (s : ReplState) : List String → Except Failed ReplState
   | [] => .ok s
   | assign :: rest =>
     match splitEq assign with
@@ -3379,19 +3412,19 @@ def evalExportArgs (s : ReplState) : List String → Except String ReplState
       let k := app.getD k0
       if Leash.ShellParse.isValidVarName k then
         if isReadonly s k then
-          .error (k ++ ": readonly variable")
+          .error (s, k ++ ": readonly variable")
         else if app.isSome then do
           evalExportArgs (← exportAppend s k v) rest
         else do
           let (s1, val) ← intVal s k v
           evalExportArgs (setEnvVar { s1 with vars := unsetAssoc k s1.vars } k val) rest
       else
-        .error s!"export: invalid identifier: {k}"
+        .error (s, s!"export: invalid identifier: {k}")
     | none =>
       if Leash.ShellParse.isValidVarName assign then
         evalExportArgs (exportShellVar s assign) rest
       else
-        .error s!"export: invalid identifier: {assign}"
+        .error (s, s!"export: invalid identifier: {assign}")
 
 def prefixNames (s : ReplState) (assigns : List (String × SWord)) : List String :=
   assigns.map (fun (k, _) => refName s ((Leash.ShellParse.appendName k).getD k))
@@ -3436,7 +3469,7 @@ def leavePrefix (outer s : ReplState) (names : List String) : ReplState :=
     | .error e => pure (s', .error e)
     | .ok v =>
       match prefixVal s' cmdEnv k v with
-      | .error e => pure (s', .error e)
+      | .error (s'', e) => pure (s'', .error e)
       | .ok (s'', env) => evalCmdEnvM expandWord s'' env rest
 
 def evalDeclareFlags : List Char → (Bool × Bool × Bool × Bool × Bool × List Char)
@@ -3535,7 +3568,7 @@ def evalExportCmd (s : ReplState) (args : List String) : ReplState × EvalResult
     else if names.isEmpty then (s, okRes (exportListing s))
     else
       match evalExportArgs s names with
-      | .error e => (s, errRes e)
+      | .error (s1, e) => if tagged e then fault s1 e else (s1, errRes e)
       | .ok s' =>
         if !o.drop then (s', okRes)
         else (names.foldl (fun st arg =>
@@ -3901,7 +3934,7 @@ def evalLsFast (s : ReplState) (args : List String) : IO (Option EvalResult) := 
     | .error e => pure (s1, Except.error (tagExpansion e))
     | .ok raw =>
       match evalArithInt s1 raw with
-      | .error e => pure (s1, Except.error e)
+      | .error (s2, e) => pure (s2, Except.error e)
       | .ok (s2, v) => pure (s2, Except.ok (v != 0))
   let fail := fun (s : ReplState) (out err e : String) =>
     let (s1, r) := arithFault s e
@@ -3948,16 +3981,17 @@ def collectArrOps
       | .ok vs => collectArrOps expandIdx expandWs c1 (vs.reverse.map (fun v => (none, v)) ++ acc) rest
 
 def fillIndexed (name : String) (cur : ReplState) (arr : SparseArray) (next : Nat) :
-    List (Option (String × Bool) × String) → Except String (ReplState × SparseArray)
+    List (Option (String × Bool) × String) → Except Failed (ReplState × SparseArray)
   | [] => .ok (cur, arr)
   | (none, v) :: rest => do
-    let (c, val) ← intVal cur name v
+    let (c, val) ← (intVal cur name v).mapError (Prod.map (setArraySparse · name arr) id)
     fillIndexed name c (insertSparseElem next val arr) (next + 1) rest
   | (some (k, app), v) :: rest => do
-    let (c, i) ← (evalArithInt cur k).mapError tagSubscript
-    if i < 0 then .error s!"[{k}]={v}: bad array subscript"
-    let (c1, val) ← if app then appendedVal c name ((lookupSparseElem i.toNat arr).getD "") v else intVal c name v
-    fillIndexed name c1 (insertSparseElem i.toNat val arr) (i.toNat + 1) rest
+    let (c, i) ← (evalArithInt cur k).mapError (Prod.map (setArraySparse · name arr) tagSubscript)
+    let some at_ := sparseResolveIdx arr i | .error (setArraySparse c name arr, s!"[{k}]={v}: bad array subscript")
+    let (c1, val) ← (if app then appendedVal c name ((lookupSparseElem at_ arr).getD "") v else intVal c name v).mapError
+      (Prod.map (setArraySparse · name arr) id)
+    fillIndexed name c1 (insertSparseElem at_ val arr) (at_ + 1) rest
 
 def assignArrayElems
     (expandIdx : ReplState → List SPart → IO (ReplState × Except String String))
@@ -3985,7 +4019,7 @@ def assignArrayElems
       let arr0 : SparseArray := if append then arrayBase s name else []
       match fillIndexed name cur arr0 (if append then ((sparseMaxIdx arr0).map (· + 1)).getD 0 else 0) ops with
       | .ok (c, arr) => pure (setArraySparse c name arr, .ok ())
-      | .error e => pure (cur, .error e)
+      | .error (c, e) => pure (c, .error e)
 
 def splitDeclArgs (args : List String) : List Char × List String :=
   let isOpt := fun (a : String) => (a.startsWith "-" || a.startsWith "+") && a.length > 1
@@ -4009,29 +4043,30 @@ def taggedRes (kw e : String) : EvalResult :=
   { errRes (prefixError kw e) with stderr := prefixError kw e ++ "\n" }
 
 def declOne (kw : String) (has : Char → Bool) (off : List Char) (mkLocal : Bool) (depth : Nat) (st0 : ReplState) (item : String) :
-    Except EvalResult ReplState :=
+    Except (ReplState × EvalResult) ReplState :=
   let (k0, vOpt) := match splitEq item with
     | some (k, v) => (k, some v)
     | none => (item, none)
   let app := vOpt.isSome && (Leash.ShellParse.appendName k0).isSome
   let k := if app then (Leash.ShellParse.appendName k0).getD k0 else k0
-  if !Leash.ShellParse.isValidVarName k then .error (errRes s!"{kw}: `{item}': not a valid identifier" 1)
+  if !Leash.ShellParse.isValidVarName k then .error (st0, errRes s!"{kw}: `{item}': not a valid identifier" 1)
   else
   let fresh := app && mkLocal && !(st0.locals.headD []).any (·.1 == k)
   let st := if mkLocal then saveLocalAssocBinding (saveLocalArrayBinding (saveLocalBinding st0 k) k) k else st0
   let st := if fresh then unsetAssocArr (unsetArray (unsetVar st k) k) k else st
   if has 'n' then
-    if vOpt == some k then .error (errRes s!"{kw}: {k}: nameref variable self references not allowed" 1)
+    if vOpt == some k then .error (st0, errRes s!"{kw}: {k}: nameref variable self references not allowed" 1)
     else .ok { st with x.namerefs := (depth, k, vOpt.getD "") :: st.x.namerefs.filter (fun e => !(e.1 == depth && e.2.1 == k)) }
   else
     let st := setAttrs st k (['i', 'u', 'l'].filter has) off
-    let r : Except EvalResult ReplState :=
+    let failed := fun ((s1, e) : Failed) => (if tagged e then s1 else st0, taggedRes kw e)
+    let r : Except (ReplState × EvalResult) ReplState :=
       if app then
         let st :=
           if has 'A' && !isAssocName st k then setAssocArr st k []
           else if has 'a' && (getArray st k).isNone then setArraySparse st k (arrayBase st k)
           else st
-        (appendVar st k (vOpt.getD "")).mapError (taggedRes kw)
+        (appendVar st k (vOpt.getD "")).mapError failed
       else if has 'A' then
         let st := if mkLocal || !isAssocName st k then setAssocArr st k [] else st
         .ok (match vOpt with | some v => assignAssocElem st k "0" v | none => st)
@@ -4040,10 +4075,7 @@ def declOne (kw : String) (has : Char → Bool) (off : List Char) (mkLocal : Boo
         .ok (match vOpt with | some v => (setArrayElem st k 0 v).getD st | none => st)
       else
         match vOpt with
-        | some v =>
-          match assignTypedVarChecked st k v with
-          | .ok st' => .ok st'
-          | .error e => .error (taggedRes kw e)
+        | some v => (assignTypedVarChecked st k v).mapError failed
         | none => .ok (if mkLocal then unsetVar st k else st)
     r.map (fun st => let st := if has 'r' then markReadonly st k else st; if has 'x' then exportShellVar st k else st)
 
@@ -4053,7 +4085,7 @@ def declAll (kw : String) (has : Char → Bool) (off : List Char) (mkLocal : Boo
   | st, it :: rest =>
     match declOne kw has off mkLocal depth st it with
     | .ok st' => declAll kw has off mkLocal depth st' rest
-    | .error r => if tagged r.stderr then fault st r.stderr else (st, r)
+    | .error (st', r) => if tagged r.stderr then fault st' r.stderr else (st', r)
 
 def evalDeclareCmd (s : ReplState) (kw : String) (args : List String) : ReplState × EvalResult :=
   let (fl, items) := splitDeclArgs args
@@ -4354,7 +4386,7 @@ def evalShellRead (s : ReplState) (args : List String) (prefixIfs : Option Strin
           return (st, errRes s!"read: not a valid identifier: {vn}" 1)
         match assignTypedVarChecked st vn val with
         | .ok st' => st := st'
-        | .error e => return arithFault st (prefixError "read" e)
+        | .error (st', e) => return arithFault st' (prefixError "read" e)
       pure (status st)
 
 def mapfileUnit : Nat → List String → Nat × List String
@@ -4403,7 +4435,7 @@ def runLets (s : ReplState) : Int → List String → ReplState × EvalResult
     (s, { ok := code == 0, exitCode := code, stdout := "", stderr := "" })
   | _, e :: rest =>
     match evalArithInt s e with
-    | .error msg => arithFault s (prefixError "let" msg)
+    | .error (st, msg) => arithFault st (prefixError "let" msg)
     | .ok (st, v) => runLets st v rest
 
 mutual
@@ -4472,7 +4504,7 @@ def evalCondExprFuel (fuel : Nat) (s : ReplState) (e : CondExpr)
         if op == "-v" then
           return match varIsSet s1 arg with
             | .ok (s2, b) => (s2, .ok b)
-            | .error err => (s1, .error err)
+            | .error (s2, err) => (s2, .error err)
         match ← evalTestUnary s1 op arg with
         | some b => pure (s1, .ok b)
         | none => pure (s1, .error s!"conditional unary operator expected: {op}")
@@ -4507,10 +4539,10 @@ def evalCondExprFuel (fuel : Nat) (s : ReplState) (e : CondExpr)
       | "==" | "=" | "!=" => pure (s2, .ok ((op == "!=") != Leash.ShellGlob.globMatch rv lv true))
       | _ =>
         match evalArithInt s2 lv with
-        | .error err => pure (s2, .error (if tagged err then err else "\x04" ++ err))
+        | .error (s3, err) => pure (s3, .error (if tagged err then err else "\x04" ++ err))
         | .ok (s3, li) =>
           match evalArithInt s3 rv with
-          | .error err => pure (s3, .error (if tagged err then err else "\x04" ++ err))
+          | .error (s4, err) => pure (s4, .error (if tagged err then err else "\x04" ++ err))
           | .ok (s4, ri) => pure (s4, .ok ((intTestOp op li ri).getD false))
 
 def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
@@ -4546,7 +4578,7 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
       | .ok raw =>
         let cur ← if cur.x.shared && namesProcess raw then ownProcess cur else pure cur
         match evalArithInt cur raw with
-        | .error e => pure (cur, .error e)
+        | .error (cur', e) => pure (cur', .error e)
         | .ok (cur', v) => pure (cur', .ok (toString v))
     | .param name op arg =>
       let s ← if s.x.shared && (name == "BASHPID" || (op == "!" && lookupParamVal s name == some "BASHPID")) then ownProcess s else pure s
@@ -4582,7 +4614,7 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
           | .ok dv =>
             match assignTypedVarChecked cur name dv with
             | .ok cur' => pure (cur', .ok ((lookupParamVal cur' name).getD dv))
-            | .error e => pure (cur, .error e)
+            | .error (cur', e) => pure (cur', .error e)
       | ":+" | "+" => if useVal then expArg else pure (s, .ok "")
       | ":?" | "?" =>
         if useVal then pure (s, .ok v)
@@ -4610,12 +4642,13 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
           match op with
           | "" => pure (s1, .ok (String.intercalate joinSep elems))
           | ":sub" =>
+            if elems.isEmpty then return (s1, .ok "")
             let (s2, sr) ← expandPartsFlatFuel f s1 arg psRefOpt
             match sr with
             | .error e => pure (s2, .error e)
             | .ok spec =>
               match sliceArray s2 spec name with
-              | .error e => pure (s2, .error e)
+              | .error (s3, e) => pure (s3, .error e)
               | .ok (s3, vs) => pure (s3, .ok (String.intercalate joinSep vs))
           | _ =>
             let joined := String.intercalate joinSep elems
@@ -4626,26 +4659,27 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
             | "+" => if !elems.isEmpty then expandPartsFlatFuel f s1 arg psRefOpt else pure (s1, .ok "")
             | _ => pure (s1, .ok joined)
         else
-          let er : Except String (ReplState × Option String) :=
+          let er : Except Failed (ReplState × Option String) :=
             match getAssocArr s1 name with
             | some m => .ok (s1, assocGet idxStr m)
             | none =>
               match evalArithInt s1 idxStr with
-              | .error e => .error (tagSubscript e)
+              | .error (s2, e) => .error (s2, tagSubscript e)
               | .ok (s2, idx) => .ok (s2, getArrayElem s2 name idx)
           match er with
-          | .error e => pure (s1, .error e)
+          | .error (s2, e) => pure (s2, .error e)
           | .ok (s2, valOpt) =>
             let v := valOpt.getD ""
             let expArg := expandPartsFlatFuel f s2 arg psRefOpt
             match op with
             | ":sub" =>
+              if valOpt.isNone then return (s2, .ok "")
               let (s3, sr) ← expArg
               match sr with
               | .error e => pure (s3, .error e)
               | .ok spec =>
                 match substrVal s3 spec v with
-                | .error e => pure (s3, .error e)
+                | .error (s4, e) => pure (s4, .error e)
                 | .ok (s4, t) => pure (s4, .ok t)
             | ":-" | "-" => if paramUseVal op valOpt then pure (s2, .ok v) else expArg
             | ":+" | "+" => if paramUseVal op valOpt then expArg else pure (s2, .ok "")
@@ -4675,7 +4709,7 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
           pure (s1, .ok (toString ((assocGet idxStr m).getD "").length))
         else
           match evalArithInt s1 idxStr with
-          | .error e => pure (s1, .error (tagSubscript e))
+          | .error (s2, e) => pure (s2, .error (tagSubscript e))
           | .ok (s2, idx) =>
             if idx < 0 && (sparseResolveIdx ((getArray s2 name).getD []) idx).isNone then
               pure (s2, .error s!"\x03[{idx}]: bad array subscript")
@@ -4694,7 +4728,7 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
         | .ok rep =>
           pure (s2, .ok (String.ofList (Leash.ShellGlob.replaceModeChars anchor all pat.toList rep.toList v.toList s.x.extglob)))
     | .substr name specPs =>
-      let v := (lookupParamVal s name).getD ""
+      let some v := lookupParamVal s name | pure (s, .ok "")
       let (s1, sr) ← expandPartsFlatFuel f s specPs psRefOpt
       match sr with
       | .error e => pure (s1, .error e)
@@ -4703,7 +4737,7 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
             (sliceParams s1 spec).map (fun (s2, vs) => (s2, String.intercalate " " vs))
           else substrVal s1 spec v
         match r with
-        | .error e => pure (s1, .error e)
+        | .error (s2, e) => pure (s2, .error e)
         | .ok (s2, t) => pure (s2, .ok t)
     | .keyed _ v _ => expandPartsFlatFuel f s v psRefOpt
 
@@ -4728,12 +4762,13 @@ def expandWordFieldsFuel (fuel : Nat) (s : ReplState) (w : SWord)
     | [.dq [.arrKeys name]] =>
       pure (s, .ok (arrayKeyList s name))
     | [.dq [.arrElem name [.lit "@"] ":sub" specPs]] =>
+      if (arrayVals s name).isEmpty then return (s, .ok [])
       let (s1, sr) ← expandPartsFlatFuel f s specPs psRefOpt
       match sr with
       | .error e => pure (s1, .error e)
       | .ok spec =>
         match sliceArray s1 spec name with
-        | .error e => pure (s1, .error e)
+        | .error (s2, e) => pure (s2, .error e)
         | .ok (s2, vs) => pure (s2, .ok vs)
     | [.dq [.substr "@" specPs]] =>
       let (s1, sr) ← expandPartsFlatFuel f s specPs psRefOpt
@@ -4741,7 +4776,7 @@ def expandWordFieldsFuel (fuel : Nat) (s : ReplState) (w : SWord)
       | .error e => pure (s1, .error e)
       | .ok spec =>
         match sliceParams s1 spec with
-        | .error e => pure (s1, .error e)
+        | .error (s2, e) => pure (s2, .error e)
         | .ok (s2, vs) => pure (s2, .ok vs)
     | _ =>
       let splits := w.any fun p => match p with
@@ -4910,7 +4945,7 @@ def testVarSet (s : ReplState) : List String → Option (ReplState × EvalResult
   | ["-v", name] =>
     some (match varIsSet s name with
       | .ok (s1, b) => (s1, { ok := b, exitCode := if b then 0 else 1, stdout := "", stderr := "" })
-      | .error e => fault s e)
+      | .error (s1, e) => fault s1 e)
   | _ => none
 
 def evalArgvFuel (fuel : Nat) (s : ReplState) (cmdEnv : List (String × String))
@@ -4998,6 +5033,7 @@ def evalArgvFuel (fuel : Nat) (s : ReplState) (cmdEnv : List (String × String))
         | "unset", uargs =>
           let mut st := s
           let mut unsetFuncsOnly := false
+          let mut missing := ""
           let mut unsetRef := false
           for name in uargs do
             if name == "-f" then
@@ -5028,11 +5064,14 @@ def evalArgvFuel (fuel : Nat) (s : ReplState) (cmdEnv : List (String × String))
                   continue
                 if (getArray st arrName).isNone then continue
                 match evalArithInt st idxStr with
-                | .ok (st1, idx) => st := unsetArrayElem st1 arrName idx
-                | .error e => return fault st (tagSubscript e)
+                | .ok (st1, idx) =>
+                  if (sparseResolveIdx (arrayBase st1 arrName) idx).isNone then
+                    missing := missing ++ s!"unset: [{idx}]: bad array subscript\n"
+                  st := unsetArrayElem st1 arrName idx
+                | .error (st1, e) => return fault st1 (tagSubscript e)
               | none =>
                 return (st, errRes s!"unset: invalid identifier: {name}")
-          pure (st, okRes)
+          pure (st, if missing.isEmpty then okRes else errRes missing)
         | "readonly", rargs =>
           if rargs.isEmpty || rargs == ["-p"] then
             let lines := sortStrings (s.readonlyVars.map (fun k =>
@@ -5051,7 +5090,7 @@ def evalArgvFuel (fuel : Nat) (s : ReplState) (cmdEnv : List (String × String))
                 if Leash.ShellParse.isValidVarName k then
                   match assignWordChecked st k0 v with
                   | .ok st' => st := markReadonly st' k
-                  | .error e => return (st, errRes s!"readonly: {e}")
+                  | .error (st', e) => return if tagged e then fault st' e else (st', errRes s!"readonly: {e}")
                 else
                   return (st, errRes s!"readonly: invalid identifier: {k}")
               | none =>
@@ -5445,7 +5484,7 @@ def evalArgvFuel (fuel : Nat) (s : ReplState) (cmdEnv : List (String × String))
               if s.x.abort.isSome then return (s, errRes "")
               match assignTarget s base key text with
               | .ok s1 => pure (s1, noted r)
-              | .error e => pure (if tagged e then fault s e else (s, errRes e))
+              | .error (s1, e) => pure (if tagged e then fault s1 e else (s1, errRes e))
         | _, _ =>
           evalExternalState s cmdEnv cmd args stdinOpt
 
@@ -5569,7 +5608,8 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
                         traceStr := traceStr ++ s!"+ {k}={v}\n"
                       match assignWordChecked cur k v with
                       | .ok cur2 => cur := cur2
-                      | .error e =>
+                      | .error (cur2, e) =>
+                        cur := cur2
                         assignErr := some e
                         break
                   match assignErr with
@@ -5608,7 +5648,7 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
                         redirRestore saved
                         if runsOutside sR (argv.headD "") then
                           let code := if e.startsWith "\x01" && sR.x.oneShot && !sR.x.inner && !sR.errexit then 127 else 1
-                          pure (setLastExit sR code, errRes e code)
+                          pure (setLastExit { sR with vars := cur.vars, env := cur.env, arrays := cur.arrays, x.assocs := cur.x.assocs } code, errRes e code)
                         else pure (arithFault sR e)
                       | .ok () =>
                         match argv with
@@ -5668,7 +5708,7 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
             let (sR, rrRes) ← applyRedirsFuel f s rs saved (some psRef)
             closeRedirSubs psRef rs []
             match rrRes with
-            | .error e => pure (arithFault sR e)
+            | .error e => pure (arithFault (if inner matches .subshell _ then { sR with vars := s.vars, env := s.env, arrays := s.arrays, x.assocs := s.x.assocs } else sR) e)
             | .ok () =>
               let runSt := if rs.isEmpty then sR else { sR with interactiveTty := false, x.jobStdin := if readsStdin rs then 2 else 0 }
               let (sAfter0, res) ← evalSCmdFuel f runSt inner stdinOpt suppressErrexit
@@ -5711,7 +5751,7 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
               | .error e => pure (s0, Except.error (tagExpansion e))
               | .ok raw =>
                 match evalArithInt s0 raw with
-                | .error e => pure (s0, Except.error e)
+                | .error (s', e) => pure (s', Except.error e)
                 | .ok (s', _) => pure (s', Except.ok ())
           match initRes with
           | .error e => pure (arithFault s1 e)
@@ -5734,7 +5774,7 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
             | .ok raw =>
               let cur ← if cur.x.shared && namesProcess raw then ownProcess cur else pure cur
               match evalArithInt cur raw with
-              | .error e => pure (arithFault cur e)
+              | .error (cur', e) => pure (arithFault cur' e)
               | .ok (cur', v) =>
                 let code := Leash.ShellArith.arithExitCode v
                 pure (setLastExit cur' code,
@@ -5786,14 +5826,15 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
                   let fin := shaped s3 name fin
                   return (setLastExit (assignAssocElem s3 name idxStr fin) 0, okRes)
               match evalArithInt s1 idxStr with
-              | .error e => pure (fault s1 (tagSubscript e))
+              | .error (s2, e) => pure (fault s2 (tagSubscript e))
               | .ok (s2, idx) =>
                 let (s3, vr) ← withProcSubs fun psRef => expandWordToStrFuel f s2 valW (some psRef)
                 match vr with
                 | .error e => pure (fault s3 e)
                 | .ok val =>
+                  if (sparseResolveIdx (arrayBase s3 name) idx).isNone then return fault s3 s!"{name}[{idx}]: bad array subscript"
                   match (if append then appendedVal s3 (refName s3 name) ((getArrayElem s3 name idx).getD "") val else intVal s3 (refName s3 name) val) with
-                  | .error e => pure (fault s3 e)
+                  | .error (s4, e) => pure (fault s4 e)
                   | .ok (s4, finalVal) =>
                     match setArrayElem s4 name idx finalVal with
                     | none => pure (fault s4 s!"{name}[{idx}]: bad array subscript")

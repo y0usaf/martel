@@ -82,14 +82,10 @@ unproven Leash.Eval.adoptStatuses
 unproven Leash.Eval.appendVar
 unproven Leash.Eval.appendedVal
 unproven Leash.Eval.applyArithUpdate
-unproven Leash.Eval.applyArithUpdates
 unproven Leash.Eval.applyPatOp
 unproven Leash.Eval.applyRedirsFuel
 unproven Leash.Eval.applyRedirsLoop
-unproven Leash.Eval.arithCtx
 unproven Leash.Eval.arithFault
-unproven Leash.Eval.arithIdents
-unproven Leash.Eval.arithVarEnv
 unproven Leash.Eval.assignArrayElems
 unproven Leash.Eval.assignElemZero
 unproven Leash.Eval.assignOnlyExit
@@ -139,7 +135,6 @@ unproven Leash.Eval.escapeRegexLit
 unproven Leash.Eval.evalAndOrTailPosixM
 unproven Leash.Eval.evalArgv
 unproven Leash.Eval.evalArgvFuel
-unproven Leash.Eval.evalArithInt
 unproven Leash.Eval.evalAssignsOnlyM
 unproven Leash.Eval.evalBindArgs
 unproven Leash.Eval.evalCaseArmsM
