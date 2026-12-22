@@ -117,6 +117,8 @@ def splitLinesExact (content : String) : List String :=
     else
       parts
 
+def maxPathDepth : Nat := 4096
+
 def checkExistingSymlinkInside (root target : String) : IO Bool := do
   let rec walkParent (p : System.FilePath) (fuel : Nat) : IO Bool := do
     match fuel with
@@ -154,7 +156,7 @@ def checkExistingSymlinkInside (root target : String) : IO Bool := do
         pure (m.type == .symlink)
       catch _ => pure false
     if isSym then pure false
-    else walkParent (System.FilePath.mk target) 64
+    else walkParent (System.FilePath.mk target) maxPathDepth
 
 def resolveSandboxPath (s : ReplState) (path : String) : IO (Except String String) := do
   if hasNul path then
@@ -379,7 +381,7 @@ def walkFilesFuel (fuel : Nat) (dir : System.FilePath) (includeDirs : Bool)
 
 def walkFiles (dir : System.FilePath) (includeDirs : Bool)
     (sandboxRoot : Option String := none) : IO (List String) :=
-  walkFilesFuel 64 dir includeDirs sandboxRoot
+  walkFilesFuel maxPathDepth dir includeDirs sandboxRoot
 
 def relPath (base full : String) : String :=
   if full == base then "."
@@ -672,13 +674,13 @@ def parseExprMulTail (fuel : Nat) (acc : Int) (ts : List ExprTok) : Except Strin
       | .error e => .error e
       | .ok (rhs, rest2) =>
         if rhs == 0 then .error "division by zero"
-        else parseExprMulTail f (acc / rhs) rest2
+        else parseExprMulTail f (Leash.ShellArith.quot acc rhs) rest2
     | .mod :: rest =>
       match parseExprUnary f rest with
       | .error e => .error e
       | .ok (rhs, rest2) =>
         if rhs == 0 then .error "division by zero"
-        else parseExprMulTail f (acc % rhs) rest2
+        else parseExprMulTail f (Leash.ShellArith.rem acc rhs) rest2
     | _ => .ok (acc, ts)
 
 def parseExprUnary (fuel : Nat) (ts : List ExprTok) : Except String (Int × List ExprTok) :=
@@ -707,7 +709,7 @@ def evalExprStr (raw : String) : Except String Int :=
   | .error e => .error e
   | .ok [] => .error "empty expression"
   | .ok ts =>
-    match parseExprAdd (ts.length + 2) ts with
+    match parseExprAdd (ts.length * 4 + 8) ts with
     | .error e => .error e
     | .ok (v, []) => .ok v
     | .ok (_, _ :: _) => .error "unexpected trailing token"
@@ -1002,7 +1004,7 @@ def expandGlobSegs (cwd : String) (isAbs : Bool) (segs0 : List (List Char))
       let isLast := i == segs.length
       let mut nx : List String := []
       for base in cur do
-        let subs ← walkTree dotglob (!isLast || trailing) 64 (fsOf base) base
+        let subs ← walkTree dotglob (!isLast || trailing) maxPathDepth (fsOf base) base
         let zero := if !isLast then [base] else if base.isEmpty then [] else if trailing then [base] else [base ++ "/"]
         nx := nx ++ zero ++ subs
       cur := nx
@@ -1102,11 +1104,43 @@ def arithVarEnv (s : ReplState) (cs : List Char) : List (String × String) :=
   let ns := arithIdents cs
   s.vars.filter (fun p => ns.contains p.1) ++ s.env.filter (fun p => ns.contains p.1 && (lookupAssoc p.1 s.vars).isNone)
 
-def applyArithUpdates (s : ReplState) (before after : List (String × String)) : ReplState :=
-  after.foldl (fun st (k, v) =>
-    match lookupAssoc k before with
-    | some ov => if ov == v then st else assignShellVar st k v
-    | none => assignShellVar st k v) s
+def splitElemKey (k : String) : String × String :=
+  let cs := k.toList
+  (String.ofList (cs.takeWhile (· != '[')), String.ofList ((cs.dropWhile (· != '[')).drop 1).dropLast)
+
+def applyArithUpdate (st : ReplState) (k v : String) : Except String ReplState :=
+  if k.contains '[' then
+    let (name, key) := splitElemKey k
+    if isReadonly st name then .error s!"{name}: readonly variable"
+    else if isAssocName st name then .ok (assignAssocElem st name key v)
+    else match setArrayElem st name (key.toInt?.getD 0) v with
+      | some st' => .ok st'
+      | none => .error s!"{k}: bad array subscript"
+  else if (getArray st k).isSome && !isReadonly st k then .ok ((setArrayElem st k 0 v).getD st)
+  else assignShellVarChecked st k v
+
+def applyArithUpdates (s : ReplState) (before after : List (String × String)) : Except String ReplState :=
+  after.foldlM (fun st (k, v) =>
+    if lookupAssoc k before == some v then .ok st else applyArithUpdate st k v) s
+
+def arithCtx (s : ReplState) : Leash.ShellArith.Ctx where
+  scalar name :=
+    match getAssocArr s name with
+    | some m => .ok ((assocGet "0" m).getD "")
+    | none =>
+      match getArrayElem s name 0 with
+      | some v => .ok v
+      | none => if s.nounset then .error s!"{name}: unbound variable" else .ok ""
+  isAssoc := isAssocName s
+  place name i :=
+    if i ≥ 0 then .ok (toString i)
+    else match sparseResolveIdx ((getArray s name).getD []) i with
+      | some n => .ok (toString n)
+      | none => .error s!"{name}[{i}]: bad array subscript"
+  item name key :=
+    match getAssocArr s name with
+    | some m => (assocGet key m).getD ""
+    | none => (getArrayElem s name (key.toInt?.getD 0)).getD ""
 
 def evalTestUnary (s : ReplState) (op arg : String) : IO (Option Bool) := do
   match op with
@@ -1155,12 +1189,23 @@ def intTestOp (op : String) (x y : Int) : Option Bool :=
   | "-ge" => some (x ≥ y)
   | _ => none
 
+def testInt? (a : String) : Option Int :=
+  match a.trimAscii.toString.toInt? with
+  | some n => if Leash.ShellArith.wrap64 n == n then some n else none
+  | none => none
+
+def badTestInt : List String → Option String
+  | "!" :: rest => badTestInt rest
+  | [a, op, b] =>
+    if (intTestOp op 0 0).isSome then [a, b].find? (fun x => (testInt? x).isNone) else none
+  | _ => none
+
 def evalTestBinary (op a b : String) : Option Bool :=
   match op with
   | "=" | "==" => some (a == b)
   | "!=" => some (a != b)
   | _ =>
-    match a.trimAscii.toString.toInt?, b.trimAscii.toString.toInt? with
+    match testInt? a, testInt? b with
     | some x, some y => intTestOp op x y
     | _, _ => none
 
@@ -1227,7 +1272,8 @@ def evalPrintfFast (fmt : String) (args : List String) : Option String :=
     | '%' :: 'd' :: rest | '%' :: 'i' :: rest =>
       let (v, as') := match as with | h :: t => (h, t) | [] => ("0", [])
       match v.trimAscii.toString.toInt? with
-      | some n => fmtOnce rest as' ((toString n).toList.reverse ++ acc)
+      | some n =>
+        if Leash.ShellArith.wrap64 n == n then fmtOnce rest as' ((toString n).toList.reverse ++ acc) else none
       | none => none
     | '%' :: 'c' :: rest =>
       let (v, as') := match as with | h :: t => (h, t) | [] => ("", [])
@@ -1253,7 +1299,7 @@ def findBuiltinKind (name : String) : Option String :=
   | "history" | "help" | "exit" | "read" | "write" | "patch" | "gen" | "sys" | "theme" | "expr"
   | "clear" | "echo" | "printf" | "true" | "false" | ":" | "return" | "break" | "continue" | "shift"
   | "local" | "eval" | "source" | "." | "command" | "type" | "[" | "test" | "trap" | "exec"
-  | "getopts" | "readonly" | "umask" | "times" | "wait" | "kill" | "alias" | "unalias" | "jobs"
+  | "getopts" | "readonly" | "umask" | "times" | "let" | "wait" | "kill" | "alias" | "unalias" | "jobs"
   | "fg" | "bg" | "declare" | "typeset" | "shopt" | "mapfile" | "readarray" | "complete" | "bind" => some "shell builtin"
   | _ => none
 
@@ -1623,12 +1669,15 @@ def signalJob (j : JobEntry) (sig : Nat) : IO Bool := do
       let _ ← sendSignal (0 - USize.ofNat j.pid) 18
   pure ok
 
+def trappedSignal (s : ReplState) : IO (Option Nat) :=
+  if s.x.sigMask == 0 || s.x.holdTraps then pure none else pendingSignal s.x.sigMask
+
 def waitForJob (s : ReplState) (j : JobEntry) : IO (ReplState × Int × String × String) := do
   let mut st := s
   repeat
     if s.x.sigMask != 0 then
       st ← settleJobs st
-      if let some sig ← (if s.x.holdTraps then pure none else pendingSignal s.x.sigMask) then return (st, Int.ofNat (128 + sig), "", "")
+      if let some sig ← trappedSignal st then return (st, Int.ofNat (128 + sig), "", "")
     let some cur := st.jobs.reverse.find? (·.pid == j.pid) | break
     match cur.status, pendingMembers cur with
     | .done ec, _ =>
@@ -1644,6 +1693,65 @@ def waitForJob (s : ReplState) (j : JobEntry) : IO (ReplState × Int × String �
 
 def nextFreeJobId (s : ReplState) : Nat :=
   s.jobs.foldl (fun m j => max m j.id) 0 + 1
+
+def waitNextJob (s : ReplState) (js : List JobEntry) : IO (ReplState × Int × Option Nat) := do
+  let pids := (js.filter (·.id != 0)).map (·.pid)
+  let mut st := s
+  repeat
+    st ← settleJobs st
+    let live := st.jobs.filter (fun j => pids.contains j.pid)
+    if let some j := live.find? (·.status.isDone) then
+      let (s', ec, _, _) ← waitForJob st j
+      return (s', ec, some j.pid)
+    if let some sig ← trappedSignal st then return (st, Int.ofNat (128 + sig), none)
+    if live.all (fun j => (pendingMembers j).isEmpty) then return (st, 127, none)
+    IO.sleep 5
+  pure (st, 127, none)
+
+structure WaitOpts where
+  next : Bool := false
+  pidVar : Option String := none
+  specs : List String := []
+
+def parseWaitArgs (o : WaitOpts) : List String → WaitOpts
+  | "-n" :: rest => parseWaitArgs { o with next := true } rest
+  | "-f" :: rest => parseWaitArgs o rest
+  | "-p" :: v :: rest => parseWaitArgs { o with pidVar := some v } rest
+  | "--" :: rest => { o with specs := rest }
+  | rest => { o with specs := rest }
+
+def evalWait (s : ReplState) (args : List String) : IO (ReplState × EvalResult) := do
+  let o := parseWaitArgs {} args
+  let done := fun (st : ReplState) (ec : Int) (pid : Option Nat) =>
+    let st' := match o.pidVar, pid with
+      | some v, some p => assignShellVar st v (toString p)
+      | _, _ => st
+    (st', ({ ok := ec == 0, exitCode := ec, stdout := "", stderr := "" } : EvalResult))
+  if o.next then
+    let js := if o.specs.isEmpty then s.jobs else o.specs.filterMap (parseJobSpec s)
+    let (st, ec, pid) ← waitNextJob s js
+    return done st ec pid
+  if o.specs.isEmpty then
+    let mut st := s
+    for j in s.jobs do
+      st := (← waitForJob st j).1
+    return done st (((← trappedSignal st).map (fun sig => Int.ofNat (128 + sig))).getD 0) none
+  let mut st := s
+  let mut last : Int := 0
+  let mut err := ""
+  let mut pid : Option Nat := none
+  for spec in o.specs do
+    match parseJobSpec st spec with
+    | none =>
+      err := err ++ s!"wait: {spec}: no such job\n"
+      last := 127
+    | some j =>
+      let (st', ec, _, _) ← waitForJob st j
+      st := st'
+      last := ec
+      pid := some j.pid
+  let (st', r) := done st last pid
+  return (st', { r with stderr := err })
 
 def isStaticSelf : IO Bool := do
   try
@@ -1723,6 +1831,10 @@ def evalExternal (s : ReplState) (cmdEnv : List (String × String))
   let code ← watchChild pid.toNat (if s.x.holdTraps then 0 else s.x.sigMask ^^^ (s.x.sigMask &&& caught))
   pure { ok := code == 0, exitCode := code, stdout := "", stderr := "" }
 
+def abortEval (code : Int) (s : ReplState) : ReplState × EvalResult :=
+  ({ s with lastExit := code, x.abort := some code },
+   { ok := false, exitCode := code, stdout := "", stderr := "", shouldExit := true, flow := .exit code })
+
 def evalExternalState (s : ReplState) (cmdEnv : List (String × String))
     (cmd : String) (args : List String) (stdinOpt : Option String) : IO (ReplState × EvalResult) := do
   if shouldInheritTty s.interactiveTty stdinOpt cmd then withTerminal do
@@ -1780,6 +1892,7 @@ def evalExternalState (s : ReplState) (cmdEnv : List (String × String))
               pure (s, { ok := false, exitCode := 148, stdout := "", stderr := "" })
           else
             let codeInt : Int := Int.ofNat exitCode.toNat
+            if exitCode == 130 && (parseStopStatus stTxt).isSome then return abortEval 130 s
             pure (s, { ok := exitCode == 0, exitCode := codeInt, stdout := "", stderr := "" })
         catch e =>
           try IO.FS.removeFile statusFile catch _ => pure ()
@@ -1788,16 +1901,7 @@ def evalExternalState (s : ReplState) (cmdEnv : List (String × String))
     let res ← evalExternal s cmdEnv cmd args
     pure (← settleJobs s, res)
 
-def isSubstrRange (spec : String) : (Int × Option Int) :=
-  let parts := spec.splitOn ":"
-  match parts with
-  | [off] => (Leash.ShellArith.parseIntLit off, none)
-  | off :: len :: _ => (Leash.ShellArith.parseIntLit off, some (Leash.ShellArith.parseIntLit len))
-  | [] => (0, none)
-
-def defaultEvalFuel : Nat := 4096
-
-def defaultWhileFuel : Nat := 100000
+def defaultEvalFuel : Nat := 16384
 
 def mergeResult (prev cur : EvalResult) : EvalResult :=
   { ok := cur.ok
@@ -1815,8 +1919,20 @@ def applyNeg (neg : Bool) (s : ReplState) (res : EvalResult) : ReplState × Eval
   else
     (s, res)
 
+def keepAbort (outer inner : ReplState) : ReplState :=
+  { outer with x.abort := inner.x.abort <|> outer.x.abort }
+
+def limitHit (s : ReplState) : IO ReplState := do
+  writeErr "leash: maximum nesting depth exceeded\n".toUTF8
+  pure (abortEval 1 s).1
+
+def enforceAbort (r : ReplState × EvalResult) : ReplState × EvalResult :=
+  match r.1.x.abort with
+  | none => r
+  | some c => (setLastExit r.1 c, { r.2 with ok := false, exitCode := c, shouldExit := true, flow := .exit c })
+
 def finishSubshell (outer subAfter : ReplState) (res : EvalResult) : ReplState × EvalResult :=
-  (setLastExit outer subAfter.lastExit, { res with flow := .none, shouldExit := false })
+  (setLastExit (keepAbort outer subAfter) subAfter.lastExit, { res with flow := .none, shouldExit := false })
 
 def finishCmdSub (outer : ReplState) (res : EvalResult) : String × ReplState :=
   (trimTrailingNewlines res.stdout, setLastExit outer res.exitCode)
@@ -2154,53 +2270,55 @@ def scmdHandlesOwnErrexit : SCmd → Bool
     else
       evalIfPosixM evalOne suppressErrexit els s1 out1 err1 rest
 
-@[inline] def evalWhilePosixM {m : Type → Type} [Monad m]
+structure LoopSt where
+  cur : ReplState
+  out : String := ""
+  err : String := ""
+  code : Int := 0
+
+abbrev LoopStep := LoopSt ⊕ (ReplState × EvalResult)
+
+@[specialize] def runLoop (round : LoopSt → IO LoopStep) (st : LoopSt) : IO (ReplState × EvalResult) := do
+  match ← round st with
+  | .inl next => runLoop round next
+  | .inr done => pure done
+partial_fixpoint
+
+def leaveLoop (cur : ReplState) (out err : String) (r : EvalResult) (flow : Flow) (stop : Bool := false) : LoopStep :=
+  .inr (setLastExit cur r.exitCode,
+    { ok := r.exitCode == 0, exitCode := r.exitCode, stdout := out, stderr := err, shouldExit := stop, flow := flow })
+
+def finishLoop (cur : ReplState) (out err : String) (code : Int) : LoopStep :=
+  .inr (setLastExit cur code, { ok := code == 0, exitCode := code, stdout := out, stderr := err })
+
+def flowAfterBody : Flow → Option Flow
+  | .none => none
+  | .brk n => some (if n ≤ 1 then .none else .brk (n - 1))
+  | .cont n => if n > 1 then some (.cont (n - 1)) else none
+  | f => some f
+
+@[inline] def whileRound {m : Type → Type} [Monad m]
     (evalOne : ReplState → SCmd → Bool → m (ReplState × EvalResult))
-    (isUntil suppressErrexit : Bool) (cond body : SCmd) :
-    Nat → ReplState → String → String → Int → m (ReplState × EvalResult)
-  | 0, cur, outAcc, errAcc, lastCode =>
-    pure (setLastExit cur lastCode,
-          { ok := lastCode == 0, exitCode := lastCode, stdout := outAcc, stderr := errAcc })
-  | rem + 1, cur, outAcc, errAcc, lastCode => do
-    let (s1, rc) ← evalOne cur cond true
-    let out1 := outAcc ++ rc.stdout
-    let err1 := errAcc ++ rc.stderr
-    if rc.flow != .none || rc.shouldExit then
-      pure (setLastExit s1 rc.exitCode,
-            { ok := rc.exitCode == 0, exitCode := rc.exitCode, stdout := out1, stderr := err1,
-              shouldExit := rc.shouldExit, flow := rc.flow })
-    else
-      let keepGoing := if isUntil then rc.exitCode != 0 else rc.exitCode == 0
-      if !keepGoing then
-        pure (setLastExit s1 lastCode,
-              { ok := lastCode == 0, exitCode := lastCode, stdout := out1, stderr := err1 })
-      else
-        let (s2, rb) ← evalOne s1 body suppressErrexit
-        let out2 := out1 ++ rb.stdout
-        let err2 := err1 ++ rb.stderr
-        if rb.shouldExit then
-          pure (setLastExit s2 rb.exitCode,
-                { ok := rb.exitCode == 0, exitCode := rb.exitCode, stdout := out2, stderr := err2,
-                  shouldExit := true, flow := rb.flow })
-        else
-          match rb.flow with
-          | .none => evalWhilePosixM evalOne isUntil suppressErrexit cond body rem s2 out2 err2 rb.exitCode
-          | .brk n =>
-            let fl := if n <= 1 then Flow.none else .brk (n - 1)
-            pure (setLastExit s2 rb.exitCode,
-                  { ok := rb.exitCode == 0, exitCode := rb.exitCode, stdout := out2, stderr := err2,
-                    flow := fl })
-          | .cont n =>
-            if n > 1 then
-              pure (setLastExit s2 rb.exitCode,
-                    { ok := rb.exitCode == 0, exitCode := rb.exitCode, stdout := out2, stderr := err2,
-                      flow := .cont (n - 1) })
-            else
-              evalWhilePosixM evalOne isUntil suppressErrexit cond body rem s2 out2 err2 rb.exitCode
-          | flw =>
-            pure (setLastExit s2 rb.exitCode,
-                  { ok := rb.exitCode == 0, exitCode := rb.exitCode, stdout := out2, stderr := err2,
-                    flow := flw })
+    (isUntil suppressErrexit : Bool) (cond body : SCmd) (st : LoopSt) : m LoopStep := do
+  let (s1, rc) ← evalOne st.cur cond true
+  let out1 := st.out ++ rc.stdout
+  let err1 := st.err ++ rc.stderr
+  if rc.shouldExit then
+    pure (leaveLoop s1 out1 err1 rc rc.flow true)
+  else if rc.flow != .none then
+    match flowAfterBody rc.flow with
+    | none => pure (.inl ⟨s1, out1, err1, rc.exitCode⟩)
+    | some fl => pure (leaveLoop s1 out1 err1 rc fl)
+  else if (rc.exitCode == 0) == isUntil then
+    pure (finishLoop s1 out1 err1 st.code)
+  else
+    let (s2, rb) ← evalOne s1 body suppressErrexit
+    let out2 := out1 ++ rb.stdout
+    let err2 := err1 ++ rb.stderr
+    if rb.shouldExit then pure (leaveLoop s2 out2 err2 rb rb.flow true)
+    else match flowAfterBody rb.flow with
+      | none => pure (.inl ⟨s2, out2, err2, rb.exitCode⟩)
+      | some fl => pure (leaveLoop s2 out2 err2 rb fl)
 
 def redirSave (saved : IO.Ref (List (UInt32 × Option UInt32))) (fd : UInt32) : IO Unit := do
   let copy ← saveFd fd
@@ -2281,7 +2399,7 @@ def applyRedirsLoop
     | .heredoc _ body expand =>
       if expand then
         let (cur', expanded) ← expandHd cur body
-        supply cur' expanded
+        if cur'.x.abort.isSome then pure (cur', .error "") else supply cur' expanded
       else
         supply cur body
     | .herestr =>
@@ -2470,23 +2588,6 @@ def sliceList (off : Int) (lenOpt : Option Int) (xs : List String) : List String
     if l < 0 then tail.take (max 0 (Int.ofNat tail.length + l)).toNat
     else tail.take l.toNat
 
-def applySubstrSpec (spec : String) (v : String) : String :=
-  let (off, lenOpt) := isSubstrRange spec
-  let len := v.length
-  let startNat := if off < 0 then (max 0 (Int.ofNat len + off)).toNat else off.toNat
-  let tail := v.toList.drop startNat
-  let out :=
-    match lenOpt with
-    | none => tail
-    | some l =>
-      if l < 0 then tail.take (max 0 (Int.ofNat tail.length + l)).toNat
-      else tail.take l.toNat
-  String.ofList out
-
-def applySubstrSpecList (spec : String) (xs : List String) : List String :=
-  let (off, lenOpt) := isSubstrRange spec
-  sliceList off lenOpt xs
-
 def parseArraySubscript (s : String) : Option (String × String) :=
   match s.splitOn "[" with
   | [name, rest] =>
@@ -2496,54 +2597,70 @@ def parseArraySubscript (s : String) : Option (String × String) :=
     else none
   | _ => none
 
-def arithElemRefs (s : ReplState) (env : List (String × String)) :
-    Nat → List Char → List Char → List (String × String × String) → List Char × List (String × String × String)
-  | 0, rest, acc, refs => (acc.reverse ++ rest, refs)
-  | _ + 1, [], acc, refs => (acc.reverse, refs)
-  | f + 1, c :: rest, acc, refs =>
-    let prevId := match acc with | p :: _ => isIdentChar p | [] => false
-    if isIdentStart c && !prevId then
-      let nm := c :: rest.takeWhile isIdentChar
-      match rest.dropWhile isIdentChar with
-      | '[' :: more =>
-        let sub := String.ofList (more.takeWhile (· != ']'))
-        let name := String.ofList nm
-        let key := if isAssocName s name then sub.trimAscii.toString
-          else match Leash.ShellArith.evalArith sub env with
-            | .ok (v, _) => toString v
-            | .error _ => "0"
-        let syn := s!"__leash_ae{refs.length}"
-        arithElemRefs s env f (more.dropWhile (· != ']')).tail ((syn.toList.reverse) ++ acc) ((syn, name, key) :: refs)
-      | tl => arithElemRefs s env f tl (nm.reverse ++ acc) refs
-    else arithElemRefs s env f rest (c :: acc) refs
+def evalArithInt (s : ReplState) (raw : String) : Except String (ReplState × Int) := do
+  let text := if raw.contains '"' then String.ofList (raw.toList.filter (· != '"')) else raw
+  let before := arithVarEnv s text.toList
+  let (v, after) ← Leash.ShellArith.evalArithIn (arithCtx s) text before
+  .ok (← applyArithUpdates s before after, v)
 
-def arithElemGet (s : ReplState) (name key : String) : String :=
-  if isAssocName s name then ((getAssocArr s name).bind (assocGet key)).getD ""
-  else (getArrayElem s name (key.toInt?.getD 0)).getD ""
+def splitSubstrSpec : Nat → Nat → List Char → List Char → List Char × Option (List Char)
+  | _, _, acc, [] => (acc.reverse, none)
+  | 0, 0, acc, ':' :: rest => (acc.reverse, some rest)
+  | d, q + 1, acc, ':' :: rest => splitSubstrSpec d q (':' :: acc) rest
+  | d, q, acc, c :: rest =>
+    if c == '(' || c == '[' then splitSubstrSpec (d + 1) q (c :: acc) rest
+    else if c == ')' || c == ']' then splitSubstrSpec (d - 1) q (c :: acc) rest
+    else splitSubstrSpec d (if c == '?' then q + 1 else q) (c :: acc) rest
 
-def evalArithInt (s : ReplState) (raw : String) : Except String (ReplState × Int) :=
-  let trimmed0 := raw.trimAscii.toString
-  if trimmed0.isEmpty then .ok (s, 0)
+def evalSubstrRange (s : ReplState) (spec : String) : Except String (ReplState × Int × Option Int) := do
+  let (off, len) := splitSubstrSpec 0 0 [] spec.toList
+  let (s1, o) ← evalArithInt s (String.ofList off)
+  match len with
+  | none => .ok (s1, o, none)
+  | some l =>
+    let (s2, n) ← evalArithInt s1 (String.ofList l)
+    .ok (s2, o, some n)
+
+def substrOf (off : Int) (lenOpt : Option Int) (v : String) : Except String String :=
+  let cs := v.toList
+  let len : Int := Int.ofNat cs.length
+  let start := if off < 0 then off + len else off
+  if start < 0 || start > len then .ok ""
   else
-    let env0 := arithVarEnv s trimmed0.toList
-    let (cs, refs) := if trimmed0.contains '[' then arithElemRefs s env0 (trimmed0.length + 1) trimmed0.toList [] []
-      else (trimmed0.toList, [])
-    let trimmed := String.ofList cs
-    let before := refs.map (fun (syn, n, k) => (syn, arithElemGet s n k)) ++ env0
-    match Leash.ShellArith.evalArith trimmed before with
-    | .ok (v, after) =>
-      let s1 := refs.foldl (fun st (syn, n, k) =>
-        match lookupAssoc syn after with
-        | some nv =>
-          if some nv == lookupAssoc syn before then st
-          else if isAssocName st n then assignAssocElem st n k nv
-          else (setArrayElem st n (k.toInt?.getD 0) nv).getD st
-        | none => st) s
-      .ok (applyArithUpdates s1 env0 (after.filter (fun p => !p.1.startsWith "__leash_ae")), v)
-    | .error e =>
-      match trimmed.toInt? with
-      | some n => .ok (s, n)
-      | none => .error e
+    let tail := cs.drop start.toNat
+    match lenOpt with
+    | none => .ok (String.ofList tail)
+    | some l =>
+      if l ≥ 0 then .ok (String.ofList (tail.take l.toNat))
+      else if len + l < start then .error s!"{l}: substring expression < 0"
+      else .ok (String.ofList (tail.take (len + l - start).toNat))
+
+def sliceIndexed (off : Int) (lenOpt : Option Int) (top : Nat) (xs : List (Nat × String)) :
+    Except String (List String) :=
+  let start := if off < 0 then off + Int.ofNat top else off
+  if start < 0 then .ok []
+  else
+    let tail := (xs.dropWhile (fun p => Int.ofNat p.1 < start)).map (·.2)
+    match lenOpt with
+    | none => .ok tail
+    | some l => if l < 0 then .error s!"{l}: substring expression < 0" else .ok (tail.take l.toNat)
+
+def substrVal (s : ReplState) (spec v : String) : Except String (ReplState × String) := do
+  let (s1, off, len) ← evalSubstrRange s spec
+  .ok (s1, ← substrOf off len v)
+
+def sliceArray (s : ReplState) (spec name : String) : Except String (ReplState × List String) := do
+  let (s1, off, len) ← evalSubstrRange s spec
+  match getArray s1 name with
+  | some arr => .ok (s1, ← sliceIndexed off len ((sparseMaxIdx arr).elim 0 (· + 1)) arr)
+  | none =>
+    if isAssocName s1 name then .ok (s1, sliceList off len (arrayVals s1 name))
+    else .ok (s1, ← sliceIndexed off len 1 ((arrayVals s1 name).map ((0, ·))))
+
+def sliceParams (s : ReplState) (spec : String) : Except String (ReplState × List String) := do
+  let (s1, off, len) ← evalSubstrRange s spec
+  let xs := (lookupParamVal s1 "0").getD "" :: s1.posArgs
+  .ok (s1, ← sliceIndexed off len xs.length ((List.range xs.length).zip xs))
 
 def assignTypedVarChecked (s : ReplState) (k v : String) : Except String ReplState :=
   if isIntVar s k then
@@ -2954,67 +3071,36 @@ def evalLsFast (s : ReplState) (args : List String) : IO (Option EvalResult) := 
     catch _ =>
       return some (errRes s!"ls: cannot open directory '{target}': Permission denied\n" 2)
 
-def evalForArithM
-    (expandPs : ReplState → List SPart → IO (ReplState × Except String String))
-    (evalOne : ReplState → SCmd → IO (ReplState × EvalResult))
-    (condPs stepPs : List SPart) (body : SCmd)
-    (iter : Nat) (cur : ReplState) (outAcc errAcc : String) (lastEc : Int) :
-    IO (ReplState × EvalResult) :=
-  match iter with
-  | 0 => pure (setLastExit cur 1, errRes "loop iteration limit exceeded")
-  | k + 1 => do
-    let (curC, goOn) ←
-      if condPs.isEmpty then
-        pure (cur, Except.ok true)
-      else
-        let (cur1, cr) ← expandPs cur condPs
-        match cr with
-        | .error e => pure (cur1, Except.error e)
-        | .ok raw =>
-          match evalArithInt cur1 raw with
-          | .error e => pure (cur1, Except.error e)
-          | .ok (cur2, v) => pure (cur2, Except.ok (v != 0))
-    match goOn with
-    | .error e => pure (setLastExit curC 1, { ok := false, exitCode := 1, stdout := outAcc, stderr := errAcc ++ e ++ "\n" })
-    | .ok false =>
-      pure (setLastExit curC lastEc, { ok := lastEc == 0, exitCode := lastEc, stdout := outAcc, stderr := errAcc })
-    | .ok true =>
-      let (s1, rb) ← evalOne curC body
-      let out2 := outAcc ++ rb.stdout
-      let err2 := errAcc ++ rb.stderr
-      let runStep := fun (st : ReplState) => do
-        if stepPs.isEmpty then
-          pure (st, Except.ok ())
-        else
-          let (st1, sr) ← expandPs st stepPs
-          match sr with
-          | .error e => pure (st1, Except.error e)
-          | .ok raw =>
-            match evalArithInt st1 raw with
-            | .error e => pure (st1, Except.error e)
-            | .ok (st2, _) => pure (st2, Except.ok ())
-      match rb.flow with
-      | .none =>
-        let (s2, stepR) ← runStep s1
-        match stepR with
-        | .error e => pure (setLastExit s2 1, { ok := false, exitCode := 1, stdout := out2, stderr := err2 ++ e ++ "\n" })
-        | .ok () => evalForArithM expandPs evalOne condPs stepPs body k s2 out2 err2 rb.exitCode
-      | .brk n =>
-        let fl := if n <= 1 then Flow.none else .brk (n - 1)
-        pure (setLastExit s1 rb.exitCode,
-              { ok := rb.exitCode == 0, exitCode := rb.exitCode, stdout := out2, stderr := err2, flow := fl })
-      | .cont n =>
-        if n > 1 then
-          pure (setLastExit s1 rb.exitCode,
-                { ok := rb.exitCode == 0, exitCode := rb.exitCode, stdout := out2, stderr := err2, flow := .cont (n - 1) })
-        else
-          let (s2, stepR) ← runStep s1
-          match stepR with
-          | .error e => pure (setLastExit s2 1, { ok := false, exitCode := 1, stdout := out2, stderr := err2 ++ e ++ "\n" })
-          | .ok () => evalForArithM expandPs evalOne condPs stepPs body k s2 out2 err2 rb.exitCode
-      | flw =>
-        pure (setLastExit s1 rb.exitCode,
-              { ok := rb.exitCode == 0, exitCode := rb.exitCode, stdout := out2, stderr := err2, flow := flw })
+@[inline] def forArithRound {m : Type → Type} [Monad m]
+    (expandPs : ReplState → List SPart → m (ReplState × Except String String))
+    (evalOne : ReplState → SCmd → m (ReplState × EvalResult))
+    (condPs stepPs : List SPart) (body : SCmd) (st : LoopSt) : m LoopStep := do
+  let arith := fun (s : ReplState) (ps : List SPart) => do
+    let (s1, r) ← expandPs s ps
+    match r with
+    | .error e => pure (s1, Except.error e)
+    | .ok raw =>
+      match evalArithInt s1 raw with
+      | .error e => pure (s1, Except.error e)
+      | .ok (s2, v) => pure (s2, Except.ok (v != 0))
+  let fail := fun (s : ReplState) (out err e : String) =>
+    leaveLoop s out (err ++ (errRes e).stderr) (errRes e) .none
+  let (s1, go) ← if condPs.isEmpty then pure (st.cur, Except.ok true) else arith st.cur condPs
+  match go with
+  | .error e => pure (fail s1 st.out st.err e)
+  | .ok false => pure (finishLoop s1 st.out st.err st.code)
+  | .ok true =>
+    let (s2, rb) ← evalOne s1 body
+    let out2 := st.out ++ rb.stdout
+    let err2 := st.err ++ rb.stderr
+    if rb.shouldExit then pure (leaveLoop s2 out2 err2 rb rb.flow true)
+    else match flowAfterBody rb.flow with
+      | some fl => pure (leaveLoop s2 out2 err2 rb fl)
+      | none =>
+        let (s3, r) ← if stepPs.isEmpty then pure (s2, Except.ok true) else arith s2 stepPs
+        match r with
+        | .error e => pure (fail s3 out2 err2 e)
+        | .ok _ => pure (.inl ⟨s3, out2, err2, rb.exitCode⟩)
 
 def isKeyedWord : SWord → Bool
   | [.keyed _ _] => true
@@ -3046,7 +3132,7 @@ def fillIndexed (cur : ReplState) (arr : SparseArray) (next : Nat) :
   | (none, v) :: rest => fillIndexed cur (insertSparseElem next v arr) (next + 1) rest
   | (some k, v) :: rest =>
     match evalArithInt cur k with
-    | .ok (c, i) => fillIndexed c (insertSparseElem i.toNat v arr) (i.toNat + 1) rest
+    | .ok (c, i) => if i < 0 then .error s!"[{k}]={v}: bad array subscript" else fillIndexed c (insertSparseElem i.toNat v arr) (i.toNat + 1) rest
     | .error e => .error e
 
 def assignArrayElems
@@ -3299,6 +3385,7 @@ def leafPost (run : ReplState → SCmd → IO (ReplState × EvalResult)) (supp :
 
 def runTrapCmd (run : ReplState → SCmd → IO (ReplState × EvalResult)) (sig : String)
     (s : ReplState) (res : EvalResult) : IO (ReplState × EvalResult) := do
+  if s.x.abort.isSome then return (s, res)
   match getTrap s sig with
   | none => pure (s, res)
   | some tc =>
@@ -3411,7 +3498,7 @@ def readLineLoop (fd : UInt32) (delim : UInt8) (raw : Bool) : Nat → ByteArray 
     else pure (joined, found)
 
 def evalShellRead (s : ReplState) (args : List String) (prefixIfs : Option String) : IO (ReplState × EvalResult) := do
-  match parseReadOpts (args.length * 4 + 16) {} args with
+  match parseReadOpts (args.foldl (fun n a => n + a.length + 1) 16) {} args with
   | .error e => pure (s, errRes e 2)
   | .ok o =>
     let fd := UInt32.ofNat o.fd
@@ -3478,14 +3565,14 @@ def expandPartsFlatFuel (fuel : Nat) (s : ReplState) (ps : List SPart)
     (psRefOpt : Option (IO.Ref (List ProcSubEntry)) := none) :
     IO (ReplState × Except String String) :=
   match fuel with
-  | 0 => pure (s, .error "expansion limit exceeded")
+  | 0 => do pure (← limitHit s, .error "")
   | f + 1 => expandPartsFlatM (fun st p => expandPartFlatFuel f st p psRefOpt) s "" ps
 
 def expandCondPatFuel (fuel : Nat) (s : ReplState) (w : SWord) (esc : String → String)
     (psRefOpt : Option (IO.Ref (List ProcSubEntry)) := none) :
     IO (ReplState × Except String String) :=
   match fuel with
-  | 0 => pure (s, .error "expansion limit exceeded")
+  | 0 => do pure (← limitHit s, .error "")
   | f + 1 => do
     let mut cur := s
     let mut acc := ""
@@ -3505,7 +3592,7 @@ def evalCondExprFuel (fuel : Nat) (s : ReplState) (e : CondExpr)
     (psRefOpt : Option (IO.Ref (List ProcSubEntry)) := none) :
     IO (ReplState × Except String Bool) :=
   match fuel with
-  | 0 => pure (s, .error "condition depth limit exceeded")
+  | 0 => do pure (← limitHit s, .error "")
   | f + 1 => do
     match e with
     | .group inner => evalCondExprFuel f s inner psRefOpt
@@ -3580,7 +3667,7 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
     (psRefOpt : Option (IO.Ref (List ProcSubEntry)) := none) :
     IO (ReplState × Except String String) :=
   match fuel with
-  | 0 => pure (s, .error "expansion limit exceeded")
+  | 0 => do pure (← limitHit s, .error "")
   | f + 1 => do
     match p with
     | .lit t => pure (s, .ok t)
@@ -3589,22 +3676,23 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
     | .dq ps => expandPartsFlatFuel f s ps psRefOpt
     | .cmdSub src =>
       let (out, s') ← runCmdSubFuel f s src
-      pure (s', .ok out)
+      pure (s', if s'.x.abort.isSome then .error "" else .ok out)
     | .procSubIn src =>
       let idx ← match psRefOpt with
         | some ref => pure (← ref.get).length
         | none => pure 0
       let now ← IO.monoNanosNow
       let path := s!"/tmp/leash-ps-{s.pid}-{now}-{idx}.in"
-      let out ←
+      let (s, out) ←
         match parseScript src with
         | .error e =>
           reportSyntax "process substitution" e
-          pure ByteArray.empty
+          pure (s, ByteArray.empty)
         | .ok cmd =>
           let sub : ReplState := { detachJobs (freshLocals s) false with interactiveTty := false }
-          let (_, captured) ← captureOut (evalSCmdFuel f sub cmd none)
-          pure captured
+          let ((subAfter, _), captured) ← captureOut (evalSCmdFuel f sub cmd none)
+          pure (keepAbort s subAfter, captured)
+      if s.x.abort.isSome then return (s, .error "")
       try
         IO.FS.writeBinFile path out
         match psRefOpt with
@@ -3717,7 +3805,10 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
             let (s2, sr) ← expandPartsFlatFuel f s1 arg psRefOpt
             match sr with
             | .error e => pure (s2, .error e)
-            | .ok spec => pure (s2, .ok (String.intercalate joinSep (applySubstrSpecList spec elems)))
+            | .ok spec =>
+              match sliceArray s2 spec name with
+              | .error e => pure (s2, .error e)
+              | .ok (s3, vs) => pure (s3, .ok (String.intercalate joinSep vs))
           | _ =>
             let joined := String.intercalate joinSep elems
             match op with
@@ -3744,7 +3835,10 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
               let (s3, sr) ← expArg
               match sr with
               | .error e => pure (s3, .error e)
-              | .ok spec => pure (s3, .ok (applySubstrSpec spec v))
+              | .ok spec =>
+                match substrVal s3 spec v with
+                | .error e => pure (s3, .error e)
+                | .ok (s4, t) => pure (s4, .ok t)
             | ":-" | "-" => if paramUseVal op valOpt then pure (s2, .ok v) else expArg
             | ":+" | "+" => if paramUseVal op valOpt then expArg else pure (s2, .ok "")
             | _ =>
@@ -3787,21 +3881,26 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
       match sr with
       | .error e => pure (s1, .error e)
       | .ok spec =>
-        pure (s1, .ok (applySubstrSpec spec v))
+        let r := if name == "@" || name == "*" then
+            (sliceParams s1 spec).map (fun (s2, vs) => (s2, String.intercalate " " vs))
+          else substrVal s1 spec v
+        match r with
+        | .error e => pure (s1, .error e)
+        | .ok (s2, t) => pure (s2, .ok t)
     | .keyed _ v => expandPartsFlatFuel f s v psRefOpt
 
 def expandWordToStrFuel (fuel : Nat) (s : ReplState) (w : SWord)
     (psRefOpt : Option (IO.Ref (List ProcSubEntry)) := none) :
     IO (ReplState × Except String String) :=
   match fuel with
-  | 0 => pure (s, .error "expansion limit exceeded")
+  | 0 => do pure (← limitHit s, .error "")
   | f + 1 => expandPartsFlatFuel f s w psRefOpt
 
 def expandWordFieldsFuel (fuel : Nat) (s : ReplState) (w : SWord)
     (psRefOpt : Option (IO.Ref (List ProcSubEntry)) := none) :
     IO (ReplState × Except String (List String)) :=
   match fuel with
-  | 0 => pure (s, .error "expansion limit exceeded")
+  | 0 => do pure (← limitHit s, .error "")
   | f + 1 => do
     match w with
     | [.dq [.param "@" "" []]] =>
@@ -3815,7 +3914,17 @@ def expandWordFieldsFuel (fuel : Nat) (s : ReplState) (w : SWord)
       match sr with
       | .error e => pure (s1, .error e)
       | .ok spec =>
-        pure (s1, .ok (applySubstrSpecList spec (arrayVals s1 name)))
+        match sliceArray s1 spec name with
+        | .error e => pure (s1, .error e)
+        | .ok (s2, vs) => pure (s2, .ok vs)
+    | [.dq [.substr "@" specPs]] =>
+      let (s1, sr) ← expandPartsFlatFuel f s specPs psRefOpt
+      match sr with
+      | .error e => pure (s1, .error e)
+      | .ok spec =>
+        match sliceParams s1 spec with
+        | .error e => pure (s1, .error e)
+        | .ok (s2, vs) => pure (s2, .ok vs)
     | _ =>
       let splits := w.any fun p => match p with
         | .lit _ | .sq _ | .tilde _ | .dq _ | .procSubIn _ | .procSubOut _ | .keyed _ _ => false
@@ -3843,6 +3952,7 @@ def expandWordFieldsFuel (fuel : Nat) (s : ReplState) (w : SWord)
         | .cmdSub src =>
           let (out, cur') ← runCmdSubFuel f cur src
           cur := cur'
+          if cur.x.abort.isSome then return (cur, .error "")
           segments := splitAndPush segments out
         | .keyed _ _ => pure ()
         | other =>
@@ -3877,21 +3987,22 @@ def expandWordsFuel (fuel : Nat) (s : ReplState) (ws : List SWord)
     (psRefOpt : Option (IO.Ref (List ProcSubEntry)) := none) :
     IO (ReplState × Except String (List String)) :=
   match fuel with
-  | 0 => pure (s, .error "expansion limit exceeded")
+  | 0 => do pure (← limitHit s, .error "")
   | f + 1 => expandWordsM (fun st w => expandWordFieldsFuel f st w psRefOpt) s [] (Leash.ShellBrace.expandBraceWords ws)
 
 def expandHeredocBodyFuel (fuel : Nat) (s : ReplState) (body : String) :
     IO (ReplState × String) :=
   match fuel with
-  | 0 => pure (s, body)
+  | 0 => do pure (← limitHit s, body)
   | f + 1 =>
     let cs := body.toList.toArray
     expandHeredocLoop (fun st p => expandPartFlatFuel f st p none) (runCmdSubFuel f) cs (cs.size + 1) 0 s []
 
 def runCmdSubFuel (fuel : Nat) (s : ReplState) (src : String) : IO (String × ReplState) :=
   match fuel with
-  | 0 => pure ("", setLastExit s 1)
+  | 0 => do pure ("", ← limitHit s)
   | f + 1 => do
+    if s.x.abort.isSome then return ("", s)
     match parseScript src with
     | .error e =>
       reportSyntax "command substitution" e
@@ -3905,25 +4016,25 @@ def runCmdSubFuel (fuel : Nat) (s : ReplState) (src : String) : IO (String × Re
           | .inp => .redir (.simple [] [[.lit "cat"]] []) [r]
           | _ => cmd
         | _ => cmd
-      let ((_, res), raw) ← captureOut (evalSCmdFuel f sub body none)
+      let ((subAfter, res), raw) ← captureOut (evalSCmdFuel f sub body none)
       let clean := dropNul raw
       if clean.size != raw.size then
         writeErr "leash: warning: command substitution: ignored null byte in input\n".toUTF8
-      pure (finishCmdSub s { res with stdout := decode clean })
+      pure (finishCmdSub (keepAbort s subAfter) { res with stdout := decode clean })
 
 def applyRedirsFuel (fuel : Nat) (s : ReplState) (redirs : List SRedir)
     (saved : IO.Ref (List (UInt32 × Option UInt32)))
     (psRefOpt : Option (IO.Ref (List ProcSubEntry)) := none) :
     IO (ReplState × Except String Unit) :=
   match fuel with
-  | 0 => pure (s, .error "redirection limit exceeded")
+  | 0 => do pure (← limitHit s, .error "")
   | f + 1 =>
     applyRedirsLoop (fun st w => expandWordToStrFuel f st w psRefOpt) (expandHeredocBodyFuel f) saved s redirs
 
 def callFunctionFuel (fuel : Nat) (s : ReplState) (bodySrc : String) (args : List String)
     (stdinOpt : Option String) : IO (ReplState × EvalResult) :=
   match fuel with
-  | 0 => pure (setLastExit s 1, errRes "call depth limit exceeded")
+  | 0 => do pure (abortEval 1 (← limitHit s))
   | f + 1 => do
     match parseScript bodySrc with
     | .error e => pure (setLastExit s 2, errRes s!"parse error in function: {e.msg}" 2)
@@ -3965,7 +4076,7 @@ def callFunctionFuel (fuel : Nat) (s : ReplState) (bodySrc : String) (args : Lis
 def evalArgvFuel (fuel : Nat) (s : ReplState) (cmdEnv : List (String × String))
     (argv : List String) (stdinOpt : Option String) : IO (ReplState × EvalResult) :=
   match fuel with
-  | 0 => pure (setLastExit s 1, errRes "evaluation limit exceeded")
+  | 0 => do pure (abortEval 1 (← limitHit s))
   | f + 1 => do
     match argv with
     | [] => pure (s, okRes)
@@ -4168,26 +4279,15 @@ def evalArgvFuel (fuel : Nat) (s : ReplState) (cmdEnv : List (String × String))
             else formatJobs shown
           let kept := s'.jobs.map (fun j => if j.status.isDone then { j with id := 0 } else j)
           pure ({ s' with jobs := kept }, okRes (unlines lines))
-        | "wait", wargs =>
-          if wargs.isEmpty then
-            let mut st := s
-            let mut lastEc : Int := 0
-            for j in s.jobs do
-              let (st', ec, _, _) ← waitForJob st j
-              st := st'
-              lastEc := ec
-            pure (st, { ok := lastEc == 0, exitCode := lastEc, stdout := "", stderr := "" })
-          else
-            let mut st := s
-            let mut lastEc : Int := 0
-            for spec in wargs do
-              match parseJobSpec st spec with
-              | none => return (st, errRes s!"wait: {spec}: no such job" 127)
-              | some j =>
-                let (st', ec, _, _) ← waitForJob st j
-                st := st'
-                lastEc := ec
-            pure (st, { ok := lastEc == 0, exitCode := lastEc, stdout := "", stderr := "" })
+        | "wait", wargs => evalWait s wargs
+        | "let", [] => pure (s, errRes "let: expression expected")
+        | "let", largs =>
+          let r := largs.foldlM (fun (st, _) e => evalArithInt st e) (s, (0 : Int))
+          match r with
+          | .error e => pure (s, errRes s!"let: {e}")
+          | .ok (st, v) =>
+            let code := Leash.ShellArith.arithExitCode v
+            pure (st, { ok := code == 0, exitCode := code, stdout := "", stderr := "" })
         | "kill", kargs =>
           match kargs with
           | [] => pure (s, errRes "kill: usage: kill [-sig] pid|%job ..." 2)
@@ -4306,13 +4406,17 @@ def evalArgvFuel (fuel : Nat) (s : ReplState) (cmdEnv : List (String × String))
             match ← evalTestArgs s revInner.reverse with
             | some b => pure (s, { ok := b, exitCode := if b then 0 else 1, stdout := "", stderr := "" })
             | none =>
-              evalExternalState s cmdEnv cmd targs stdinOpt
+              match badTestInt revInner.reverse with
+              | some x => pure (s, errRes s!"[: {x}: integer expected" 2)
+              | none => evalExternalState s cmdEnv cmd targs stdinOpt
           | _ => pure (s, errRes "[: missing ']'" 2)
         | "test", targs =>
           match ← evalTestArgs s targs with
           | some b => pure (s, { ok := b, exitCode := if b then 0 else 1, stdout := "", stderr := "" })
           | none =>
-            evalExternalState s cmdEnv cmd targs stdinOpt
+            match badTestInt targs with
+            | some x => pure (s, errRes s!"test: {x}: integer expected" 2)
+            | none => evalExternalState s cmdEnv cmd targs stdinOpt
         | "env", [] =>
           let lines := sortStrings (cmdEnv.map (fun (k, v) => s!"{k}={v}"))
           let out := unlines lines
@@ -4501,7 +4605,7 @@ def evalArgvFuel (fuel : Nat) (s : ReplState) (cmdEnv : List (String × String))
 def evalSourceFuel (fuel : Nat) (s : ReplState) (path : String) (args : List String)
     (stdinOpt : Option String) : IO (ReplState × EvalResult) :=
   match fuel with
-  | 0 => pure (setLastExit s 1, errRes "source depth limit exceeded")
+  | 0 => do pure (abortEval 1 (← limitHit s))
   | f + 1 => do
     match ← resolveSandboxPath s path with
     | .error e => pure (setLastExit s 1, errRes s!"{path}: {e}" 1)
@@ -4551,7 +4655,7 @@ def evalJobFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (suppressErrexit : Boo
 def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option String)
     (suppressErrexit : Bool := false) : IO (ReplState × EvalResult) :=
   match fuel with
-  | 0 => pure (setLastExit s 1, errRes "evaluation limit exceeded")
+  | 0 => do pure (abortEval 1 (← limitHit s))
   | f + 1 => do
     let tail := s.x.execTail && execTailPos cmd
     let s := if s.x.execTail then { s with x.execTail := false } else s
@@ -4753,9 +4857,9 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
                 | .ok (s', _) => pure (s', Except.ok ())
           match initRes with
           | .error e => pure (setLastExit s1 1, errRes e)
-          | .ok () => evalForArithM (fun st ps => expandPartsFlatFuel f st ps none) (fun st c => evalSCmdFuel f st c stdinOpt suppressErrexit) condPs stepPs body defaultWhileFuel s1 "" "" 0
+          | .ok () => runLoop (forArithRound (fun st ps => expandPartsFlatFuel f st ps none) (fun st c => evalSCmdFuel f st c stdinOpt suppressErrexit) condPs stepPs body) { cur := s1 }
         | .whileC isUntil cond body =>
-          evalWhilePosixM (fun st c supp => evalSCmdFuel f st c stdinOpt supp) isUntil suppressErrexit cond body defaultWhileFuel s "" "" 0
+          runLoop (whileRound (fun st c supp => evalSCmdFuel f st c stdinOpt supp) isUntil suppressErrexit cond body) { cur := s }
         | .caseC word arms =>
           let (sW, wr) ← expandWordToStrFuel f s word none
           match wr with
@@ -4856,8 +4960,8 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
                 cur := exportShellVar cur name
             pure (setLastExit cur 0, okRes)
       : IO (ReplState × EvalResult))
-    let polls := done.1.x.sigMask != 0 && !done.1.x.holdTraps && (cmd matches .simple _ _ _ | .subshell _ | .pipe _ _)
-    emitRes (← if polls then pollTraps (fun st c => evalSCmdFuel f st c none true) 64 done else pure done)
+    let polls := done.1.x.abort.isNone && done.1.x.sigMask != 0 && !done.1.x.holdTraps && (cmd matches .simple _ _ _ | .subshell _ | .pipe _ _)
+    emitRes (enforceAbort (← if polls then pollTraps (fun st c => evalSCmdFuel f st c none true) 64 done else pure done))
 
 end
 
@@ -4878,8 +4982,9 @@ def evalSCmd (s : ReplState) (cmd : SCmd) (stdinOpt : Option String) :
   evalSCmdFuel defaultEvalFuel s cmd stdinOpt
 
 def evalInputBody (s : ReplState) (input : String) (forceReset : Bool := false)
-    (recordHist : Bool := true) : IO (ReplState × EvalResult) := do
-  let s0 ← if forceReset then resetShell s else pure s
+    (recordHist : Bool := true) (keepAlive : Bool := false) : IO (ReplState × EvalResult) := do
+  let base ← if forceReset then resetShell s else pure s
+  let s0 := { base with x.abort := none }
   let trimmed := input.trimAscii.toString
   if trimmed.isEmpty then
     return (s0, { ok := true, exitCode := 0, stdout := "", stderr := "", didReset := forceReset })
@@ -4897,7 +5002,9 @@ def evalInputBody (s : ReplState) (input : String) (forceReset : Bool := false)
     | .ok cmd =>
       let (cur0, res0) ← evalSCmd s0 cmd none
       let (cur, res) ←
-        if res0.shouldExit then
+        if keepAlive && cur0.x.abort.isSome then
+          pure (cur0, { res0 with shouldExit := false })
+        else if res0.shouldExit then
           match getTrap cur0 "EXIT" with
           | some trapCmd =>
             if trapCmd.isEmpty then pure (cur0, res0)
@@ -4907,7 +5014,7 @@ def evalInputBody (s : ReplState) (input : String) (forceReset : Bool := false)
                 reportSyntax "exit trap" e
                 pure (cur0, res0)
               | .ok tc =>
-                let stTrap := setLastExit (clearTrap cur0 "EXIT") res0.exitCode
+                let stTrap := { setLastExit (clearTrap cur0 "EXIT") res0.exitCode with x.abort := none }
                 let (stAfter, trRes) ← evalSCmd stTrap tc none
                 pure (setLastExit stAfter res0.exitCode,
                       { res0 with stdout := res0.stdout ++ trRes.stdout, stderr := res0.stderr ++ trRes.stderr })
@@ -4921,23 +5028,66 @@ def evalInputBody (s : ReplState) (input : String) (forceReset : Bool := false)
       pure (recorded, { res with didReset := didReset, flow := .none })
 
 def evalInputStream (s : ReplState) (input : String) (forceReset : Bool := false)
-    (recordHist : Bool := true) : IO (ReplState × EvalResult) := do
-  emitRes (← evalInputBody s input forceReset recordHist)
+    (recordHist : Bool := true) (keepAlive : Bool := false) : IO (ReplState × EvalResult) := do
+  emitRes (← evalInputBody s input forceReset recordHist keepAlive)
 
 def evalInputDirect (s : ReplState) (input : String) (forceReset : Bool := false)
-    (recordHist : Bool := true) : IO (ReplState × EvalResult) := do
+    (recordHist : Bool := true) (keepAlive : Bool := false) : IO (ReplState × EvalResult) := do
   let nul ← openHigh "/dev/null" .read
   try
     withSavedFds [0] do
       if !s.interactiveTty then
         let _ ← Posix.dup2 nul 0
-      evalInputStream s input forceReset recordHist
+      evalInputStream s input forceReset recordHist keepAlive
   finally
     closeFd nul
 
 def evalInput (s : ReplState) (input : String) (forceReset : Bool := false)
-    (recordHist : Bool := true) : IO (ReplState × EvalResult) :=
-  captureSession s (evalInputDirect s input forceReset recordHist)
+    (recordHist : Bool := true) (keepAlive : Bool := false) : IO (ReplState × EvalResult) :=
+  captureSession s (evalInputDirect s input forceReset recordHist keepAlive)
+
+theorem runLoop_unfold (round : LoopSt → IO LoopStep) (st : LoopSt) :
+    runLoop round st = (do
+      match ← round st with
+      | .inl next => runLoop round next
+      | .inr done => pure done) := by
+  rw [runLoop]
+
+abbrev World := Void IO.RealWorld
+
+theorem io_bind_ok {α β : Type} (x : IO α) (f : α → IO β) (a : α) (w w1 : World)
+    (h : x w = .ok a w1) : (x >>= f) w = f a w1 := by
+  change EST.bind x f w = _
+  unfold EST.bind
+  rw [h]
+
+inductive LoopRuns (round : LoopSt → IO LoopStep) :
+    LoopSt → World → Nat → LoopSt → World → Prop where
+  | refl (st : LoopSt) (w : World) : LoopRuns round st w 0 st w
+  | step {st mid last : LoopSt} {w w1 w2 : World} {n : Nat}
+      (h : round st w = .ok (.inl mid) w1) (rest : LoopRuns round mid w1 n last w2) :
+      LoopRuns round st w (n + 1) last w2
+
+theorem runLoop_after_rounds (round : LoopSt → IO LoopStep) (st last : LoopSt)
+    (w w2 : World) (n : Nat) (h : LoopRuns round st w n last w2) :
+    runLoop round st w = runLoop round last w2 := by
+  induction h with
+  | refl => rfl
+  | step hr _ ih =>
+    rw [runLoop_unfold, io_bind_ok _ _ _ _ _ hr]
+    exact ih
+
+theorem runLoop_finishes (round : LoopSt → IO LoopStep) (st last : LoopSt)
+    (w w2 w3 : World) (n : Nat) (res : ReplState × EvalResult)
+    (h : LoopRuns round st w n last w2) (hd : round last w2 = .ok (.inr res) w3) :
+    runLoop round st w = .ok res w3 := by
+  rw [runLoop_after_rounds round st last w w2 n h, runLoop_unfold,
+    io_bind_ok _ _ _ _ _ hd]
+  rfl
+
+theorem enforceAbort_nonzero (r : ReplState × EvalResult) (c : Int) (h : r.1.x.abort = some c) :
+    (enforceAbort r).2.exitCode = c ∧ (enforceAbort r).2.shouldExit = true := by
+  simp [enforceAbort, h]
 
 theorem fuel_zero_terminates (step : ReplState → SCmd → Option String → ReplState × EvalResult)
     (s : ReplState) (c : SCmd) (stdinOpt : Option String) :
@@ -5176,7 +5326,7 @@ theorem evalSubshell_preserves_outer (evalOne : ReplState → SCmd → Id (ReplS
   unfold evalSubshellM
   cases h : evalOne { outer with locals := [] } body with
   | mk subAfter res =>
-    simp [h, finishSubshell, setLastExit, bind, pure]
+    simp [h, finishSubshell, keepAbort, setLastExit, bind, pure]
 
 theorem evalControl_subshell_preserves_outer
     (step : ReplState → SCmd → Option String → ReplState × EvalResult)

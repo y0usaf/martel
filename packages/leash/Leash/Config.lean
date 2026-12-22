@@ -262,7 +262,7 @@ def expandAliasFuel : Nat → List String → List (String × String) → String
         else combined
 
 def expandAlias (aliases : List (String × String)) (line : String) : String :=
-  expandAliasFuel maxAliasDepth [] aliases line
+  expandAliasFuel (aliases.length + maxAliasDepth) [] aliases line
 
 inductive RcAction where
   | noop

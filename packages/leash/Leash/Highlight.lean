@@ -12,7 +12,7 @@ def isBuiltin (w : String) : Bool :=
   | "read" | "write" | "patch" | "ls" | "find" | "grep" | "stat" | "echo" | "printf" | "test" | "["
   | "alias" | "unalias" | "complete" | "source" | "." | "eval" | "exec" | "shift" | "return"
   | "trap" | "wait" | "jobs" | "fg" | "bg" | "kill" | "type" | "command" | "hash" | "umask"
-  | "ulimit" | "getopts" | "true" | "false" | "local" | "readonly" | "times" | "break" | "continue"
+  | "ulimit" | "let" | "getopts" | "true" | "false" | "local" | "readonly" | "times" | "break" | "continue"
   | ":" | "gen" | "sys" | "clear" | "theme" => true
   | _ => false
 

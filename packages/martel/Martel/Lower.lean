@@ -1031,6 +1031,8 @@ structure CompileOpts where
   pins : Array String := #[]
   deriving Inhabited
 
+def shellStackBytes : Nat := 0x40000000
+
 structure LoweredModule where
   funcs : Array IrFunc
   rodata : ByteArray
@@ -1040,6 +1042,7 @@ structure LoweredModule where
   order : Array Nat
   nRt : Nat
   names : Array String
+  mainStack : Nat := 0
 
 def lowerModule (mod0 : Module) (opts : CompileOpts := {}) : Except String LoweredModule := do
   let entryName ← match opts.entry with
@@ -1165,6 +1168,7 @@ def lowerModule (mod0 : Module) (opts : CompileOpts := {}) : Except String Lower
     funcs, rodata := ro.bytes.toByteArray, bssLen, mainId,
     rtStubsVal := rtStubs rt, order := lay.order.filter (arrGetD live · false), nRt
     names := fnIds.fold (fun a k v => arrSet a v.toNat k) (arrReplicate funcs.size "")
+    mainStack := if shellJobctl then shellStackBytes else 0
   }
 
 end Martel.LeanIr

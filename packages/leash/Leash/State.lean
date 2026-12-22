@@ -46,6 +46,7 @@ structure ShellExt where
   jobStdin : Nat := 0
   sigMask : Nat := 0
   holdTraps : Bool := false
+  abort : Option Int := none
 
 structure ReplState where
   cwd : String
@@ -110,7 +111,7 @@ def resolveRefF : Nat → List (Nat × String × String) → String → String
 def refName (s : ReplState) (k : String) : String :=
   match s.x.namerefs with
   | [] => k
-  | refs => resolveRefF 8 refs k
+  | refs => resolveRefF (refs.length + 1) refs k
 
 def setAssoc (k v : String) : List (String × String) → List (String × String)
   | [] => [(k, v)]
@@ -184,7 +185,7 @@ def markReadonly (s : ReplState) (k : String) : ReplState :=
 def refCycle (s : ReplState) (k : String) : Bool :=
   match s.x.namerefs with
   | [] => false
-  | refs => let r := resolveRefF 8 refs k; refs.any (fun e => e.2.1 == r && !e.2.2.isEmpty)
+  | refs => let r := resolveRefF (refs.length + 1) refs k; refs.any (fun e => e.2.1 == r && !e.2.2.isEmpty)
 
 def assignShellVarChecked (s : ReplState) (k v : String) : Except String ReplState :=
   if isReadonly s k then .error (k ++ ": readonly variable")
