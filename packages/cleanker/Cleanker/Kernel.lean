@@ -74,7 +74,7 @@ def number (b : ByteArray) (start : Nat) : Nat → UInt64
 def kindOf (mode : UInt64) : Kind :=
   if mode &&& 0o170000 = 0o100000 then .regular else if mode &&& 0o170000 = 0o120000 then .link else .other
 
-def rightsOf (b : ByteArray) : Rights := ⟨(number b 28 4).toNat, (number b 32 4).toNat, (number b 24 4 &&& 0o7777).toNat⟩
+def statRights (b : ByteArray) : Rights := ⟨(number b 28 4).toNat, (number b 32 4).toNat, (number b 24 4 &&& 0o7777).toNat⟩
 
 def extrasOf (r : USize) : Except Nat Bool := if failed r then (if errno r = 95 then .ok false else .error (errno r)) else .ok (r != 0)
 
@@ -87,7 +87,7 @@ def extrasAt (k : Kit) (dir : USize) (n : Name) : IO (Except Nat Bool) := do
     return extrasOf (← sys 195 k.page)
   return extrasOf r
 
-def factsOf (stat : ByteArray) (extras : Bool) : Facts := ⟨kindOf (number stat 24 4), rightsOf stat, extras, (number stat 16 8).toNat⟩
+def factsOf (stat : ByteArray) (extras : Bool) : Facts := ⟨kindOf (number stat 24 4), statRights stat, extras, (number stat 16 8).toNat⟩
 
 def peek (k : Kit) (p : Place) : IO (Except Nat Facts) := do
   let dir ← folderOf k p.home
