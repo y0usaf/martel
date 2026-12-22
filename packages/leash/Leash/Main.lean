@@ -670,6 +670,8 @@ structure CliOpts where
   sandbox : Option String := none
   cmd : Option String := none
   scriptFile : Option String := none
+  arg0 : Option String := none
+  stdinArgs : Bool := false
   posArgs : List String := []
   showHelp : Bool := false
   showVersion : Bool := false
@@ -685,7 +687,7 @@ def parseShortFlags (cs : List Char) (opts : CliOpts) : Option (CliOpts × Bool)
       match ch with
       | 'l' => some ({ o with loginMode := true }, needCmd)
       | 'i' => some ({ o with forceInteractive := true }, needCmd)
-      | 's' => some (o, needCmd)
+      | 's' => some ({ o with stdinArgs := true }, needCmd)
       | 'e' => some ({ o with errexitFlag := true }, needCmd)
       | 'u' => some ({ o with nounsetFlag := true }, needCmd)
       | 'c' => some (o, true)
@@ -719,7 +721,7 @@ def parseArgs : List String → CliOpts → Except String CliOpts
     | none => .error s!"invalid demo theme: {th} (expected mono-surge|obsidian-tint|ink-ribbon|phosphor-glass|cryo-lattice|dark|light)"
   | "--demo" :: [], opts => .ok { opts with demo := some "mono-surge" }
   | "--" :: [], opts => .ok opts
-  | "--" :: file :: rest, opts => .ok { opts with scriptFile := some file, posArgs := rest }
+  | "--" :: file :: rest, opts => .ok (if opts.stdinArgs then { opts with posArgs := file :: rest } else { opts with scriptFile := some file, posArgs := rest })
   | flag :: rest, opts =>
     match flag.toList with
     | '-' :: ch1 :: chRest =>
@@ -731,16 +733,9 @@ def parseArgs : List String → CliOpts → Except String CliOpts
           match rest with
           | [] => .error "missing command after -c"
           | c :: [] => .ok { opts' with cmd := some c }
-          | c :: _arg0 :: pArgs => .ok { opts' with cmd := some c, posArgs := pArgs }
+          | c :: arg0 :: pArgs => .ok { opts' with cmd := some c, arg0 := some arg0, posArgs := pArgs }
         | some (opts', false) => parseArgs rest opts'
-    | _ => .ok { opts with scriptFile := some flag, posArgs := rest }
-
-def isLoginArgv0 : IO Bool := do
-  try
-    let bs ← IO.FS.readBinFile "/proc/self/cmdline"
-    pure (bs.size > 0 && bs[0]! == 45)
-  catch _ =>
-    pure false
+    | _ => .ok (if opts.stdinArgs then { opts with posArgs := flag :: rest } else { opts with scriptFile := some flag, posArgs := rest })
 
 def sourceEtcProfile (st : ReplState) : IO ReplState := do
   try
@@ -764,22 +759,23 @@ theorem parseArgs_lc_bundle :
 theorem parseArgs_c_with_posargs :
     (parseArgs ["-c", "echo $1", "sh", "hi"] {}).map (fun o => (o.cmd, o.posArgs)) = .ok (some "echo $1", ["hi"]) := rfl
 
-def rawArgs (args : List String) : IO (List String) := do
+def rawArgs (args : List String) : IO (String × List String) := do
   try
     let bytes ← IO.FS.readBinFile "/proc/self/cmdline"
-    if (String.fromUTF8? bytes).isSome then return args
+    let name := decode (bytes.extract 0 ((bytes.findIdx? (· == 0)).getD bytes.size))
+    if (String.fromUTF8? bytes).isSome then return (name, args)
     let mut parts : List String := []
     let mut start := 0
     for i in [0:bytes.size] do
       if bytes.get! i == 0 then
         parts := decode (bytes.extract start i) :: parts
         start := i + 1
-    pure (parts.take args.length).reverse
+    pure (name, (parts.take args.length).reverse)
   catch _ =>
-    pure args
+    pure ("leash", args)
 
 def main (argv : List String) : IO UInt32 := do
-  let args ← rawArgs argv
+  let (invoked, args) ← rawArgs argv
   defaultSigpipe
   let stderr ← IO.getStderr
   let stdout ← IO.getStdout
@@ -804,11 +800,12 @@ def main (argv : List String) : IO UInt32 := do
       stderr.putStr s!"leash: {e}\n"
       pure 2
     | .ok initState0 =>
-      let isLogin := opts.loginMode || (← isLoginArgv0)
+      let isLogin := opts.loginMode || invoked.startsWith "-"
       let initState1 := { initState0 with
         errexit := opts.errexitFlag
         nounset := opts.nounsetFlag
         posArgs := opts.posArgs
+        x.arg0 := (opts.arg0 <|> opts.scriptFile).getD invoked
         x.quitOff := quitOff }
       let initState ← if isLogin && !opts.jsonMode && !opts.replMode then
           sourceEtcProfile initState1

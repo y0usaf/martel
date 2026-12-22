@@ -58,6 +58,7 @@ structure ShellExt where
   direct : Nat := 0
   quitOff : Bool := false
   openJobs : Bool := false
+  arg0 : String := "leash"
   jobStdin : Nat := 0
   sigMask : Nat := 0
   holdTraps : Bool := false

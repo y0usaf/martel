@@ -917,7 +917,7 @@ def getSpecialParam (s : ReplState) (name : String) : Option String :=
   | "$" => some (toString s.pid)
   | "BASHPID" => some (toString (if s.x.jobPid == 0 then s.pid else s.x.jobPid))
   | "PPID" => some (toString s.ppid)
-  | "0" => some "leash"
+  | "0" => some s.x.arg0
   | "-" => some (optFlagsStr s)
   | "!" => some (match s.lastBgPid with | some p => toString p | none => "")
   | "OPTIND" =>
@@ -927,7 +927,7 @@ def getSpecialParam (s : ReplState) (name : String) : Option String :=
   | _ =>
     if name.toList.all Char.isDigit && !name.isEmpty then
       match name.toNat? with
-      | some 0 => some "leash"
+      | some 0 => some s.x.arg0
       | some n => s.posArgs[n - 1]?
       | none => none
     else

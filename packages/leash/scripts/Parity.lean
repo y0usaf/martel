@@ -452,7 +452,14 @@ def quitCases : List (String × String) :=
     ("QUIT: subshell in a script and on stdin", "cat > s <<'END_S'\n(kill -QUIT $BASHPID; echo a); echo $?\nEND_S\nb=$(readlink /proc/$$/exe); $b ./s; echo $?; $b < s; echo $?"),
     ("QUIT: bg in a script and on stdin", "cat > s <<'END_S'\n{ kill -QUIT $BASHPID; echo e; } & wait $!; echo $?\nEND_S\nb=$(readlink /proc/$$/exe); $b ./s; echo $?; $b < s; echo $?") ]
 
-def allCases : List (String × String) := cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases ++ appendCases ++ exitTrapCases ++ arithErrorCases ++ modeCases ++ timeCases ++ processCases ++ quitCases
+def nameCases : List (String × String) :=
+  [ ("$0: name after the command", "b=$(readlink /proc/$$/exe); $b -c 'echo \"$0|$*|$#\"' name a b; $b -c 'echo \"$0|$#\"' name; $b -c 'echo \"[$0]\"' ''; $b -c 'echo \"$0|$*\"' -- a; $b -uc 'echo \"$0|$*\"' n x"),
+    ("$0: sourced under -c", "echo 'echo \"$0|$*\"' > l; b=$(readlink /proc/$$/exe); $b -c '. ./l q; echo \"$0|$*\"' nm z"),
+    ("$0: stdin", "ln -s $(readlink /proc/$$/exe) xsh; echo 'echo \"$0|$*\"' | ./xsh; echo 'echo \"$0|$*\"' | ./xsh -s a b; echo 'echo \"$0|$*\"' | ./xsh -s -- a b"),
+    ("$0: login", "ln -s $(readlink /proc/$$/exe) xsh; env -a zed ./xsh -c 'echo $0'"),
+    ("$0: trap and eval", "ln -s $(readlink /proc/$$/exe) xsh; ./xsh -c 'trap \"echo \\$0\" EXIT; eval \"echo \\$0\"; echo x | { read z; echo $0; }; echo $0 & wait'") ]
+
+def allCases : List (String × String) := cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases ++ appendCases ++ exitTrapCases ++ arithErrorCases ++ modeCases ++ timeCases ++ processCases ++ quitCases ++ nameCases
 
 def interruptCases : List (String × String × String) :=
   [ ("external command", "sleep @", "130"),
