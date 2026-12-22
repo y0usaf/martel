@@ -676,7 +676,18 @@ def readSignalCases : List (String × String) :=
     ("read signal: p4", "trap 'echo t' TERM; read x < <(echo q; kill -TERM $$; sleep 0.2); echo $x; kill -TERM $$; echo r"),
     ("read signal: p5", "trap 'echo t' TERM; (sleep 0.3; kill -TERM $$) & read x < <(sleep 0.6; echo q); echo r $x") ]
 
-def allCases : List (String × String) := cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases ++ appendCases ++ exitTrapCases ++ arithErrorCases ++ modeCases ++ timeCases ++ processCases ++ quitCases ++ nameCases ++ printfCases ++ quoteCases ++ allexportCases ++ subscriptCases ++ smallCases ++ readSignalCases
+def errexitCases : List (String × String) :=
+  [ ("set -eu: named", "set -eu; echo $nope"),
+    ("set -eu: question", "set -e; echo ${nope?m}"),
+    ("set -eu: exit trap", "trap 'echo b $?' EXIT; set -eu; echo $nope"),
+    ("set -eu: guarded", "set -eu; echo $nope || echo or $?"),
+    ("set -eu: loop", "set -eu; for i in $nope; do :; done"),
+    ("set -eu: group", "set -eu; { echo $nope; }"),
+    ("set -eu: length", "set -eu; echo ${#a[0]}"),
+    ("set -eu: without errexit", "set -u; echo $1"),
+    ("set -eu: named in a script and on stdin", "cat > s <<'END_S'\nset -eu; echo $nope\nEND_S\nb=$(readlink /proc/$$/exe); $b ./s; echo $?; $b < s; echo $?") ]
+
+def allCases : List (String × String) := cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases ++ appendCases ++ exitTrapCases ++ arithErrorCases ++ modeCases ++ timeCases ++ processCases ++ quitCases ++ nameCases ++ printfCases ++ quoteCases ++ allexportCases ++ subscriptCases ++ smallCases ++ readSignalCases ++ errexitCases
 
 def interruptCases : List (String × String × String) :=
   [ ("external command", "sleep @", "130"),

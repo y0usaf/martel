@@ -2080,7 +2080,7 @@ def fault (s : ReplState) (e : String) (status : Int := 1) : ReplState × EvalRe
   else
     let top := s.x.oneShot && !s.x.inner
     let leaves := (e.startsWith "\x01" && s.x.session != .prompt) || (e.startsWith "\x02" && top)
-    let code := if e.startsWith "\x01" && top then 127 else if leaves then 1 else status
+    let code := if e.startsWith "\x01" && top && !s.errexit then 127 else if leaves then 1 else status
     ({ s with lastExit := code, x.abort := some code, x.discard := s.x.inner || !leaves },
      { errRes e code with shouldExit := true, flow := .exit code })
 
@@ -5504,7 +5504,7 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
                       | .error e =>
                         redirRestore saved
                         if runsOutside sR (argv.headD "") then
-                          let code := if e.startsWith "\x01" && sR.x.oneShot && !sR.x.inner then 127 else 1
+                          let code := if e.startsWith "\x01" && sR.x.oneShot && !sR.x.inner && !sR.errexit then 127 else 1
                           pure (setLastExit sR code, errRes e code)
                         else pure (arithFault sR e)
                       | .ok () =>
