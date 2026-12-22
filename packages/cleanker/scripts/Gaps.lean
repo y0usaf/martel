@@ -181,7 +181,6 @@ unproven Cleanker.Repo.words
 unproven Cleanker.Rewrite.bisect
 unproven Cleanker.Rewrite.collapses
 unproven Cleanker.Rewrite.lineStarts
-unproven Cleanker.Scan.codeBrackets
 unproven Cleanker.Scan.isIdentB
 unproven Cleanker.Scan.isKeep
 unproven Cleanker.Scan.jsxContainers

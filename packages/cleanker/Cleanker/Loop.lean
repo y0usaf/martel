@@ -312,9 +312,9 @@ termination_by j - i
 
 def marks (k : Kind) (ps : List Piece) : Bytes := ps.flatMap fun p => List.replicate (p.stop - p.start) (if p.kind = k then 1 else 0)
 
-def kindMask (k : Kind) (L : Spec) (d : ByteArray) : {a : ByteArray // ∃ ps, Reading L d ps ∧ a.data.toList = marks k ps} :=
+def kindMask (k : Kind) (L : Spec) (d : ByteArray) (hots : {t : ByteArray // ∀ b : UInt8, byte t b.toNat = 0 → hot L b = false} := hotTable L) : {a : ByteArray // ∃ ps, Reading L d ps ∧ a.data.toList = marks k ps} :=
   let r := readFrom (fun a p => (pushMany (p.stop - p.start) (if p.kind = k then 1 else 0) a).1)
-    (fun a i j => (pushMany (j - i) (if .code = k then 1 else 0) a).1) (pushes_codes k) L (hotTable L) (usesWords L) rfl d 0 {}
+    (fun a i j => (pushMany (j - i) (if .code = k then 1 else 0) a).1) (pushes_codes k) L hots (usesWords L) rfl d 0 {}
     (ByteArray.emptyWithCapacity d.size)
   ⟨r.1, by
     obtain ⟨ps, h1, h2⟩ := r.2 {} ⟨rfl, rfl, rfl, rfl, fun _ => rfl⟩
@@ -331,7 +331,14 @@ def kindMask (k : Kind) (L : Spec) (d : ByteArray) : {a : ByteArray // ∃ ps, R
       simp only [List.foldl_cons, ih, marks, List.flatMap_cons]
       rw [(pushMany (p.stop - p.start) (if p.kind = k then 1 else 0) a).2, List.append_assoc]⟩
 
-def codeMask (L : Spec) (d : ByteArray) : {a : ByteArray // ∃ ps, Reading L d ps ∧ a.data.toList = marks .code ps} := kindMask .code L d
+theorem kindMask_hots {k L d} (t u) : (kindMask k L d t).1 = (kindMask k L d u).1 := by
+  obtain ⟨ps, h1, h2⟩ := (kindMask k L d t).2
+  obtain ⟨qs, h3, h4⟩ := (kindMask k L d u).2
+  cases reading_unique _ _ _ _ h1 h3
+  exact ByteArray.ext (Array.toList_inj.mp (h2.trans h4.symm))
+
+def codeMask (L : Spec) (d : ByteArray) (hots : {t : ByteArray // ∀ b : UInt8, byte t b.toNat = 0 → hot L b = false} := hotTable L) :
+    {a : ByteArray // ∃ ps, Reading L d ps ∧ a.data.toList = marks .code ps} := kindMask .code L d hots
 
 def InString (L : Spec) (d : ByteArray) (t : Nat) : Prop := ∃ ps, Reading L d ps ∧ ∃ p ∈ ps, p.kind = .lit ∧ p.start ≤ t ∧ t < p.stop
 
@@ -366,8 +373,9 @@ theorem marks_at {L d i m ps} (h : Reads L d i m ps) (k : Kind) (t : Nat) :
     · rw [List.getElem?_append_right (by simpa using h), List.length_replicate, ih, show j + (t - (j - i)) = i + t by omega]
       exact ⟨.inr, fun hh => hh.resolve_left fun h5 => by omega⟩
 
-def strings (L : Spec) (d : ByteArray) : {a : ByteArray // ∀ t, byte a t = 1 ↔ InString L d t} :=
-  let a := kindMask .lit L d
+def strings (L : Spec) (d : ByteArray) (hots : {t : ByteArray // ∀ b : UInt8, byte t b.toNat = 0 → hot L b = false} := hotTable L) :
+    {a : ByteArray // ∀ t, byte a t = 1 ↔ InString L d t} :=
+  let a := kindMask .lit L d hots
   ⟨a.1, fun t => by
     obtain ⟨ps, h1, h2⟩ := a.2
     have h3 := marks_at h1 .lit t
