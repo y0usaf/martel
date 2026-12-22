@@ -3,7 +3,7 @@
 **A 100% pure-Lean 4 monorepo containing a self-hosting native x86-64 compiler (tested, not proven correct), a POSIX/Bash 5.3 shell, a formally verified comment/hygiene linter, a verified SIMD grep engine, and compile-time-proved Linux OS laws.**
 
 - **Toolchain:** Lean `4.35.0` / Lake `5.0.0` (`lean-toolchain`), `warningAsError := true` with 28 strict linters enabled identically across all 7 `lakefile.lean`s.
-- **Codebase:** 160 `.lean` files, 58,283 LOC, **0 tracked non-Lean code files**, **0 comments** (`--`/`/-`), **0** `sorry`/`admit`/`native_decide`/`axiom`/`unsafe`/`dbg_trace`.
+- **Codebase:** 167 `.lean` files, 61,616 LOC, **0 tracked non-Lean code files**, **0 comments** (`--`/`/-`), **0** `sorry`/`admit`/`native_decide`/`axiom`/`unsafe`/`dbg_trace`.
 - **Verification:** machine-checked declarations per package, audited with `#print axioms` (standard axioms `propext`, `Classical.choice`, `Quot.sound` only): `leash` **412**, `leanos` **120**, `lean-grep` **88**, `cleanker` **64**, `tsp` **12**, `martel` **0** audited. `martel` has 6 small theorems, all about ELF header sizes and offsets. **No theorem says that code compiled by `martel` behaves like its Lean source**; that rests on the tests below. The proofs in the other packages are about their Lean definitions, not about the binaries `martel` builds from them. 7/7 automated workspace gates (`lake exe leanos-check`).
 - **License:** [Apache-2.0](LICENSE) (matching `leanprover/lean4`).
 
@@ -13,7 +13,7 @@ All six packages under `packages/` are **standalone Lake packages with zero cros
 
 | Package | Path | Files / LOC | Executables | Role |
 |---|---|---:|---|---|
-| **martel** | `packages/martel/` | 47 / 20,292 | `martel`, `martel-ir-export`, `martel-core-check`, `martel-x86-selftest` | Self-hosting Lean 4 LIR1 → native static zero-libc x86-64 ELF64 compiler, register allocator, optimizer, runtime, and LIR1 exporter (`MartelExport` + `MartelKernel`). Not verified: 6 theorems, all about ELF header layout. Zero references to sibling packages; target hooks are passed via CLI (`--override`, `--pin`, `--shell-jobctl`). |
+| **martel** | `packages/martel/` | 54 / 22,486 | `martel`, `martel-ir-export`, `martel-core-check`, `martel-x86-selftest`, `martel-semantics` | Self-hosting Lean 4 LIR1 → native static zero-libc x86-64 ELF64 compiler, register allocator, optimizer, runtime, and LIR1 exporter (`MartelExport` + `MartelKernel`). Not verified: 6 theorems, all about ELF header layout. Zero references to sibling packages; target hooks are passed via CLI (`--override`, `--pin`, `--shell-jobctl`). |
 | **leash** | `packages/leash/` | 26 / 18,171 | `leash` | Pure-Lean POSIX + Bash 5.3 compatible shell with interactive TTY/plugins, NDJSON `--repl --json` agent protocol, sandboxed file builtins, and **412** proved theorems (0 `partial` defs). |
 | **cleanker** | `packages/cleanker/` | 18 / 4,591 | `cleanker` | Formally verified multi-language comment stripper and repository hygiene linter with **64** proved theorems (idempotence, comment-freeness, shebang/string/nested-block preservation, ByteArray fast-skip soundness). |
 | **lean-grep** | `packages/lean-grep/` | 13 / 2,419 | `lean-grep-ref`, `lean-grep-emit`, `lean-grep-pure` | Formally verified fixed-string / SWAR / AVX-512 grep engine (**88** proved theorems). |
@@ -98,6 +98,17 @@ cd ../../..
 ```
 
 Known differences from stock Lean: `martel` rejects programs that use runtime calls it lacks (for example `Array.swapIfInBounds` and `Float.toString`); it evaluates top-level constants on first use instead of before `main`; it writes stdout unbuffered; `IO.FS.Handle.read` on a pipe may return fewer bytes than asked for before end of file; a file path containing a NUL byte is cut at that byte instead of being refused; and child processes get the default `SIGPIPE` action instead of inheriting an ignored one.
+
+### Check register assignment against the meaning of `martel`'s instructions
+
+`Martel/Semantics/` defines what `martel`'s internal instructions do. `Martel/RegCheck.lean` checks the register assignment of every function in every build; a rejection stops the build and names the function. `AllocationPreservesBehaviour` in `Martel/Semantics/Allocation.lean` states what an accepted assignment guarantees. **It is a statement, not yet a theorem: nothing proves it.** It covers register assignment only, not the choices made while emitting machine code.
+
+`martel-semantics` runs a `.lir` file by that definition, with an unlimited set of registers or with the assigned ones (`--allocated`). `selftest` compares the endings with real binaries and checks that corrupted assignments are rejected.
+
+```sh
+packages/martel/.lake/build/bin/martel-semantics selftest /tmp/semantics-test
+/tmp/difftest --work /tmp/difftest-work semantics packages/martel/.lake/build/bin/martel-semantics 0 1000
+```
 
 ### Compare `leash` with Bash on bytes and stdin
 

@@ -171,6 +171,12 @@ def Kernel.syscall (k : Kernel) (m : Memory) (number : Nat) (args : Array Word) 
     | some p => f p
     | none => plain (errno 36) k
   match number with
+  | 9 =>
+    let size := pagesFor (arg 1) * pageBytes
+    if arg 0 != 0 || (arg 3 &&& 0x20) == 0 then plain (errno 38) { k with unsupported := some 9 }
+    else if size == 0 || k.mapped + size > k.mapLimit then plain (errno 12) k
+    else (.returned k.mapAt.toUInt64 [.map k.mapAt.toUInt64 (arg 1) ((arg 2 &&& 2) != 0)],
+      { k with mapAt := k.mapAt + size + pageBytes, mapped := k.mapped + size })
   | 0 => k.read (arg 0) (arg 1) (arg 2)
   | 1 => k.write m (arg 0) (arg 1) (arg 2)
   | 3 =>
