@@ -334,13 +334,49 @@ def readEntries (path : System.FilePath) : IO (List Entry) := do
     let key := (parts.headD "").trimAscii.toString
     if key.isEmpty then none else some { key, why := (" | ".intercalate (parts.drop 1)).trimAscii.toString }
 
+def git? (dir : String) (args : Array String) : IO (Option String) := do
+  let r ← IO.Process.output { cmd := "git", args := #["-C", dir] ++ args }
+  return if r.exitCode == 0 then some r.stdout else none
+
 def grownInHistory (dir file : String) : IO (List String) := do
-  let git (args : Array String) : IO String := do
-    let r ← IO.Process.output { cmd := "git", args := #["-C", dir] ++ args }
-    return if r.exitCode == 0 then r.stdout else ""
+  let git (args : Array String) : IO String := return (← git? dir args).getD ""
   let added (s : String) := (s.splitOn "\n").filter fun l => l.startsWith "+" && !l.startsWith "+++"
   let commits := ((← git #["log", "--reverse", "--format=%x00", "--unified=0", "-p", "--", file]).splitOn "\x00").drop 2
   return ((commits.flatMap added) ++ added (← git #["diff", "HEAD", "--unified=0", "--", file])).map fun l => (l.drop 1).toString
+
+structure Before where
+  touched : List String
+  lines : Array String
+  starts : Std.HashMap String (List Nat)
+
+def beforeBranch (dir : String) : IO (Option Before) := do
+  let some base ← git? dir #["merge-base", "origin/main", "HEAD"] | return none
+  let base := base.trimAscii.toString
+  let some edited ← git? dir #["diff", "--name-only", "--no-renames", "--relative", base, "--", "*.lean"] | return none
+  let some untracked ← git? dir #["ls-files", "--others", "--exclude-standard", "--", "*.lean"] | return none
+  let names (s : String) := (s.splitOn "\n").filter (!·.isEmpty)
+  let mut lines : Array String := #[]
+  for f in names edited do
+    if let some text ← git? dir #["show", s!"{base}:./{f}"] then lines := lines ++ (text.splitOn "\n").toArray
+  let starts := lines.zipIdx.foldl (fun m (l, i) => m.alter l fun is => some (i :: is.getD [])) {}
+  return some { touched := names edited ++ names untracked, lines, starts }
+
+def Before.has (b : Before) (text : List String) : Bool :=
+  let indent (l : String) := (l.takeWhile (· == ' ')).toString.length
+  let first := text.headD ""
+  (b.starts.getD first []).any fun i =>
+    (b.lines.extract i (i + text.length)).toList == text &&
+      ((b.lines.extract (i + text.length) b.lines.size).find? (!·.trimAscii.isEmpty)).all (indent · ≤ indent first)
+
+def changedOf (dir : String) (b : Before) (listed : List (String × Name × DeclarationRange)) : IO (List String) := do
+  let mut out := []
+  for f in b.touched do
+    let mine := listed.filter fun (_, m, _) => m.toString.replace "." "/" ++ ".lean" == f
+    if mine.isEmpty then continue
+    let now := (← IO.FS.lines (System.FilePath.mk dir / f))
+    for (name, _, r) in mine do
+      unless b.has (now.extract (r.pos.line - 1) r.endPos.line).toList do out := name :: out
+  return out.toArray.qsort (· < ·) |>.toList
 
 structure Layer where
   name : String
@@ -380,6 +416,7 @@ structure Seen where
   state : String
   keys : List String
   shape : List String
+  range : Option DeclarationRange
 
 def lookAt (t : Target) (layers : List Layer) (mains : List Name) : IO (List Seen × List String × List String) := do
   let env ← importModules (mains.toArray.map ({ module := · })) {}
@@ -390,7 +427,7 @@ def lookAt (t : Target) (layers : List Layer) (mains : List Name) : IO (List See
   let ok := covered defs promised
   let seen := defs.toList.map fun (n, d) =>
     { def_ := d, id := if n == `main then .str d.module "main" else n, keys := constructs env d, shape := oversize env d,
-      state := if promised.contains n then "promise" else if ok.contains n then "helper" else "none" }
+      range := rangeOf env n, state := if promised.contains n then "promise" else if ok.contains n then "helper" else "none" }
   let (shape, errs) ← moduleRules env t layers
   return (seen, assumptions env t (defs.foldl (fun l n _ => n :: ((thms.find? n).getD [] ++ l)) []) ++ shape, errs)
 
@@ -402,6 +439,7 @@ def checkPackage (t : Target) : IO (List String × String) := do
   let mut keys : Std.HashSet String := {}
   let mut risky : Std.HashSet String := {}
   let mut modOf : Std.HashMap String String := {}
+  let mut open_ : List (String × Name × DeclarationRange) := []
   let mut proven := 0
   let mut helped := 0
   for task in ← t.mains.mapM (fun ms => IO.asTask (lookAt t layers ms) .dedicated) do
@@ -419,6 +457,7 @@ def checkPackage (t : Target) : IO (List String × String) := do
         keys := keys.insert k
         modOf := modOf.insert k s.def_.module.toString
         if s.def_.risky then risky := risky.insert k
+        if let some r := s.range then open_ := (label s.def_, s.def_.module, r) :: open_
   let proofGaps ← readEntries (file "Gaps.lean")
   let shapeGaps ← readEntries (file "ShapeGaps.lean")
   let gaps := proofGaps ++ shapeGaps
@@ -443,8 +482,13 @@ def checkPackage (t : Target) : IO (List String × String) := do
     unless keys.contains r.key || usedMods.contains r.key do errs := s!"{r.key}: no longer needs a reason, remove it" :: errs
   for g in (← grownInHistory t.dir "scripts/Gaps.lean") ++ (← grownInHistory t.dir "scripts/ShapeGaps.lean") do
     errs := s!"{g}: was added to the gap list after it was first committed; the list can only shrink" :: errs
+  let changed ← match ← beforeBranch t.dir with
+    | none => pure s!"\n{t.pkg}: cannot compare with origin/main, so changed gaps are not listed"
+    | some b =>
+      let names ← changedOf t.dir b (open_.filter fun g => gapKeys.contains s!"unproven {g.1}")
+      pure (if names.isEmpty then "" else s!"\n{t.pkg}: changed since origin/main and still unproven: {", ".intercalate names}")
   return (errs.toArray.qsort (· < ·) |>.toList,
-    s!"{t.pkg}: {found.toList.length} definitions reached, {proven} with a promise, {helped} helpers of those, {excused} excused with a reason, {proofGaps.length} gaps; {shapeGaps.length} size or import gaps")
+    s!"{t.pkg}: {found.toList.length} definitions reached, {proven} with a promise, {helped} helpers of those, {excused} excused with a reason, {proofGaps.length} gaps; {shapeGaps.length} size or import gaps{changed}")
 
 def names (sep s : String) : List Name := (s.splitOn sep).map String.toName
 
