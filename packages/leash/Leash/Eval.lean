@@ -161,7 +161,7 @@ def resolveSandboxPath (s : ReplState) (path : String) : IO (Except String Strin
     return .error "path contains NUL byte"
   match s.sandboxRoot with
   | none =>
-    return .ok (resolvePath s.cwd path)
+    return .ok path
   | some root =>
     match resolveInsideRoot root s.cwd path with
     | none =>
@@ -196,6 +196,28 @@ def writeFileWithMode (full content : String) (append : Bool) : IO Unit := do
   else
     IO.FS.writeFile fp content
 
+def workDir (s : ReplState) : String :=
+  if s.sandboxRoot.isSome then s.cwd else "."
+
+def spawnDir (s : ReplState) : Option System.FilePath :=
+  s.sandboxRoot.map fun _ => System.FilePath.mk s.cwd
+
+def lostDirText : String :=
+  "error retrieving current directory: getcwd: cannot access parent directories: No such file or directory\n"
+
+def enterDir (s : ReplState) (raw : String) : IO (Option (String × String)) := do
+  let logical := resolvePath s.cwd raw
+  let anchored ← if isAbs raw then pure true else if isAbs s.cwd then pathReachable s.cwd else pure false
+  if anchored then
+    if ← chdir logical then return some (logical, "")
+  if s.sandboxRoot.isSome then return none
+  if !(← chdir raw) then return none
+  match ← getcwd with
+  | some real => return some (real, "")
+  | none =>
+    let text := if isAbs raw || !isAbs s.cwd then raw else s.cwd ++ "/" ++ raw
+    return some (text, "cd: " ++ lostDirText)
+
 def evalCd (s : ReplState) (target : Option String) : IO (ReplState × EvalResult) := do
   let raw :=
     match target with
@@ -204,16 +226,28 @@ def evalCd (s : ReplState) (target : Option String) : IO (ReplState × EvalResul
     | none => (getEnvVar s "HOME").getD s.initCwd
   match ← resolveSandboxPath s raw with
   | .error e => return (s, errRes s!"cd: {e}")
-  | .ok full =>
-    let fp := System.FilePath.mk full
-    let exists_ ← fp.pathExists
-    if !exists_ then
-      return (s, errRes s!"cd: {raw}: No such file or directory")
-    let isD ← fp.isDir
-    if !isD then
-      return (s, errRes s!"cd: {raw}: Not a directory")
-    let s' := setEnvVar (setEnvVar { s with cwd := full } "OLDPWD" s.cwd) "PWD" full
-    return (s', okRes)
+  | .ok path =>
+    match ← enterDir s raw with
+    | some (full, warning) =>
+      let s' := setEnvVar (setEnvVar { s with cwd := full } "OLDPWD" s.cwd) "PWD" full
+      return (s', { okRes with stderr := warning })
+    | none =>
+      let fp := System.FilePath.mk path
+      if !(← fp.pathExists) then
+        return (s, errRes s!"cd: {raw}: No such file or directory")
+      if !(← fp.isDir) then
+        return (s, errRes s!"cd: {raw}: Not a directory")
+      return (s, errRes s!"cd: {raw}: Permission denied")
+
+def resetShell (s : ReplState) : IO ReplState := do
+  let fresh := resetState s
+  pure (if ← chdir fresh.cwd then fresh else { fresh with cwd := s.cwd })
+
+def ioErrorText : IO.Error → String
+  | .noFileOrDirectory .. => "No such file or directory"
+  | .permissionDenied .. => "Permission denied"
+  | .inappropriateType .. => "Is a directory"
+  | e => toString e
 
 def tildeDir (s : ReplState) (d : String) : String :=
   match getEnvVar s "HOME" with
@@ -372,7 +406,7 @@ def evalFind (s : ReplState) (dir : Option String) (pat : Option String) : IO (R
       match dir with
       | none => filtered.map (relPath full)
       | some "." => filtered.map (relPath full)
-      | some _ => filtered
+      | some _ => filtered.map (resolvePath s.cwd)
     let sorted := sortStrings display
     let out := unlines sorted
     return (s, okRes out)
@@ -461,7 +495,7 @@ def evalStat (s : ReplState) (path : String) : IO (ReplState × EvalResult) := d
     try
       let meta_ ← fp.metadata
       let lines := [
-        s!"path={full}",
+        s!"path={resolvePath s.cwd path}",
         s!"type={fileTypeStr meta_.type}",
         s!"size={meta_.byteSize}",
         s!"links={meta_.numLinks}"
@@ -694,7 +728,7 @@ def checkFilePerm (s : ReplState) (flag path : String) : IO Bool := do
       let out ← IO.Process.output {
         cmd := "test"
         args := #[flag, full]
-        cwd := some (System.FilePath.mk s.cwd)
+        cwd := spawnDir s
       }
       pure (out.exitCode == 0)
     catch _ =>
@@ -716,9 +750,7 @@ def findInPathExt (env : List (String × String)) (name : String)
           let fp := System.FilePath.mk norm
           if ← fp.pathExists then return some norm else return none
     | none =>
-      let full := resolvePath cwd name
-      let fp := System.FilePath.mk full
-      if ← fp.pathExists then return some full else return none
+      if ← (System.FilePath.mk name).pathExists then return some name else return none
   let pathStr := (lookupAssoc "PATH" env).getD "/usr/local/bin:/usr/bin:/bin"
   for dir in pathStr.splitOn ":" do
     let d := if dir.isEmpty then "." else dir
@@ -780,7 +812,7 @@ def evalExternal (s : ReplState) (cmdEnv : List (String × String))
     let child ← IO.Process.spawn {
       cmd := runCmd
       args := runArgs.toArray
-      cwd := some (System.FilePath.mk s.cwd)
+      cwd := spawnDir s
       env := buildEnvOverrides s.initEnv cmdEnv
       stdin := .inherit
       stdout := .inherit
@@ -1532,7 +1564,7 @@ def spawnBgJob (s : ReplState) (src : String) : IO (ReplState × Nat × Nat) := 
   let child ← IO.Process.spawn {
     cmd := "sh"
     args := #["-c", wrapper, "_", src, outFile, errFile, rcFile, pidFile]
-    cwd := some (System.FilePath.mk s.cwd)
+    cwd := spawnDir s
     env := envArr
     stdin := .null
     stdout := .null
@@ -1732,7 +1764,7 @@ def evalExternalState (s : ReplState) (cmdEnv : List (String × String))
             let child ← IO.Process.spawn {
               cmd := leashBin
               args := (#["--fg-run", statusFile, exePath] ++ runArgs.toArray)
-              cwd := some (System.FilePath.mk s.cwd)
+              cwd := spawnDir s
               env := envArr
               stdin := .inherit
               stdout := .inherit
@@ -2207,7 +2239,6 @@ def redirOpen (saved : IO.Ref (List (UInt32 × Option UInt32))) (s : ReplState) 
   | .ok full =>
     try
       let fp := System.FilePath.mk full
-      if writes then ensureParentDir fp
       let handleMode ← match mode with
         | .readWrite =>
           if !(← fp.pathExists) then IO.FS.writeFile fp ""
@@ -2217,7 +2248,7 @@ def redirOpen (saved : IO.Ref (List (UInt32 × Option UInt32))) (s : ReplState) 
       redirInstall saved source targets
       pure (.ok ())
     catch e =>
-      pure (.error s!"{target}: {e}")
+      pure (.error s!"{target}: {ioErrorText e}")
 
 def applyRedirsLoop
     (expandWord : ReplState → SWord → IO (ReplState × Except String String))
@@ -3729,7 +3760,7 @@ def expandWordFieldsFuel (fuel : Nat) (s : ReplState) (w : SWord)
           else
             let patStr := parts.foldl (fun acc (t, q) =>
               acc ++ (if q then Leash.ShellGlob.escapeLit t else t)) ""
-            expandGlobPattern cur.cwd patStr.toList cur.sandboxRoot cur.nullglob cur.dotglob cur.x.extglob cur.x.globstar
+            expandGlobPattern (workDir cur) patStr.toList cur.sandboxRoot cur.nullglob cur.dotglob cur.x.extglob cur.x.globstar
         out := expanded.reverseAux out
       pure (cur, .ok out.reverse)
 
@@ -3848,7 +3879,7 @@ def evalArgvFuel (fuel : Nat) (s : ReplState) (cmdEnv : List (String × String))
             out := out ++ hr.stdout
             err := err ++ hr.stderr
           pure (setLastExit st r.exitCode, { r with stdout := out, stderr := err })
-        | "pwd", [] => pure (s, okRes (s.cwd ++ "\n"))
+        | "pwd", [] => pure (s, if s.cwd == "." then errRes ("pwd: " ++ lostDirText) else okRes (s.cwd ++ "\n"))
         | "pwd", _ => pure (s, errRes "pwd: too many arguments")
         | "true", _ => pure (s, okRes)
         | ":", _ => pure (s, okRes)
@@ -4104,7 +4135,7 @@ def evalArgvFuel (fuel : Nat) (s : ReplState) (cmdEnv : List (String × String))
                 let child ← IO.Process.spawn {
                   cmd := leashBin
                   args := #["--fg-cont", statusFile, toString j.pid]
-                  cwd := some (System.FilePath.mk s.cwd)
+                  cwd := spawnDir s
                   stdin := .inherit
                   stdout := .inherit
                   stderr := .inherit
@@ -4178,7 +4209,7 @@ def evalArgvFuel (fuel : Nat) (s : ReplState) (cmdEnv : List (String × String))
         | "env", _ =>
           evalExternalState s cmdEnv cmd args stdinOpt
         | "reset", [] =>
-          pure (resetState s, { ok := true, exitCode := 0, stdout := "", stderr := "", didReset := true })
+          pure (← resetShell s, { ok := true, exitCode := 0, stdout := "", stderr := "", didReset := true })
         | "history", [] =>
           let entries := historyEntries s
           let numbered := (List.range entries.length).zip entries
@@ -4504,7 +4535,7 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
           leafPost (fun st c => evalSCmdFuel f st c none true) suppressErrexit [] r
         | .subshell body =>
           let sub : ReplState := { s with locals := [], localArrays := [], traps := if s.x.errtrace then s.traps.filter (·.1 == "ERR") else [] }
-          let (subFinal, resFinal) ← withSavedFds userFds do
+          let (subFinal, resFinal) ← keepDir <| withSavedFds userFds do
             let (subAfter, res) ← evalSCmdFuel f sub body stdinOpt suppressErrexit
               match getTrap subAfter "EXIT" with
               | some trapCmd =>
@@ -4694,7 +4725,7 @@ def evalSCmd (s : ReplState) (cmd : SCmd) (stdinOpt : Option String) :
 
 def evalInputBody (s : ReplState) (input : String) (forceReset : Bool := false)
     (recordHist : Bool := true) : IO (ReplState × EvalResult) := do
-  let s0 := if forceReset then resetState s else s
+  let s0 ← if forceReset then resetShell s else pure s
   let trimmed := input.trimAscii.toString
   if trimmed.isEmpty then
     return (s0, { ok := true, exitCode := 0, stdout := "", stderr := "", didReset := forceReset })

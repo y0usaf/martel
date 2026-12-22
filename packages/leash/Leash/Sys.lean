@@ -89,6 +89,30 @@ def dataFd (data : ByteArray) : IO UInt32 := do
     h.flush
   moveHigh m
 
+def pathCall (path : String) (call : USize → BaseIO USize) : IO USize := withPage fun page => do
+  let text ← dataFd (encode path)
+  let _ ← Posix.read text page pageSize
+  closeFd text
+  call page
+
+def pathReachable (path : String) : IO Bool := do
+  pure ((← pathCall path fun p => Posix.syscall6 21 p 0 0 0 0 0) == 0)
+
+def chdir (path : String) : IO Bool := do
+  pure ((← pathCall path fun p => Posix.syscall6 80 p 0 0 0 0 0) == 0)
+
+def getcwd : IO (Option String) := withPage fun page => do
+  let n := (← Posix.syscall6 79 page pageSize 0 0 0 0).toNat
+  if n == 0 || n > pageSize.toNat then pure none
+  else pure (some (decode (← peek page (n - 1))))
+
+def keepDir {α : Type} (act : IO α) : IO α := do
+  let dir ← moveHigh (← pathCall "/proc/self/cwd" fun p => Posix.syscall6 2 p 0o12200000 0 0 0 0).toUInt32
+  try act
+  finally
+    let _ ← Posix.syscall6 81 dir.toUSize 0 0 0 0 0
+    closeFd dir
+
 def writeOut (data : ByteArray) : IO Unit := do
   if data.isEmpty then return ()
   try
@@ -250,7 +274,7 @@ def capture {α : Type} (act : IO α) : IO (α × ByteArray × ByteArray) := do
     closeFd out
     closeFd err
 
-def captureOut {α : Type} (act : IO α) : IO (α × ByteArray) := do
+def captureOut {α : Type} (act : IO α) : IO (α × ByteArray) := keepDir do
   (← IO.getStdout).flush
   let out ← moveHigh (← memfd)
   try
