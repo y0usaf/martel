@@ -338,7 +338,37 @@ def exitTrapCases : List (String × String) :=
     ("exit in an ERR trap", "trap 'echo err; exit 4' ERR; false; echo no"),
     ("exit status wraps", "trap 'echo bye $?' EXIT; exit 256") ]
 
-def allCases : List (String × String) := cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases ++ appendCases ++ exitTrapCases
+def arithErrorCases : List (String × String) :=
+  [ ("arith error ends the line", "echo $((1/0)); echo same"),
+    ("arith error keeps the next line", "echo $((1/0)); echo same\necho next $?"),
+    ("arith error in an assignment", "x=$((1/0)); echo same\necho next $? \"[$x]\""),
+    ("arith error in (( )) and let", "((1/0)); echo $?; let 1/0; echo $?; let x=1 1/0 y=2; echo $? $x $y; ((1/0)) || echo or"),
+    ("arith error in a subscript", "a=(1 2); echo ${a[1/0]}; echo same\necho next"),
+    ("arith error in an element assignment", "a[1/0]=1; echo same\necho next"),
+    ("arith error in a computed subscript", "a=(1); echo ${a[$((1/0))]}; echo same\necho next $?"),
+    ("arith error in a substring", "x=abc; echo ${x:1/0}; echo same\necho ${x:0:1/0}; echo same\necho next $?"),
+    ("arith error in for (( ))", "for ((i=1/0;;)); do echo b; done; echo $?; for ((i=0;i<1/0;i++)); do echo b; done; echo $?; for ((i=0;i<2;i+=1/0)); do echo b; done; echo $?"),
+    ("arith error in a substitution", "x=$(echo $((1/0)); echo in); echo \"$? [$x]\"; x=$(echo $((1/0))\necho in); echo \"$? [$x]\""),
+    ("arith error in a subshell", "(echo $((1/0)); echo in); echo $?; (echo $((1/0))\necho in); echo $?"),
+    ("arith error in a function", "g() { echo $((1/0)); echo g; }; f() { g; echo f; }; f; echo same\necho next $?"),
+    ("arith error in a loop", "for i in 1 2; do echo $i\necho $((1/0))\necho in\ndone; echo same\necho next $?"),
+    ("arith error in a condition", "if echo $((1/0)); then echo t; else echo e; fi; echo same\necho $((1/0)) || echo or; echo same\necho next $?"),
+    ("arith error in a pipeline", "echo $((1/0)) | cat; echo $?; echo x | echo $((1/0)); echo $?"),
+    ("arith error in eval", "eval 'echo $((1/0)); echo in'; echo $?; eval 'echo $((1/0))\necho in'; echo $?"),
+    ("arith error in a sourced file", "printf 'echo $((1/0)); echo a\\necho b\\n' > s; . ./s; echo $?"),
+    ("arith error in a redirect", "{ echo in; } > $((1/0)); echo same\ncat > $((1/0)); echo $?\necho next"),
+    ("arith error in a heredoc", "cat <<E; echo $?\nx$((1/0))y\nE\necho next"),
+    ("arith error in [[ ]]", "[[ 1/0 -eq 1 ]]; echo $?; [[ $((1/0)) == 1 ]]; echo same\necho next $?"),
+    ("arith error under errexit", "set -e; ((1/0)) || echo or; echo $((1/0)); echo same\necho next $?; ((1/0)); echo no"),
+    ("arith error with an integer variable", "declare -i n; n=1/0; echo same\necho next"),
+    ("arith error in a trap", "trap 'echo bye $?' EXIT; echo $((1/0)); echo no"),
+    ("unset variable with nounset", "set -u; (echo $nope; echo no); echo $?; echo $nope; echo same\necho next"),
+    ("unset variable message", "(: ${x:?m}; echo no); echo $?; : ${x:?m}; echo same\necho next"),
+    ("assignment to a readonly variable", "readonly r=1; r=2; echo same\necho next $? $r"),
+    ("readonly loop variable", "readonly r=1; for r in a b; do echo $r; done; echo $?"),
+    ("assignment to an array name", "a=(x y); a=z; echo ${a[@]}; declare -n p=v; declare -i v; p=3+1; echo $v") ]
+
+def allCases : List (String × String) := cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases ++ appendCases ++ exitTrapCases ++ arithErrorCases
 
 def interruptCases : List (String × String × String) :=
   [ ("external command", "sleep @", "130"),

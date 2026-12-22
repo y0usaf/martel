@@ -298,6 +298,14 @@ def lexArithFuel : Nat → List Char → List Tok → Except String (List Tok)
         | [] => .error "unexpected character '$'"
       | _, _ => .error s!"unexpected character '{c}' in arithmetic expression"
 
+def tagged (e : String) : Bool :=
+  match e.toList with
+  | c :: _ => c.toNat ≥ 1 && c.toNat ≤ 4
+  | [] => false
+
+def tagSubscript (e : String) : String :=
+  if tagged e then e else "\x02" ++ e
+
 abbrev AState := List (String × String)
 abbrev Res := Except String (Int × AState × List Tok)
 
@@ -346,7 +354,7 @@ def elemKey (name key : String) : String := name ++ "[" ++ key ++ "]"
 def elemRef (cx : Ctx) (vars : AState) (name sub : String) : Except String (String × String × AState) :=
   if cx.isAssoc name then .ok (elemKey name sub, sub, vars)
   else do
-    let (i, vars1) ← cx.nested sub vars
+    let (i, vars1) ← (cx.nested sub vars).mapError tagSubscript
     let key ← cx.place name i
     .ok (elemKey name key, key, vars1)
 

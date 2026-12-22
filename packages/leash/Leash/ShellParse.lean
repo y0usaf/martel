@@ -2541,6 +2541,39 @@ def hasTrailingUnescapedBackslash (s : String) : Bool :=
   | '\n' :: rest => countBs rest % 2 == 1
   | _ => countBs cs % 2 == 1
 
+def pLines (st : PSt) : Except SynErr (List SCmd × PSt) := do
+  let mut cur ← pSkipNewlines st
+  let mut lines : List SCmd := []
+  let mut line : List SCmd := []
+  let joined := fun (cs : List SCmd) => match cs with
+    | [c] => c
+    | cs => .seq cs.reverse
+  for _ in [0:loopFuel st] do
+    if isListStop cur || pEof cur then break
+    let (c, cur1) ← pAndOrF (nestFuel st) cur
+    let s1 := pSkipHwsComment cur1
+    let sep := pPeek s1
+    let doubled := pPeekAt s1 1 == sep
+    line := (if sep == some '&' && !doubled then .bg c (pSlice cur cur.pos cur1.pos).trimAscii.toString else c) :: line
+    if sep == some '\n' || ((sep == some '&' || sep == some ';') && !doubled) then
+      let after := if sep == some '\n' then s1 else pAdv s1
+      if pPeek (pSkipHwsComment after) == some '\n' then
+        lines := joined line :: lines
+        line := []
+      cur ← pSkipNewlines after
+    else
+      cur := s1
+      break
+  return ((if line.isEmpty then lines else joined line :: lines).reverse, cur)
+
+def parseLines (src : String) : Except SynErr (List SCmd) := do
+  let (cmds, st1) ← pLines { cs := src.toList.toArray, pos := 0 }
+  let st2 ← drainPendingHDs st1
+  let st3 := pSkipHwsComment st2
+  if !pEof st3 then
+    throw { pos := st3.pos, msg := s!"unexpected token '{pPeek st3 |>.getD ' '}'", incomplete := false }
+  return cmds.map (patchHeredocs st2.bodies)
+
 def parseScript (src : String) : Except SynErr SCmd := do
   let st0 : PSt := { cs := src.toList.toArray, pos := 0 }
   let (cmd, st1) ← pSeq isListStop st0

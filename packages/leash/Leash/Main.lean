@@ -813,7 +813,7 @@ def main (argv : List String) : IO UInt32 := do
       match opts.cmd with
       | some c =>
         let isTty ← Leash.Tty.isInteractiveTty
-        runCommand { initState with interactiveTty := isTty } isTty fun s => runCmdWithConfig s c
+        runCommand { initState with interactiveTty := isTty, x.oneShot := true } isTty fun s => runCmdWithConfig s c
       | none =>
         match opts.scriptFile with
         | some path =>

@@ -68,6 +68,9 @@ structure ShellExt where
   killedBy : Nat := 0
   trapExit : Option Int := none
   prior : Option Int := none
+  discard : Bool := false
+  oneShot : Bool := false
+  bodyFault : String := ""
 
 structure ReplState where
   cwd : String
