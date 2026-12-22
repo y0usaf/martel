@@ -2616,6 +2616,7 @@ def redirOpen (saved : IO.Ref (List (UInt32 × Option UInt32))) (s : ReplState) 
 
 def applyRedirsLoop
     (expandWord : ReplState → SWord → IO (ReplState × Except String String))
+    (expandFields : ReplState → SWord → IO (ReplState × Except String (List String)))
     (expandHd : ReplState → String → IO (ReplState × String))
     (saved : IO.Ref (List (UInt32 × Option UInt32)))
     (cur : ReplState) : List SRedir → IO (ReplState × Except String Unit)
@@ -2625,7 +2626,7 @@ def applyRedirsLoop
     let next := fun (st : ReplState) (res : Except String Unit) =>
       match res with
       | .error e => pure (st, .error e)
-      | .ok () => applyRedirsLoop expandWord expandHd saved st rest
+      | .ok () => applyRedirsLoop expandWord expandFields expandHd saved st rest
     let supply := fun (st : ReplState) (text : String) => do
       try
         redirInstall saved (← dataFd (encode text)) [fd]
@@ -2634,10 +2635,16 @@ def applyRedirsLoop
         if (leftCode e).isSome then throw e
         next st (.error s!"here-document: {e}")
     let openTarget := fun (mode : IO.FS.Mode) (targets : List UInt32) => do
-      let (cur', tr) ← expandWord cur r.target
+      let (cur', tr) ← expandFields cur r.target
       match tr with
       | .error e => pure (cur', .error (tagExpansion e))
-      | .ok target => next cur' (← redirOpen saved cur' target mode targets)
+      | .ok [target] => next cur' (← redirOpen saved cur' target mode targets)
+      | .ok fields =>
+        let shown := match r.target with
+          | [.param name "" _] => "$" ++ name
+          | [.lit text] => text
+          | _ => String.intercalate " " fields
+        pure (cur', .error s!"{shown}: ambiguous redirect")
     let duplicate := fun (n : Nat) => do
       let source := UInt32.ofNat n
       if !(← isOpen source) then
@@ -4808,6 +4815,11 @@ def expandWordFieldsFuel (fuel : Nat) (s : ReplState) (w : SWord)
             | .param "@" "" _ =>
               for a in cur.posArgs do
                 segments := splitAndPush segments a
+            | .param name op (part :: more) =>
+              let quoted := (part :: more).all fun q => q matches .dq _ | .sq _
+              let instead := if op == ":+" || op == "+" then paramUseVal op (lookupParamVal cur name)
+                else (op == ":-" || op == "-") && !paramUseVal op (lookupParamVal cur name)
+              segments := if quoted && instead then appendToLast segments t true true else splitAndPush segments t
             | _ => segments := splitAndPush segments t
       let mut out : List String := []
       for (keepEmpty, seg) in segments.reverse do
@@ -4815,13 +4827,15 @@ def expandWordFieldsFuel (fuel : Nat) (s : ReplState) (w : SWord)
         let totalLen := parts.foldl (fun n (t, _) => n + t.length) 0
         if totalLen == 0 && !keepEmpty then
           continue
+        let plain := parts.foldl (fun acc (t, _) => acc ++ t) ""
+        let pat := (parts.foldl (fun acc (t, q) =>
+          acc ++ (if q then Leash.ShellGlob.escapeLit t else t)) "").toList
         let expanded ←
-          if cur.noglob then
-            pure [parts.foldl (fun acc (t, _) => acc ++ t) ""]
+          if cur.noglob || !(Leash.ShellGlob.hasGlobMeta pat || (cur.x.extglob && Leash.ShellGlob.hasExtOp pat)) then
+            pure [plain]
           else
-            let patStr := parts.foldl (fun acc (t, q) =>
-              acc ++ (if q then Leash.ShellGlob.escapeLit t else t)) ""
-            expandGlobPattern (workDir cur) patStr.toList cur.sandboxRoot cur.nullglob cur.dotglob cur.x.extglob cur.x.globstar
+            let found ← expandGlobPattern (workDir cur) pat cur.sandboxRoot true cur.dotglob cur.x.extglob cur.x.globstar
+            pure (if found.isEmpty && !cur.nullglob then [plain] else found)
         out := expanded.reverseAux out
       pure (cur, .ok out.reverse)
 
@@ -4878,7 +4892,7 @@ def applyRedirsFuel (fuel : Nat) (s : ReplState) (redirs : List SRedir)
   match fuel with
   | 0 => do pure (← limitHit s, .error "")
   | f + 1 =>
-    applyRedirsLoop (fun st w => expandWordToStrFuel f st w psRefOpt) (expandHeredocBodyFuel f) saved s redirs
+    applyRedirsLoop (fun st w => expandWordToStrFuel f st w psRefOpt) (fun st w => expandWordsFuel f st [w] psRefOpt) (expandHeredocBodyFuel f) saved s redirs
 
 def callFunctionFuel (fuel : Nat) (s : ReplState) (name bodySrc : String) (args : List String)
     (stdinOpt : Option String) : IO (ReplState × EvalResult) :=

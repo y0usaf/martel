@@ -208,6 +208,14 @@ def noclobberCases : List (String × String) :=
     ("noclobber option names", "set -C; echo $-; set -o | grep noclobber; set +o | grep noclobber; set +C; echo $-; set -o noclobber; echo $-; echo a > f; echo b > f; echo $?; set +o noclobber; echo b > f; echo $? $(cat f); set -Ce; echo $-; echo c > f; echo unreached"),
     ("noclobber in a subshell", "echo old > a; (set -C; echo x > a; echo $? $-); echo x > a; echo $? $(cat a); set -C; (echo y > a; echo $?; set +C; echo y > a; echo $? $-); echo z > a; echo $? $(cat a) $-; x=$(set +C; echo c > a; echo $-); echo $x $-; echo q | { echo y > a; echo $?; }") ]
 
+def ambiguousCases : List (String × String) :=
+  [ ("redirect to several words is ambiguous", "f='two words'; touch ran > $f; echo $?; for r in '>' '>>' '<' '<>' '>|' '&>' '&>>' '2>' '>&' '3>'; do eval \"echo x $r \\$f\"; echo \"$r $?\"; done; { echo x > $f; } 2>&1 | sed 's/.*: \\$f/$f/'; ls; echo x > \"$f\"; echo $?; cat 'two words'"),
+    ("redirect to no word is ambiguous", "e=; { echo x > $e; } 2>&1 | sed 's/.*: \\$e/$e/'; touch ran > $e; echo $?; touch ran > $nope; echo $?; cat < $nope; echo $?; touch ran >> $(true); echo $?; touch ran > \"$nope\"; echo $?; set --; touch ran > \"$@\"; echo $?; ls"),
+    ("redirect to a pattern", "echo a > m1.c; echo b > m2.c; echo x > m1*; echo $?; echo x > m*.c; echo $?; echo x > no*.c; echo $?; cat < m2*; cat < m*.c; echo $?; echo x > \"m*.c\"; echo $?; f='m?.c'; echo x >> $f; echo $?; set -f; echo y >> m*.c; echo $?; set +f; shopt -s nullglob; echo x > zz*; echo $?; cat m1.c 'm*.c'; ls"),
+    ("redirect to parameters, arrays and braces", "set -- 'one two'; echo x > \"$@\"; echo $?; echo x > $@; echo $?; set -- a b; echo x > \"$@\"; echo $?; echo x > \"$*\"; echo $?; a=(p q); b=(solo); echo x > ${a[@]}; echo $?; echo x > \"${a[@]}\"; echo $?; echo x > \"${a[*]}\"; echo $?; echo x > ${b[@]}; echo $?; echo x > ${a[1]}; echo $?; echo x > br{1,2}; echo $?; echo x > br{3}; echo $?; IFS=:; v=y:z; echo x > $v; echo $?; ls"),
+    ("ambiguous redirect of compound commands", "f='a b'; { echo x; } > $f; echo $?; for i in 1; do echo x; done > $f; echo $?; (echo x) > $f; echo $?; g() { echo x; }; g > $f; echo $?; : > $f; echo $?; z=1 > $f; echo $? $z; > $f; echo $?; echo x > first > $f > third; echo $?; echo x > $f || echo or; (set -e; echo x > $f; echo no); echo $?; ls"),
+    ("redirect names that stay one word", "v='c\\d'; echo x > $v; echo $? $v; echo x > ${nope:-\"d1 d2\"}; echo $?; w='w x'; echo x > ${w:+\"$w\"}; echo $?; echo x > g\\ h; echo x > i\\*; echo x > pre$nope.suf; echo x > $(echo sub); ls; cat <<< $w; cat <<< {a,b}; cat <<E\n$w *\nE\necho x > $w; echo $?") ]
+
 def loopText : String :=
   "i=0; while [ $i -lt 1000000 ]; do i=$((i+1)); done; echo \"while rc=$? i=$i\"\n\
 i=0; while [ $i -lt 150000 ]; do i=$((i+1)); done; echo \"while rc=$? i=$i\"\n\
@@ -769,7 +777,7 @@ def procSubCases : List (String × String) :=
     ("process substitution: exit trap", "trap \"head -n 1 <(yes)\" EXIT; echo a"),
     ("process substitution: exit inside", "while read a; do echo $a; exit 6; done < <(yes x)") ]
 
-def allCases : List (String × String) := cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases ++ appendCases ++ exitTrapCases ++ arithErrorCases ++ modeCases ++ timeCases ++ processCases ++ quitCases ++ nameCases ++ printfCases ++ quoteCases ++ allexportCases ++ subscriptCases ++ smallCases ++ readSignalCases ++ errexitCases ++ failedWriteCases ++ noclobberCases ++ procSubCases.map (fun (name, script) => (name, eachMode script))
+def allCases : List (String × String) := cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases ++ appendCases ++ exitTrapCases ++ arithErrorCases ++ modeCases ++ timeCases ++ processCases ++ quitCases ++ nameCases ++ printfCases ++ quoteCases ++ allexportCases ++ subscriptCases ++ smallCases ++ readSignalCases ++ errexitCases ++ failedWriteCases ++ noclobberCases ++ ambiguousCases ++ procSubCases.map (fun (name, script) => (name, eachMode script))
 
 def interruptCases : List (String × String × String) :=
   [ ("external command", "sleep @", "130"),
