@@ -59,3 +59,7 @@ lean_exe «martel-core-check» where
 @[default_target]
 lean_exe «martel-x86-selftest» where
   root := `Martel.X86SelfTest
+
+@[default_target]
+lean_exe «martel-semantics» where
+  root := `MartelSemantics

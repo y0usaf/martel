@@ -311,6 +311,27 @@ def RtIds.reserve (funcs : Array IrFunc) : RtIds × Array IrFunc := Id.run do
   }
   return (rt, fs)
 
+def runtimeNames : Array String :=
+  #["alloc", "free", "del", "inc", "dec", "allocHandle", "markPersistent", "isShared", "reset", "allocCtor",
+    "apply1", "apply2", "apply3", "apply4", "apply5", "apply6", "apply7", "apply8", "intFromI64", "natLog2",
+    "natAdd", "natSub", "natMul", "natDiv", "natMod", "natPow", "natLand", "natLor", "natXor", "natShl", "natShr",
+    "natEq", "natLe", "natLt", "intOfNat", "intNegSucc", "intAdd", "intSub", "intMul", "intEdiv", "intEmod",
+    "intNeg", "intNatAbs", "intEq", "intLe", "intLt", "uintOfNat", "uint64ToNat", "usizeRepr", "strFromBuf",
+    "strAppend", "strPush", "strEq", "strLt", "strOfList", "strToList", "strOfByteArray", "strExtract",
+    "strDecodeChar", "strNext", "strSet", "strMemcmp", "baEmpty", "baMk", "baCopySlice", "baValidateUtf8",
+    "arrEmpty", "arrMk", "arrToList", "arrPush", "arrPop", "arrSwap", "stMkRef", "stRefGet", "stRefSwap",
+    "panicCore", "dbgSleep", "ioMakeOk", "ioMakeErr", "ioErrnoErr", "ioMakeStream", "ioStreamFlush",
+    "ioStreamRead", "ioStreamWrite", "ioStreamGetline", "ioStreamPutstr", "ioStreamIstty", "ioGetStdin",
+    "ioGetStdout", "ioGetStderr", "ioHandleMk", "ioHandleRead", "ioHandleWrite", "ioHandlePutstr", "ioHandleFlush",
+    "ioCreateDir", "ioRemoveFile", "ioRealPath", "ioCurrentDir", "ioAppPath", "ioGetEnv", "ioMonoMs", "ioMonoNs",
+    "ioMetadata", "ioSymlinkMetadata", "ioReadDir", "ioProcessSpawn", "ioChildWait", "ioChildKill",
+    "ioChildTakeStdin", "ioAsTask", "ioTaskTrampoline", "ioTaskGet", "ioTaskState", "ioReadBinFileFast", "ioFgRun",
+    "ioFgCont", "memoSet", "mpzNew", "mpzNormNat", "mpzNormInt", "mpnAdd", "mpnSub", "mpnMul", "mpnDivMod",
+    "mpnCmp", "intMag", "intFromSignNat", "arrExcl", "arrUset", "arrSetBang", "mkArray", "baPush", "taskPure",
+    "taskMap", "taskBind", "mapTask", "promiseNew", "promiseResolve", "setStdin", "setStdout", "setStderr",
+    "randomBytes", "strHash", "strIsValidPos", "nameEq", "natGcd", "regionRead", "allocSlow", "freeSlow",
+    "allocCtorSlow", "arrPushSlow", "arrPopSlow", "arrSwapSlow", "arrUsetSlow", "baPushSlow"]
+
 def setFn (fs : Array IrFunc) (id : UInt32) (f : IrFunc) : Array IrFunc := arrSet fs id.toNat f
 
 structure IrBld where

@@ -1,6 +1,7 @@
 import Martel.Compat
 import Martel.Ir
 import Martel.RegAlloc
+import Martel.RegCheck
 import Martel.X86
 import Martel.Elf
 
@@ -759,9 +760,10 @@ for i in [0:stackLoads.size] do
     movMR64 (Mem.at 4 off) gprScratchA
 emitInstsLoop func alloc rc needsFp (func.insts.size + 1) 0 noSpill none fl0
 
-def emitIrFunc (fidx : Nat) (func : IrFunc) (rc : Option RtStubs)
+def emitIrFunc (fidx : Nat) (name : String) (func : IrFunc) (rc : Option RtStubs)
     (fl0 : EmitFlags) : AsmM EmitFlags := do
   let alloc := allocate rc func
+  if !checkAllocation rc func alloc then throw (rejectionMessage rc func alloc fidx name)
   let locs := alloc.locs
   let mut gprMoves : Array (Loc × UInt8) := #[]
   let mut stackLoads : Array (Loc × Int) := #[]
@@ -775,7 +777,7 @@ def emitIrFunc (fidx : Nat) (func : IrFunc) (rc : Option RtStubs)
     else
       stackLoads := stackLoads.push (dst, 16 + stackIdx * 8)
       stackIdx := stackIdx + 1
-  let needsFp := alloc.hasVecSpill || stackLoads.size > 0
+  let needsFp := alloc.needsFp func
   let a ← get
   if fidx ≥ a.funcLabels.size then throw s!"fn #{fidx} out of range"
   let start := a.base + a.code.size
@@ -994,15 +996,16 @@ def emitRtStubs (rc : RtStubs) (rcUsed : UInt64) : AsmM Unit := do
 
 def emitProgram (funcs : Array IrFunc) (order : Array Nat) (nRt : Nat) (mainId : UInt32)
     (mainPlen : UInt8) (rc : Option RtStubs) (rodata : ByteArray) (bssLen : Nat)
-    (mainStack : Nat := 0) : Except String (ByteArray × Nat × Array FuncStat) :=
+    (mainStack : Nat) (names : Array String) : Except String (ByteArray × Nat × Array FuncStat) :=
   let estCode := funcs.foldl (fun n f => n + f.insts.size * 8) 65536
   let a0 := Asm.new rtLabelCount funcs.size estCode
   let prog : AsmM (ByteArray × Nat × Array FuncStat) := do
+    if !rcKeepsVectors funcs rc then throw vectorPathMessage
     let mut fl : EmitFlags := 0
     for k in [0:order.size] do
       let idx := arrGetD order k 0
       if k < nRt then alignTo 16
-      fl ← emitIrFunc idx (arrGetD funcs idx {}) rc fl
+      fl ← emitIrFunc idx (arrGetD names idx "") (arrGetD funcs idx {}) rc fl
     emitRuntime mainId mainPlen (fl &&& 0xFFFFFF).toUInt32 mainStack
     match rc with
     | some st => if (fl >>> 24) != 0 then emitRtStubs st (fl >>> 24)

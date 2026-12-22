@@ -1516,16 +1516,97 @@ def cmdShrink (c : Cfg) (seed : Nat) : IO UInt32 := do
   IO.println s!"{((vs.getD 0 default).2).render}\n{q.render}"
   return 1
 
-def cmdCases (c : Cfg) (dir : String) : IO UInt32 := do
+def readCases (dir : String) : IO (Array String × Array (Nat × Bool × String)) := do
   let fs : Array String := ((← System.FilePath.readDir dir).map fun e => e.path.toString).qsort (fun a b => decide (a < b))
   let mut ps := #[]
   for f in fs do
     let k := ps.size
     ps := ps.push (k, f.endsWith "IO.lean", s!"namespace P{k}\n{← IO.FS.readFile f}\nend P{k}\n")
+  return (fs, ps)
+
+def cmdCases (c : Cfg) (dir : String) : IO UInt32 := do
+  let (fs, ps) ← readCases dir
   let vs ← runSet c s!"{c.work}/cases" 40 ps
   for (k, v) in vs do IO.println s!"{((fs.getD k "").splitOn "/").getLastD ""}: {v.render}"
   IO.println (tally vs)
   return if vs.all (·.2 == .same) then 0 else 1
+
+def semanticsStep : String :=
+  "sem=$1; shift; for k in \"$@\"; do for b in virtual allocated; do
+  d=r/$b.$k; rm -rf $d; mkdir -p $d; if [ $b = allocated ]; then m=--allocated; else m=; fi
+  ( ulimit -v 12000000; ulimit -c 0
+    printf 'line one\\nzwei é\\n\\nlast' | timeout -k 1 120 \"$sem\" B.lir $m $SEMFLAGS --env \"PATH=$PATH\" --env LC_ALL=C.UTF-8 --env LEAN_BACKTRACE=0 --env LEAN_NUM_THREADS=2 --env DT_KEEP=kept --env DT_EMPTY= -- $k >$d/out 2>$d/err; echo ${PIPESTATUS[1]} >$d/rc ) 2>/dev/null
+  done; done"
+
+def repeatsTail (long short : ByteArray) (extra : Nat) : Bool := Id.run do
+  if long == short then return true
+  if extra == 0 || long.size < short.size || (long.size - short.size) % extra != 0 then return false
+  let period := (long.size - short.size) / extra
+  if period > short.size || long.extract 0 short.size != short then return false
+  for i in [short.size:long.size] do
+    if long[i]! != long[i - period]! then return false
+  return true
+
+def splitRss (err : String) : String × Nat :=
+  match (err.splitOn "DTRSS ") with
+  | [a, b] => (a, (((b.splitOn "\n").headD "").splitOn " ").getLastD "" |>.toNat!)
+  | _ => (err, 0)
+
+def judgeSemantics (dir : String) (k : Nat) (mode : String) : IO Verdict := do
+  let rd (b f : String) := IO.FS.readBinFile s!"{dir}/r/{b}.{k}/{f}"
+  let rc (b : String) : IO Nat := return ((safeText (← rd b "rc")).trimAscii.toString.toNat?).getD 999
+  let (r1, r2) := (← rc "martel", ← rc mode)
+  let e2 := safeText (← rd mode "err")
+  if r1 == 124 || r1 == 137 then return .excluded s!"compiled program exit {r1}"
+  if r2 == 120 then return .unsupported (clip (((e2.splitOn "semantics: ").getLastD "").trimAscii.toString))
+  if r2 == 124 || r2 == 137 then return .excluded s!"{mode} run hit the time limit"
+  if r1 != r2 then return .bad "exit" s!"martel {r1} {mode} {r2} {(e2.takeEnd 400).toString}"
+  let (o1, o2) := (← rd "martel" "out", ← rd mode "out")
+  if o1 != o2 then return .bad "stdout" s!"{mode} {firstDiff o1 o2}"
+  let (a1, n1) := splitRss (safeText (← rd "martel" "err"))
+  let (a2, n2) := splitRss e2
+  unless repeatsTail a1.toUTF8 a2.toUTF8 (n1 - n2) do return .bad "stderr" s!"{mode} {firstDiff a1.toUTF8 a2.toUTF8}"
+  return .same
+
+def runSemantics (c : Cfg) (sem dir : String) : Nat → Array (Nat × Bool × String) → IO (Array (Nat × Verdict))
+  | 0, ps => return ps.map fun (k, _) => (k, .invalid "retries exhausted")
+  | f + 1, ps => do
+    if ps.isEmpty then return #[]
+    IO.FS.createDirAll dir
+    IO.FS.writeFile s!"{dir}/B.lean" (renderFile ps)
+    let l ← shell dir leanStep
+    if l.exitCode != 0 then
+      let bad := (badPrograms (renderFile ps) (← IO.FS.readFile s!"{dir}/lean.log")).filter fun k => ps.any (·.1 == k)
+      if bad.isEmpty then return ps.map fun (k, _) => (k, .invalid "rejected by lean")
+      return (bad.map fun k => (k, Verdict.invalid "rejected by lean")).toArray ++
+        (← runSemantics c sem dir f (ps.filter fun p => !bad.contains p.1))
+    let m ← shell dir martelStep (#[c.exporter, c.martel] ++ c.flags)
+    if m.exitCode != 0 then
+      if ps.size == 1 then return ps.map fun (k, _) => (k, .unsupported "does not build with martel")
+      let h := ps.size / 2
+      return (← runSemantics c sem dir f (ps.extract 0 h)) ++ (← runSemantics c sem dir f (ps.extract h ps.size))
+    let ks := ps.map fun p => toString p.1
+    let _ ← shell dir (runStep.replace "in stock martel;" "in martel;") ks
+    let _ ← shell dir (semanticsStep.replace "$SEMFLAGS" (" ".intercalate c.flags.toList)) (#[sem] ++ ks)
+    ps.mapM fun (k, _) => do
+      match ← judgeSemantics dir k "virtual" with
+      | .same => return (k, ← judgeSemantics dir k "allocated")
+      | v => return (k, v)
+
+def cmdSemantics (c : Cfg) (sem : String) (groups : Array (String × Array (Nat × Bool × String))) : IO UInt32 := do
+  let all ← IO.mkRef #[]
+  let out ← IO.getStdout
+  let job (name : String) (ps : Array (Nat × Bool × String)) : IO Unit := do
+    let vs ← runSemantics c sem s!"{c.work}/{name}" 40 ps
+    for (k, v) in vs do
+      unless v == .same do out.putStr s!"{name} {k} {v.render}\n"
+    all.modify (· ++ vs)
+    unless c.keep || vs.any (·.2 matches .bad ..) do IO.FS.removeDirAll s!"{c.work}/{name}"
+    out.flush
+  runPool c.jobs (groups.map fun (name, ps) => job name ps)
+  let vs ← all.get
+  IO.println s!"semantics: {tally vs}"
+  return if vs.any (·.2 matches .bad ..) then 1 else 0
 
 def memorySource : String := "def grow (n : Nat) : IO Nat := do
   let mut xs : List Nat := []
@@ -1633,8 +1714,13 @@ def main (args : List String) : IO UInt32 := do
     | ["shrink", k] => DiffTest.cmdShrink c k.toNat!
     | ["probe"] => DiffTest.cmdProbe c
     | ["recheck"] => DiffTest.cmdRecheck c
+    | ["semantics", sem, lo, hi] =>
+      let (lo, hi) := (lo.toNat!, hi.toNat!)
+      let batch (b : Nat) := let a := lo + b * c.batch; (s!"sem{a}", ((List.range (min c.batch (hi - a))).map fun i => DiffTest.progOf (a + i)).toArray)
+      DiffTest.cmdSemantics c sem ((Array.range ((hi - lo + c.batch - 1) / c.batch)).map batch)
+    | ["semantics", sem, d] => return ← DiffTest.cmdSemantics c sem #[("semcases", (← DiffTest.readCases d).2)]
     | ["memory"] => DiffTest.cmdMemory c
     | ["cases", d] => DiffTest.cmdCases c d
     | _ =>
-      IO.eprintln "usage: DiffTest [--martel P] [--export P] [--work D] [--jobs N] [--batch N] [--no-opt] [--no-avx512] [--keep] run LO HI | recheck | ops | show SEED | shrink SEED | probe | memory | cases DIR"
+      IO.eprintln "usage: DiffTest [--martel P] [--export P] [--work D] [--jobs N] [--batch N] [--no-opt] [--no-avx512] [--keep] run LO HI | recheck | ops | show SEED | shrink SEED | probe | memory | cases DIR | semantics BIN (LO HI | DIR)"
       return 2

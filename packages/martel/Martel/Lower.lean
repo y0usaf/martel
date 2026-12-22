@@ -1167,7 +1167,9 @@ def lowerModule (mod0 : Module) (opts : CompileOpts := {}) : Except String Lower
   pure {
     funcs, rodata := ro.bytes.toByteArray, bssLen, mainId,
     rtStubsVal := rtStubs rt, order := lay.order.filter (arrGetD live · false), nRt
-    names := fnIds.fold (fun a k v => arrSet a v.toNat k) (arrReplicate funcs.size "")
+    names := fnIds.fold (fun a k v => arrSet a v.toNat k)
+      ((arrZipIdx runtimeNames).foldl (fun a (n, i) => arrSet a i s!"runtime {n}")
+        (arrSet (arrReplicate funcs.size "") mainId.toNat "runtime main"))
     mainStack := if shellJobctl then shellStackBytes else 0
   }
 

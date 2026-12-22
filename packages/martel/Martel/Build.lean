@@ -514,7 +514,7 @@ def compileLirAuto (lirPath outPath : String) (entry : Option String := none) : 
     match Martel.LeanIr.lowerModule m opts with
     | .error e => return .error s!"lower {lirPath}: {e}"
     | .ok lm =>
-      match Martel.Emit.emitProgram lm.funcs lm.order lm.nRt lm.mainId 3 (some lm.rtStubsVal) lm.rodata lm.bssLen lm.mainStack with
+      match Martel.Emit.emitProgram lm.funcs lm.order lm.nRt lm.mainId 3 (some lm.rtStubsVal) lm.rodata lm.bssLen lm.mainStack lm.names with
       | .error e => return .error s!"emit {lirPath}: {e}"
       | .ok (code, entryOff, _) =>
         ensureParentDir outPath
