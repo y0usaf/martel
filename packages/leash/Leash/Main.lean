@@ -92,9 +92,16 @@ def makeInitState (sandboxOpt : Option String) : IO (Except String ReplState) :=
   match normSandbox with
   | .error e => pure (.error e)
   | .ok root =>
+    let named := (lookupAssoc "PWD" initEnv).getD ""
+    let same ← if named == normCwd then pure true
+      else if !named.startsWith "/" then pure false
+      else try pure ((← IO.FS.realPath named).toString == normCwd) catch _ => pure false
+    let env := if same || found.isNone then initEnv else setAssoc "PWD" normCwd initEnv
     pure (.ok {
       cwd := normCwd
-      env := initEnv
+      env := env
+      funcs := env.filterMap (fun (k, v) =>
+        if k.startsWith "BASH_FUNC_" && k.endsWith "%%" && v.startsWith "() {" then some (((k.drop 10).dropEnd 2).toString, (v.drop 3).toString) else none)
       vars := []
       history := {}
       sandboxRoot := root
@@ -191,13 +198,23 @@ def runReplLoop (initState : ReplState) : IO UInt32 := do
   let mut buf := ""
   repeat
     state := (← reapZombies).foldl noteStatus state
-    let (bytes, newline) ← readDelim 0 10
+    let mask := if state.x.session == .none then 0 else wakeMask state
+    let (bytes, newline) ← readDelim 0 10 mask
     let line := decode bytes ++ (if newline then "\n" else "")
-    if state.x.session != .none && (← takeSignal state.x.sigMask).isSome then
+    if state.x.session != .none && (← takeSignal (signalBit 2)).isSome then
       let (nextState, res) ← promptInterrupted state
       state := nextState
       let _ ← emitExit res
       buf := ""
+    if mask != 0 && (← pendingSignal mask).isSome then
+      let (nextState, res) ← settlePrompt state
+      state := nextState
+      if res.shouldExit then
+        last := res
+        break
+      let _ ← emitExit res
+      buf := buf ++ line
+      continue
     if line.isEmpty then
       if !buf.trimAscii.toString.isEmpty then
         let (nextState, res) ← evalInputDirect state buf
@@ -598,13 +615,21 @@ def runInteractive (init : ReplState) (cliTheme : Option String) (cliSymbols : O
     let tail := rcOut ++ preOut
     let hk := { editHooksFor stRef st topFn (rpOpt.getD "") with
       head := if first then shown ++ preOut else ""
-      reHead := startupHead cfg.bannerMode t stRef tail }
+      reHead := startupHead cfg.bannerMode t stRef tail
+      wake := wakeMask st
+      drop := dropMask st }
     let lineOpt ← Leash.Tty.readLineInteractive t p2 st.env interactiveHist st.cwd width osc cfg.aliases cfg.completions hk
     first := false
     st := (← reapZombies).foldl noteStatus (← stRef.get)
     match lineOpt with
     | none => break
     | some line =>
+      if line == Leash.Tty.signalMark then
+        let (st', res) ← settlePrompt st
+        st := st'
+        out (printable (res.stdout ++ res.stderr))
+        if res.shouldExit then return ← finishRepl st res
+        continue
       if line == Leash.Tty.interruptMark then
         let (st', res) ← promptInterrupted st
         st := st'
@@ -670,6 +695,9 @@ structure CliOpts where
   sandbox : Option String := none
   cmd : Option String := none
   scriptFile : Option String := none
+  allexportFlag : Bool := false
+  arg0 : Option String := none
+  stdinArgs : Bool := false
   posArgs : List String := []
   showHelp : Bool := false
   showVersion : Bool := false
@@ -685,7 +713,8 @@ def parseShortFlags (cs : List Char) (opts : CliOpts) : Option (CliOpts × Bool)
       match ch with
       | 'l' => some ({ o with loginMode := true }, needCmd)
       | 'i' => some ({ o with forceInteractive := true }, needCmd)
-      | 's' => some (o, needCmd)
+      | 's' => some ({ o with stdinArgs := true }, needCmd)
+      | 'a' => some ({ o with allexportFlag := true }, needCmd)
       | 'e' => some ({ o with errexitFlag := true }, needCmd)
       | 'u' => some ({ o with nounsetFlag := true }, needCmd)
       | 'c' => some (o, true)
@@ -719,7 +748,7 @@ def parseArgs : List String → CliOpts → Except String CliOpts
     | none => .error s!"invalid demo theme: {th} (expected mono-surge|obsidian-tint|ink-ribbon|phosphor-glass|cryo-lattice|dark|light)"
   | "--demo" :: [], opts => .ok { opts with demo := some "mono-surge" }
   | "--" :: [], opts => .ok opts
-  | "--" :: file :: rest, opts => .ok { opts with scriptFile := some file, posArgs := rest }
+  | "--" :: file :: rest, opts => .ok (if opts.stdinArgs then { opts with posArgs := file :: rest } else { opts with scriptFile := some file, posArgs := rest })
   | flag :: rest, opts =>
     match flag.toList with
     | '-' :: ch1 :: chRest =>
@@ -731,16 +760,9 @@ def parseArgs : List String → CliOpts → Except String CliOpts
           match rest with
           | [] => .error "missing command after -c"
           | c :: [] => .ok { opts' with cmd := some c }
-          | c :: _arg0 :: pArgs => .ok { opts' with cmd := some c, posArgs := pArgs }
+          | c :: arg0 :: pArgs => .ok { opts' with cmd := some c, arg0 := some arg0, posArgs := pArgs }
         | some (opts', false) => parseArgs rest opts'
-    | _ => .ok { opts with scriptFile := some flag, posArgs := rest }
-
-def isLoginArgv0 : IO Bool := do
-  try
-    let bs ← IO.FS.readBinFile "/proc/self/cmdline"
-    pure (bs.size > 0 && bs[0]! == 45)
-  catch _ =>
-    pure false
+    | _ => .ok (if opts.stdinArgs then { opts with posArgs := flag :: rest } else { opts with scriptFile := some flag, posArgs := rest })
 
 def sourceEtcProfile (st : ReplState) : IO ReplState := do
   try
@@ -764,22 +786,23 @@ theorem parseArgs_lc_bundle :
 theorem parseArgs_c_with_posargs :
     (parseArgs ["-c", "echo $1", "sh", "hi"] {}).map (fun o => (o.cmd, o.posArgs)) = .ok (some "echo $1", ["hi"]) := rfl
 
-def rawArgs (args : List String) : IO (List String) := do
+def rawArgs (args : List String) : IO (String × List String) := do
   try
     let bytes ← IO.FS.readBinFile "/proc/self/cmdline"
-    if (String.fromUTF8? bytes).isSome then return args
+    let name := decode (bytes.extract 0 ((bytes.findIdx? (· == 0)).getD bytes.size))
+    if (String.fromUTF8? bytes).isSome then return (name, args)
     let mut parts : List String := []
     let mut start := 0
     for i in [0:bytes.size] do
       if bytes.get! i == 0 then
         parts := decode (bytes.extract start i) :: parts
         start := i + 1
-    pure (parts.take args.length).reverse
+    pure (name, (parts.take args.length).reverse)
   catch _ =>
-    pure args
+    pure ("leash", args)
 
 def main (argv : List String) : IO UInt32 := do
-  let args ← rawArgs argv
+  let (invoked, args) ← rawArgs argv
   defaultSigpipe
   let stderr ← IO.getStderr
   let stdout ← IO.getStdout
@@ -796,16 +819,23 @@ def main (argv : List String) : IO UInt32 := do
       return 0
     if opts.validateMode then
       return ← runValidate
+    let quitOff := !(← ignoredAtStart 3)
+    if quitOff then
+      let _ ← Posix.signal 3 1
     match ← makeInitState opts.sandbox with
     | .error e =>
       stderr.putStr s!"leash: {e}\n"
       pure 2
     | .ok initState0 =>
-      let isLogin := opts.loginMode || (← isLoginArgv0)
+      let isLogin := opts.loginMode || invoked.startsWith "-"
       let initState1 := { initState0 with
         errexit := opts.errexitFlag
         nounset := opts.nounsetFlag
-        posArgs := opts.posArgs }
+        posArgs := opts.posArgs
+        x.arg0 := (opts.arg0 <|> opts.scriptFile).getD invoked
+        x.allexport := opts.allexportFlag
+        x.inputFlag := if opts.cmd.isSome then "c" else if opts.scriptFile.isSome then "" else "s"
+        x.quitOff := quitOff }
       let initState ← if isLogin && !opts.jsonMode && !opts.replMode then
           sourceEtcProfile initState1
         else
