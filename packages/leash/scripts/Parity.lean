@@ -235,6 +235,12 @@ def umaskCases : List (String × String) :=
     ("umask from the parent", "for u in 077 002 0 027; do (umask $u; /proc/$$/exe -c 'umask; umask -S; echo > in; stat -c %a in; rm in; touch in; stat -c %a in; rm in; (umask 011; echo > in); stat -c %a in; rm in; umask; sh -c umask'); done"),
     ("umask of programs", "umask 027; sh -c umask; touch a; X=$(printf 'q\\377') touch b; touch \"$(printf 'c\\377')\"; mkdir d; (umask 0; sh -c umask; touch e); echo > g; umask 0777; echo > h; umask 022; stat -c %a *; rm -f c*; (umask 077; exec sh -c 'umask; touch f; stat -c %a f')") ]
 
+def argCases : List (String × String) :=
+  [ ("a list with a required or assigning operator keeps every element", "s() { printf \"%s:\" $#; printf \"[%s]\" \"$@\"; echo; }; set -- 'a b' c; s \"${@:?no}\"; s \"${@?no}\"; s \"${@=no}\"; s \"${@:=no}\"; a=('p q' r); s \"${a[@]:?no}\"; s \"${a[@]?no}\"; s \"${a[@]=no}\"; s \"${a[@]:=no}\"; s x\"${@:?no}\"y"),
+    ("quotes in a default inside a pattern", "s() { printf \"[%s]\" \"$@\"; echo; }; y=ab; u=; s \"${y##${u:-'a*'}}\"; s \"${y#${u:-'a*'}}\"; s \"${y%%${u:-'a*'}}\"; s \"${y%${u:-'a*'}}\"; [[ $y == ${u:-'a*'} ]]; echo $?; [[ $y == ${u:-\"a*\"} ]]; echo $?; case $y in ${u:-'a*'}) echo yes;; *) echo no;; esac; case $y in ${u:-\"a*\"}) echo yes;; *) echo no;; esac"),
+    ("a name that cannot be assigned fails", "set --; (printf '[%s]' \"${@:=x}\"); echo $?; (printf '[%s]' \"${@=x}\"); echo $?; (printf '[%s]' \"${1:=x}\"); echo $?; (printf '[%s]' \"${1=x}\"); echo $?; a=(); (printf '[%s]' \"${a[@]:=x}\"); echo $?"),
+    ("lists next to quotes and an unusual IFS", "s() { printf \"%s:\" $#; printf \"[%s]\" \"$@\"; echo; }; e=; set --; s \"${e/x/y}$@\"; v='a '; s \"\"$v${e+\"\"}; set -- 'a b' c; unset u; IFS=:; s ${u:-$@}; s ${u:-\"$@\"}; IFS=; s ${u:-$@}") ]
+
 def wordCases : List (String × String) :=
   [ ("alternative with all parameters", "s() { printf \"%s:\" $#; printf \"[%s]\" \"$@\"; echo; }; set -- 1 2 3; s ${1+\"$@\"}; s ${1:+\"$@\"}; s ${x-\"$@\"}; set -- 'a b' c; s ${1+\"$@\"}; s ${1+\"$@\"}z; s ${1+\"$*\"}; s \"${1+$@}\"; set --; s ${1+\"$@\"}; s ${@+\"$@\"}"),
     ("alternative with all elements", "s() { printf \"%s:\" $#; printf \"[%s]\" \"$@\"; echo; }; a=('p q' r); s ${a+\"${a[@]}\"}; s ${a[@]+\"${a[@]}\"}; for i in ${a+\"${a[@]}\"}; do echo \"<$i>\"; done; e=(); s ${e[@]+\"${e[@]}\"}; s \"${e[@]-}\"; s \"${e[@]+x}\"; s \"${e[@]:-n o}\""),
@@ -1020,7 +1026,7 @@ def scriptCases : List (String × String) :=
     ("read: a separator at the end of the last field", "for t in x:y: x:: x:y:z: 'x: y :' x: x::y: y; do IFS=: read a b <<< \"$t\"; IFS=: read c <<< \"$t\"; echo \"[$a][$b][$c]\"; done; IFS=': ' read a b <<< 'x y : '; echo \"[$b]\"; IFS=: read -r a b <<< 'x:y\\:'; echo \"[$b]\"; read a b <<< '  p  q  r  '; echo \"[$b]\""),
     ("set and wc: layout", "x='a b' y=c; set | grep '^[xy]='; printf 'a b\\nc\\n' > f; wc f; wc -lw f; wc -l f") ]
 
-def allCases : List (String × String) := cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases ++ appendCases ++ exitTrapCases ++ arithErrorCases ++ modeCases ++ timeCases ++ processCases ++ quitCases ++ nameCases ++ printfCases ++ quoteCases ++ allexportCases ++ subscriptCases ++ keptCases ++ smallCases ++ readSignalCases ++ errexitCases ++ failedWriteCases ++ orderCases ++ noclobberCases ++ ambiguousCases ++ umaskCases ++ wordCases ++ procSubCases.map (fun (name, script) => (name, eachMode script)) ++ operatorCases ++ wholeTextCases ++ aliasCases ++ placeCases ++ refusedCases ++ scriptCases
+def allCases : List (String × String) := argCases ++ cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases ++ appendCases ++ exitTrapCases ++ arithErrorCases ++ modeCases ++ timeCases ++ processCases ++ quitCases ++ nameCases ++ printfCases ++ quoteCases ++ allexportCases ++ subscriptCases ++ keptCases ++ smallCases ++ readSignalCases ++ errexitCases ++ failedWriteCases ++ orderCases ++ noclobberCases ++ ambiguousCases ++ umaskCases ++ wordCases ++ procSubCases.map (fun (name, script) => (name, eachMode script)) ++ operatorCases ++ wholeTextCases ++ aliasCases ++ placeCases ++ refusedCases ++ scriptCases
 
 def interruptCases : List (String × String × String) :=
   [ ("external command", "sleep @", "130"),
