@@ -40,7 +40,7 @@ def judge (lang : String) (hot : Hots (specOf lang)) (dry : Bool) (alter : Optio
   else
     let rw := ns.1.map toRw
     let box := containers lang d
-    let c := stripSrc d (Protected lang d) (fun _ => guard lang d) rw box.1.toList
+    let c := stripSrc d (Protected lang d) marked (fun _ => guard lang d) rw box.1.toList
     have hc : Cleaned lang d c.1 := by
       obtain ⟨cs, h⟩ := c.2
       exact ⟨ns.1, cs, ns.2, h⟩

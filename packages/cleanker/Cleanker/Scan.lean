@@ -124,17 +124,30 @@ def Protected (lang : String) (d : ByteArray) (t : Nat) : Prop :=
   (∃ r ∈ regions lang d, Within r t ∧ Read.InString r.1 (d.extract r.2.1 r.2.2) (t - r.2.1)) ∨
     ((¬ ∃ r ∈ regions lang d, Within r t) ∧ Read.InString (specOf lang) d t)
 
+abbrev Masks := ByteArray × List (Nat × Nat × ByteArray)
+
+def insideOf : List (Nat × Nat × ByteArray) → Nat → Option Bool
+  | [], _ => none
+  | (a, z, m) :: ms, t => if a ≤ t ∧ t < z then some (byte m (t - a) == 1 || insideOf ms t == some true) else insideOf ms t
+
+def marked (m : Masks) (t : Nat) : Bool := (insideOf m.2 t).getD (byte m.1 t == 1)
+
+theorem marked_iff {m : Masks} {t : Nat} : marked m t = true ↔ insideOf m.2 t = some true ∨ (insideOf m.2 t = none ∧ byte m.1 t = 1) := by
+  unfold marked
+  cases insideOf m.2 t <;> simp
+
 def inner (d : ByteArray) (rs : List (Spec × Nat × Nat)) :
-    {f : Nat → Option Bool // ∀ t, (f t = none ↔ ¬ ∃ r ∈ rs, Within r t) ∧
-      (f t = some true ↔ ∃ r ∈ rs, Within r t ∧ Read.InString r.1 (d.extract r.2.1 r.2.2) (t - r.2.1))} :=
+    {ms : List (Nat × Nat × ByteArray) // ∀ t, (insideOf ms t = none ↔ ¬ ∃ r ∈ rs, Within r t) ∧
+      (insideOf ms t = some true ↔ ∃ r ∈ rs, Within r t ∧ Read.InString r.1 (d.extract r.2.1 r.2.2) (t - r.2.1))} :=
   match rs with
-  | [] => ⟨fun _ => none, fun t => by simp⟩
+  | [] => ⟨[], fun t => by simp [insideOf]⟩
   | r :: rs =>
     let m := Read.strings r.1 (d.extract r.2.1 r.2.2)
-    let f := inner d rs
-    ⟨fun t => if r.2.1 ≤ t ∧ t < r.2.2 then some (byte m.1 (t - r.2.1) == 1 || f.1 t == some true) else f.1 t, fun t => by
+    let ms := inner d rs
+    ⟨(r.2.1, r.2.2, m.1) :: ms.1, fun t => by
       have h1 := m.2 (t - r.2.1)
-      have h2 := f.2 t
+      have h2 := ms.2 t
+      unfold insideOf
       by_cases h : r.2.1 ≤ t ∧ t < r.2.2
       · have h3 : Within r t := h
         simp only [ite_eq_left h, List.mem_cons, exists_eq_or_imp, h3, ← h1, ← h2.2]
@@ -143,15 +156,11 @@ def inner (d : ByteArray) (rs : List (Spec × Nat × Nat)) :
         simp only [ite_eq_right h, List.mem_cons, exists_eq_or_imp, h3, false_or, false_and]
         exact h2⟩
 
-def guard (lang : String) (d : ByteArray) : {G : Nat → Bool // ∀ t, G t = true ↔ Protected lang d t} :=
+def guard (lang : String) (d : ByteArray) : {m : Masks // ∀ t, marked m t = true ↔ Protected lang d t} :=
   let m := Read.strings (specOf lang) d
-  let f := inner d (regions lang d)
-  ⟨fun t => (f.1 t).getD (byte m.1 t == 1), fun t => by
-    have h1 := m.2 t
-    have h2 := f.2 t
-    show _ ↔ _ ∨ _
-    rw [← h1, ← h2.2, ← h2.1]
-    cases h : f.1 t <;> simp [h]⟩
+  let ms := inner d (regions lang d)
+  ⟨(m.1, ms.1), fun t => by
+    rw [marked_iff, (ms.2 t).1, (ms.2 t).2, m.2 t]; rfl⟩
 
 def isIdentB (b : UInt8) : Bool := Core.isIdent b || b == 36
 

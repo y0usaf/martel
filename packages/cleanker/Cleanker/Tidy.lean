@@ -206,16 +206,16 @@ def joined (size : Nat) (ts : List ByteArray) : {r : ByteArray // r.data.toList 
     let r := joinFrom ts (ByteArray.emptyWithCapacity size ++ t)
     ⟨r.1, by rw [r.2, List.map_cons, joinLines_cons]; simp only [ByteArray.data_append, Array.toList_append]; rfl⟩
 
-def tidy (d : ByteArray) (P : Nat → Prop) (guard : Unit → {G : Nat → Bool // ∀ t, G t = true ↔ P t}) (cs : List Cut) (hf : Fits d 0 cs) :
-    {new // Tidied d P cs new} :=
+def tidy {α : Type} (d : ByteArray) (P : Nat → Prop) (says : α → Nat → Bool) (guard : Unit → {a : α // ∀ t, says a t = true ↔ P t})
+    (cs : List Cut) (hf : Fits d 0 cs) : {new // Tidied d P cs new} :=
   match cs with
   | [] => ⟨d, .inl ⟨rfl, rfl⟩⟩
   | c :: rest =>
-    let G := guard ()
-    let ls := lines d G.1 0 0 (c :: rest) hf false false false #[]
+    let a := guard ()
+    let ls := lines d (says a.1) 0 0 (c :: rest) hf false false false #[]
     let r := joined d.size ls.1.toList
     ⟨r.1, .inr ⟨by simp, by
       obtain ⟨ts, h1, h2⟩ := ls.2
-      exact ⟨G.1, ts, G.2, h1, by rw [r.2, h2]; simp⟩⟩⟩
+      exact ⟨says a.1, ts, a.2, h1, by rw [r.2, h2]; simp⟩⟩⟩
 
 end Cleanker.Read

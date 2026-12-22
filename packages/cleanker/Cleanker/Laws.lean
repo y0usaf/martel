@@ -391,6 +391,15 @@ theorem fits_after {d cs} : ∀ {p}, Fits d p cs → ∀ c ∈ cs, p < c.e := by
     · omega
     · have := ih hf.2.2.2 c h; omega
 
+theorem fits_wide {d cs} : ∀ {p}, Fits d p cs → ∀ c ∈ cs, c.s < c.e := by
+  induction cs with
+  | nil => intro _ _ c h; cases h
+  | cons x cs ih =>
+    intro p hf c h
+    rcases List.mem_cons.mp h with rfl | h
+    · exact hf.2.1
+    · exact ih hf.2.2.2 c h
+
 theorem run_kept {d P p cs t a z} (h : Kept d P p cs t) (hf : Fits d p cs) (h1 : p ≤ a) (h2 : a < z) (h3 : z ≤ d.size)
     (h4 : ∀ x, a ≤ x → x < z → P x) (h5 : ∀ c ∈ cs, c.e ≤ a ∨ z ≤ c.s) :
     ∃ front back later, t = front ++ slice d a z ++ back ∧ (∀ c ∈ later, c ∈ cs) ∧ Fits d z later ∧ Kept d P z later back := by
@@ -648,29 +657,51 @@ theorem apart {L d i m ps} (h : Reads L d i m ps) : ∀ p ∈ ps, ∀ q ∈ ps, 
     · exact .inr (.inr (reads_inside h4 p hp).1)
     · exact ih p hp q hq
 
-theorem each_string_is_kept {lang d new ps p} (hl : Plain lang) (h : Cleaned lang d new) (hp : Reading (specOf lang) d ps) (hm : p ∈ ps)
-    (hk : p.kind = .lit) : ∃ front back cs later, CutsAre d ((comments ps).filter (removable d)) cs ∧ (∀ c ∈ later, c ∈ cs) ∧ Fits d p.stop later ∧
-      new.data.toList = front ++ slice d p.start p.stop ++ back ∧ visible back = visible (without d p.stop later) := by
-  obtain ⟨ns, cs, ⟨qs, h1, rfl⟩, h2, h3⟩ := strings_are_kept h
-  cases reading_unique _ _ _ _ hp h1
-  have hm' : ¬ mixed lang := fun hh => hh.elim hl.1 hl.2.1
+theorem protected_run_is_kept {lang d new a z} (hl : Plain lang) (h : Cleaned lang d new) (h1 : a < z) (h2 : z ≤ d.size)
+    (h3 : ∀ t, a ≤ t → t < z → Protected lang d t) : ∃ ps front back cs later, Reading (specOf lang) d ps ∧
+      CutsAre d ((comments ps).filter (removable d)) cs ∧ (∀ c ∈ later, c ∈ cs) ∧ Fits d z later ∧
+      new.data.toList = front ++ slice d a z ++ back ∧ visible back = visible (without d z later) := by
+  obtain ⟨ns, cs, ⟨ps, g1, rfl⟩, g2, g3⟩ := strings_are_kept h
+  have hm : ¬ mixed lang := fun hh => hh.elim hl.1 hl.2.1
   have hb : (containers lang d).1.toList = [] := by rw [containers, ite_eq_right hl.2.2]
   have hr : regions lang d = [] := by rw [regions, ite_eq_right hl.1]
-  rw [ite_eq_right hm', hb, List.map_map] at h2
-  have hc := picks_exact h2 (reads_ordered h1)
-  have hi := reads_inside h1 p hm
-  have hf := picks_fit h2
-  obtain ⟨front, back, later, k1, k2, k3, k4⟩ := run_kept h3 hf (Nat.zero_le _) hi.2.1 hi.2.2
-    (fun x h4 h5 => .inr ⟨by rw [hr]; exact (fun ⟨_, h, _⟩ => nomatch h), ps, h1, p, hm, hk, h4, h5⟩) fun c h4 => by
-      obtain ⟨-, x, h5, h6, h7⟩ := hc.2 c h4
-      obtain ⟨q, h8, rfl⟩ := List.mem_map.mp (List.mem_filter.mp h5).1
-      have h9 := List.mem_filter.mp h8
-      have := h7.2.1
-      rcases apart h1 p hm q h9.1 with e | e | e
-      · subst e; have := of_decide_eq_true h9.2; rw [hk] at this; cases this
-      · exact .inr (by simp only at h6; omega)
-      · exact .inl (by simp only at this; omega)
-  exact ⟨front, back, cs, later, hc, k2, k3, k1, kept_text k4 k3⟩
+  rw [ite_eq_right hm, hb, List.map_map] at g2
+  have hc := picks_exact g2 (reads_ordered g1)
+  have clear : ∀ c ∈ cs, ∀ t, c.s ≤ t → t < c.e → ¬ (a ≤ t ∧ t < z) := by
+    intro c h4 t h5 h6 h7
+    obtain ⟨-, x, h8, h9, h10⟩ := hc.2 c h4
+    obtain ⟨q, h11, rfl⟩ := List.mem_map.mp (List.mem_filter.mp h8).1
+    have h12 := List.mem_filter.mp h11
+    have := h10.2.1
+    rcases h3 t h7.1 h7.2 with ⟨r, h, -⟩ | ⟨-, qs, h13, p, h14, h15, h16, h17⟩
+    · rw [hr] at h; cases h
+    · cases reading_unique _ _ _ _ g1 h13
+      simp only at h9 this
+      rcases apart g1 p h14 q h12.1 with e | e | e
+      · subst e; have := of_decide_eq_true h12.2; rw [h15] at this; cases this
+      · omega
+      · omega
+  have hf := picks_fit g2
+  obtain ⟨front, back, later, k1, k2, k3, k4⟩ := run_kept g3 hf (Nat.zero_le _) h1 h2 h3 fun c h4 => by
+    have h5 := clear c h4 c.s (Nat.le_refl _)
+    have h6 := clear c h4 a
+    have := fits_wide hf c h4
+    omega
+  exact ⟨ps, front, back, cs, later, g1, hc, k2, k3, k1, kept_text k4 k3⟩
+
+theorem each_string_is_kept {lang d new ps p} (hl : Plain lang) (h : Cleaned lang d new) (hp : Reading (specOf lang) d ps) (hm : p ∈ ps)
+    (hk : p.kind = .lit) : ∃ front back cs later, CutsAre d ((comments ps).filter (removable d)) cs ∧ (∀ c ∈ later, c ∈ cs) ∧
+      Fits d p.stop later ∧ new.data.toList = front ++ slice d p.start p.stop ++ back ∧ visible back = visible (without d p.stop later) := by
+  have hi := reads_inside hp p hm
+  obtain ⟨qs, front, back, cs, later, h1, h2⟩ := protected_run_is_kept hl h hi.2.1 hi.2.2 fun t h4 h5 =>
+    .inr ⟨by rw [regions, ite_eq_right hl.1]; exact (fun ⟨_, h, _⟩ => nomatch h), ps, hp, p, hm, hk, h4, h5⟩
+  cases reading_unique _ _ _ _ hp h1
+  exact ⟨front, back, cs, later, h2⟩
+
+theorem changing_a_string_fails {lang d new a z} (hl : Plain lang) (h1 : a < z) (h2 : z ≤ d.size)
+    (h3 : ∀ t, a ≤ t → t < z → Protected lang d t) (h4 : ¬ slice d a z <:+: new.data.toList) : ¬ Cleaned lang d new := fun h => by
+  obtain ⟨_, front, back, _, _, _, _, _, _, h5, _⟩ := protected_run_is_kept hl h h1 h2 h3
+  exact h4 ⟨front, back, h5.symm⟩
 
 theorem count_removed {d : ByteArray} : ∀ {cs p}, p ≤ d.size → Fits d p cs → (∀ c ∈ cs, c.rep = ByteArray.empty) →
     (visible (slice d p d.size)).length = (visible (without d p cs)).length + (visible (cs.flatMap fun c => slice d c.s c.e)).length

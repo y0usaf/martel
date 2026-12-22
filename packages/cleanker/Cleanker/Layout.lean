@@ -10,8 +10,6 @@ def slice (d : ByteArray) (a z : Nat) : Bytes := (d.extract a z).data.toList
 
 def allBlank (t : Bytes) : Bool := t.all isSp
 
-def trimEnd (t : Bytes) : Bytes := (t.reverse.dropWhile isSp).reverse
-
 def edgeSpace : Option UInt8 → Bool
   | some b => b == 32 || b == 9
   | none => false

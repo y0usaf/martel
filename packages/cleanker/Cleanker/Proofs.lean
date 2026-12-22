@@ -40,7 +40,7 @@ theorem readme_policy (dir : String) : mdPolicy (dir ++ "/README.md") = "keep" :
 def found (lang text : String) : Array (Nat × Nat) := (scanWith (specOf lang) (hotTable (specOf lang)) text.toUTF8).1
 
 def cut (lang text : String) (s e : Nat) (h : Fits text.toUTF8 0 [⟨s, e, ByteArray.empty⟩]) : ByteArray :=
-  (tidy text.toUTF8 (Scan.Protected lang text.toUTF8) (fun _ => Scan.guard lang text.toUTF8) [⟨s, e, ByteArray.empty⟩] h).1
+  (tidy text.toUTF8 (Scan.Protected lang text.toUTF8) Scan.marked (fun _ => Scan.guard lang text.toUTF8) [⟨s, e, ByteArray.empty⟩] h).1
 
 theorem python_hash_in_string : found "Python" "x = \"# no\" # yes" = #[(11, 16)] := by decide +kernel
 theorem js_url_in_string : found "JavaScript" "u = \"https://x.io\" // c" = #[(19, 23)] := by decide +kernel
@@ -71,5 +71,23 @@ theorem a_space_character_is_kept :
 
 theorem last_line_of_a_string_is_kept :
     cut "Yaml" "a: |+\n  b\n\n# c\n" 11 14 (by decide +kernel) = "a: |+\n  b\n\n".toUTF8 := by decide +kernel
+
+def kept (lang text : String) (a z : Nat) : Bool :=
+  let m := (Scan.guard lang text.toUTF8).1
+  (List.range' a (z - a)).all (Scan.marked m)
+
+theorem changed_string_refused {lang text new : String} {a z : Nat} (hl : Laws.Plain lang) (h1 : a < z) (h2 : z ≤ text.toUTF8.size)
+    (h3 : kept lang text a z = true) (h4 : ¬ slice text.toUTF8 a z <:+: new.toUTF8.data.toList) :
+    ¬ Clean.Cleaned lang text.toUTF8 new.toUTF8 :=
+  Laws.changing_a_string_fails hl h1 h2 (fun t h5 h6 => ((Scan.guard lang text.toUTF8).2 t).mp
+    (List.all_eq_true.mp h3 t (List.mem_range'_1.mpr ⟨h5, by omega⟩))) h4
+
+theorem trimming_a_string_is_refused :
+    ¬ Clean.Cleaned "TypeScript" "f(/* c */ `a  \n`)".toUTF8 "f( `a\n`)".toUTF8 :=
+  changed_string_refused (a := 10) (z := 16) ⟨by decide, by decide, by decide⟩ (by decide) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+
+theorem dropping_a_blank_line_of_a_string_is_refused :
+    ¬ Clean.Cleaned "Yaml" "a: |+\n  b\n\n# c\n".toUTF8 "a: |+\n  b\n".toUTF8 :=
+  changed_string_refused (a := 5) (z := 11) ⟨by decide, by decide, by decide⟩ (by decide) (by decide +kernel) (by decide +kernel) (by decide +kernel)
 
 end Cleanker.Proofs

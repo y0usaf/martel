@@ -25,6 +25,9 @@ import Cleanker.Proofs
 #print axioms Cleanker.Proofs.spaces_outside_a_string_still_go
 #print axioms Cleanker.Proofs.a_space_character_is_kept
 #print axioms Cleanker.Proofs.last_line_of_a_string_is_kept
+#print axioms Cleanker.Proofs.changed_string_refused
+#print axioms Cleanker.Proofs.trimming_a_string_is_refused
+#print axioms Cleanker.Proofs.dropping_a_blank_line_of_a_string_is_refused
 #print axioms Cleanker.Laws.visible_blank
 #print axioms Cleanker.Laws.slice_split
 #print axioms Cleanker.Laws.line_byte
@@ -55,6 +58,7 @@ import Cleanker.Proofs
 #print axioms Cleanker.Laws.tidied_kept
 #print axioms Cleanker.Laws.kept_text
 #print axioms Cleanker.Laws.fits_after
+#print axioms Cleanker.Laws.fits_wide
 #print axioms Cleanker.Laws.run_kept
 #print axioms Cleanker.Laws.picks_fit
 #print axioms Cleanker.Laws.strings_are_kept
@@ -71,7 +75,9 @@ import Cleanker.Proofs
 #print axioms Cleanker.Laws.picks_exact
 #print axioms Cleanker.Laws.exactly_the_comments
 #print axioms Cleanker.Laws.apart
+#print axioms Cleanker.Laws.protected_run_is_kept
 #print axioms Cleanker.Laws.each_string_is_kept
+#print axioms Cleanker.Laws.changing_a_string_fails
 #print axioms Cleanker.Laws.count_removed
 #print axioms Cleanker.Laws.doing_nothing_fails
 #print axioms Cleanker.Laws.first_line_kept
@@ -94,6 +100,7 @@ import Cleanker.Proofs
 #print axioms Cleanker.Rewrite.picks
 #print axioms Cleanker.Rewrite.stripSrc
 #print axioms Cleanker.Scan.scanDataWith
+#print axioms Cleanker.Scan.marked_iff
 #print axioms Cleanker.Scan.inner
 #print axioms Cleanker.Scan.guard
 #print axioms Cleanker.Clean.judge
