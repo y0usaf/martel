@@ -1186,8 +1186,8 @@ def scanParamBraceF : Nat → PSt → Except SynErr (SPart × PSt)
     | _, _ => throw { pos := s2b.pos, msg := "bad substitution", incomplete := false }
   if isIndirect then
     match idxOpt, pPeek s2b with
-    | some [.lit "@"], some '}' => return (.arrKeys name, pAdv s2b)
-    | some [.lit "*"], some '}' => return (.arrKeys name, pAdv s2b)
+    | some [.lit "@"], some '}' => return (.arrKeys name "@", pAdv s2b)
+    | some [.lit "*"], some '}' => return (.arrKeys name "*", pAdv s2b)
     | none, some '}' => return (.param name "!" [], pAdv s2b)
     | _, none => throw { pos := st.pos, msg := "unterminated ${!...}", incomplete := true }
     | _, _ => throw { pos := s2b.pos, msg := "bad substitution", incomplete := false }

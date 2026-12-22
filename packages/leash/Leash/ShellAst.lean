@@ -48,7 +48,7 @@ inductive SPart where
   | param (name : String) (op : String) (arg : List SPart)
   | arrElem (name : String) (idx : List SPart) (op : String) (arg : List SPart)
   | arrLen (name : String) (idx : List SPart)
-  | arrKeys (name : String)
+  | arrKeys (name idx : String)
   | replace (name : String) (all : Bool) (pat rep : List SPart) (anchor : Nat := 0)
   | substr (name : String) (spec : List SPart)
   | cmdSub (src : String)
