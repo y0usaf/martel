@@ -958,7 +958,28 @@ def aliasCases : List (String × String) :=
 q there 2>/dev/null; echo $?"),
     ("alias: output to a file", "alias q=1 > f; alias > g; cat f g; unalias nope 2> h; wc -l < h") ]
 
-def allCases : List (String × String) := cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases ++ appendCases ++ exitTrapCases ++ arithErrorCases ++ modeCases ++ timeCases ++ processCases ++ quitCases ++ nameCases ++ printfCases ++ quoteCases ++ allexportCases ++ subscriptCases ++ keptCases ++ smallCases ++ readSignalCases ++ errexitCases ++ failedWriteCases ++ orderCases ++ noclobberCases ++ ambiguousCases ++ umaskCases ++ wordCases ++ procSubCases.map (fun (name, script) => (name, eachMode script)) ++ operatorCases ++ wholeTextCases ++ aliasCases
+def placeCases : List (String × String) :=
+  [ ("type: words for a name", "f() { :; }; type -t cd ls if f nope; echo $?; type -p cd; echo $?; type -P ls cd | grep -c /ls; type -P nope; echo $?; type -a -t echo | sort -u; echo() { :; }; type -ft echo; type -z x 2>/dev/null; command echo $?"),
+    ("type: keywords, files and declare -F", "type if cd; echo 'echo hi' > x; type ./x 2>/dev/null; echo $?; chmod +x x; type -t ./x; type ./x; command -v if; f() { :; }; declare -F f; declare -F nof; echo $?"),
+    ("place: LINENO in a command text", "echo $LINENO\necho $LINENO \\\n $LINENO\nf() {\n  echo $LINENO\n  echo \"$(echo $LINENO\n   echo $LINENO)\"\n}\nf\n\nf; echo $LINENO $((LINENO+1))\nif [ $LINENO = 13 ]; then echo y; fi\nfor i in $LINENO\ndo echo $i $LINENO; done\n(\necho $LINENO )\neval 'echo $LINENO\necho $LINENO'"),
+    ("place: LINENO and names in scripts", "printf '%s\\n' 'echo $LINENO ${BASH_SOURCE[0]}' 'g() {' ' echo $LINENO ${BASH_SOURCE[@]} ${BASH_LINENO[@]} ${FUNCNAME[@]}' '}' > lib\nprintf '%s\\n' '. ./lib' 'f() {' '  g' '}' 'f' 'echo $LINENO \"${BASH_SOURCE[0]}\"' > main\nS=$(readlink /proc/$$/exe); $S ./main"),
+    ("place: SECONDS and versions", "SECONDS=5; echo $SECONDS; sleep 1.1; echo $SECONDS $((SECONDS)); echo ${BASH_VERSINFO[0]} ${BASH_VERSION%%.*}; echo $SECONDS | wc -l"),
+    ("place: names of the machine and user", "echo $UID $EUID $HOSTNAME $OSTYPE $HOSTTYPE $MACHTYPE; (( EUID == $(id -u) )) && echo same; echo $((EPOCHSECONDS / 1000)); echo $SHELLOPTS; [ -n \"$BASH\" ] && echo set"),
+    ("place: RANDOM", "RANDOM=42; echo $RANDOM $RANDOM $((RANDOM)) $((RANDOM*32768+RANDOM)); a=(1 2 3); echo ${a[RANDOM%3]}; [ \"$(echo $RANDOM$RANDOM$RANDOM)\" != \"$(echo $RANDOM$RANDOM$RANDOM)\" ] && echo differ"),
+    ("place: last argument", "mkdir -p x/y && cd $_ && basename \"$PWD\"; echo a b; echo \"$_\""),
+    ("place: ERR trap names line and command", "set -E\ntrap 'echo \"err $LINENO $BASH_COMMAND $?\"' ERR\nf() { false\n}\nf\n[[ a == b ]]\ntrue | false\n:"),
+    ("shopt: nocasematch", "shopt -s nocasematch; case ABC in a*) echo c;; *) echo n;; esac; [[ FOO == foo ]] && echo e; [[ FooBar =~ ^foo(b.*)$ ]] && echo \"${BASH_REMATCH[1]}\"; x=Hello; echo ${x/hel/J} ${x//L/_} ${x#h}; shopt -u nocasematch; [[ A == a ]] || echo off"),
+    ("shopt: nocaseglob, failglob and names", "touch Foo.TXT foo2.txt; shopt -s nocaseglob; echo *.txt FOO2*; shopt -u nocaseglob; echo *.txt; shopt nocaseglob; shopt -s nope 2>/dev/null; echo $?; shopt -o nounset; shopt -so nounset; shopt -qo nounset; echo $?; set +u; shopt -s failglob; echo *.zip; echo no"),
+    ("set -e is off inside a command substitution", "set -e; x=$(false; echo hi); echo \"$x\"; shopt -s inherit_errexit; x=$(false; echo hi); echo no"),
+    ("slice of an associative array", "declare -A m=([a]=1 [b]=2 [c]=3); for o in 0 1 2 3 4 -1 -3 -4 -5; do echo \"$o\" \"${m[@]:$o}\" , \"${m[@]:$o:1}\" , ${m[*]:$o:2}; done"),
+    ("nounset: array elements", "set -u; a=(1); declare -A m=([k]=1); for e in '${a[3]}' '${a[3]%x}' '${a[3]#x}' '${a[3]/a/b}' '${a[3]:1}' '${a[3]^}' '${a[3]@Q}' '${m[z]}' '${m[z]%x}' '${a[0]}' '${a[3]:-d}' '${a[3]+d}' '${#a[3]}' '${a[@]:5}'; do (eval \"echo \\\"$e\\\"\"; echo ran) 2>/dev/null; echo $?; done"),
+    ("array element: assign and message operators", "a=(1); echo ${a[3]:=x} ${a[3]}; echo ${a[4]=y}; declare -p a; (echo ${a[7]:?gone}; echo no); echo $?"),
+    ("trap DEBUG", "trap 'echo \"D:$BASH_COMMAND:$LINENO:$?\"' DEBUG\necho a\nfalse\nx=1\nfor i in 1 2; do echo $i; done\ncase x in x) echo c;; esac\n[[ a == a ]]\n(( 1 + 1 ))\nif true; then echo t; fi\nf() { echo in; }\nf\necho a | cat\n( echo sub )\ny=$(echo cs); echo $y\n{ echo g; }\ntrap - DEBUG\necho done"),
+    ("trap DEBUG with functrace", "set -T; trap 'echo \"D:$BASH_COMMAND\"' DEBUG; f() { echo in; }; f; y=$(echo cs); echo $y"),
+    ("redirect: read and write into a closed output", "echo x >&- <> n; echo $?; wc -c < n; echo y 1<> m; cat m; exec 4<> io; echo hi >&4; cat io"),
+    ("empty bodies", "for t in 'if true; then fi' 'if true; then :; else fi' 'if ; then :; fi' 'while true; do done' 'for i in 1; do done' 'f() { }' '{ }' '( )' '; echo x' 'case x in x) ;; esac' 'case x in esac' 'x=$( )'; do (eval \"$t\") 2>/dev/null; echo $?; done") ]
+
+def allCases : List (String × String) := cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases ++ appendCases ++ exitTrapCases ++ arithErrorCases ++ modeCases ++ timeCases ++ processCases ++ quitCases ++ nameCases ++ printfCases ++ quoteCases ++ allexportCases ++ subscriptCases ++ keptCases ++ smallCases ++ readSignalCases ++ errexitCases ++ failedWriteCases ++ orderCases ++ noclobberCases ++ ambiguousCases ++ umaskCases ++ wordCases ++ procSubCases.map (fun (name, script) => (name, eachMode script)) ++ operatorCases ++ wholeTextCases ++ aliasCases ++ placeCases
 
 def interruptCases : List (String × String × String) :=
   [ ("external command", "sleep @", "130"),

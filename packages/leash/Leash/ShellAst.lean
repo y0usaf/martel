@@ -110,6 +110,7 @@ inductive SCmd where
   | declArr (cmd : String) (flags : List String) (items : List (String × Bool × Option (List SWord)))
   | funDef (name : String) (src : String)
   | redir (c : SCmd) (rs : List SRedir)
+  | at (line : Nat) (text : String) (c : SCmd)
 
 structure SynErr where
   pos : Nat

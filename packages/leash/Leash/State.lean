@@ -40,6 +40,25 @@ def Session.inner : Session → Session
   | .prompt => .nested
   | m => m
 
+structure Place where
+  on : Bool := false
+  line : Nat := 0
+  text : String := ""
+  file : String := ""
+  trapping : Bool := false
+  depth : Nat := 0
+  reseed : Bool := true
+  seed : Nat := 0
+  started : Int := 0
+  now : Int := 0
+  wall : Int := 0
+  calls : List (Nat × String) := []
+  bodies : List (String × Nat × String) := []
+  uid : Nat := 0
+  euid : Nat := 0
+  host : String := ""
+  exe : String := ""
+
 structure ShellExt where
   assocs : List (String × AssocArr) := []
   localAssocs : List (List (String × Option AssocArr)) := []
@@ -87,6 +106,11 @@ structure ShellExt where
   oneShot : Bool := false
   bodyFault : String := ""
   replies : Bool := false
+  nocasematch : Bool := false
+  nocaseglob : Bool := false
+  failglob : Bool := false
+  inheritErrexit : Bool := false
+  place : Place := {}
 
 structure ReplState where
   cwd : String
@@ -563,6 +587,14 @@ def getArray (s : ReplState) (name0 : String) : Option SparseArray :=
     if name == "PIPESTATUS" then some (sparseFromList (s.x.pipeStatus.map toString))
     else if name == "FUNCNAME" && s.x.callNames.any (· != "source") then
       some (sparseFromList (s.x.callNames ++ (if s.x.inputFlag.isEmpty then ["main"] else [])))
+    else if name == "BASH_SOURCE" || name == "BASH_LINENO" then
+      let main := s.x.inputFlag.isEmpty
+      let known := fun (file : String) => if !file.isEmpty then file else s.x.arg0
+      let frames := if s.x.place.on then s.x.place.calls else s.x.callNames.map (fun _ => (0, ""))
+      if frames.isEmpty && !main then none
+      else some (sparseFromList (if name == "BASH_SOURCE" then frames.map (known ·.2) ++ (if main then [s.x.arg0] else [])
+        else frames.map (toString ·.1) ++ (if main then ["0"] else [])))
+    else if name == "BASH_VERSINFO" then some (sparseFromList ["5", "3", "20", "1", "release", "x86_64-pc-linux-gnu"])
     else none
 
 def setArraySparse (s : ReplState) (name0 : String) (arr : SparseArray) : ReplState :=
@@ -688,6 +720,10 @@ def setShopt (s : ReplState) (name : String) (on : Bool) : Option ReplState :=
   | "pipefail" => setOptName s "pipefail" on
   | "extglob" => some { s with x.extglob := on }
   | "globstar" => some { s with x.globstar := on }
+  | "nocasematch" => some { s with x.nocasematch := on }
+  | "nocaseglob" => some { s with x.nocaseglob := on }
+  | "failglob" => some { s with x.failglob := on }
+  | "inherit_errexit" => some { s with x.inheritErrexit := on }
   | _ => none
 
 def getShopt (s : ReplState) (name : String) : Option Bool :=
@@ -697,10 +733,15 @@ def getShopt (s : ReplState) (name : String) : Option Bool :=
   | "pipefail" => some s.pipefail
   | "extglob" => some s.x.extglob
   | "globstar" => some s.x.globstar
+  | "nocasematch" => some s.x.nocasematch
+  | "nocaseglob" => some s.x.nocaseglob
+  | "failglob" => some s.x.failglob
+  | "inherit_errexit" => some s.x.inheritErrexit
   | _ => none
 
 def allShopts (s : ReplState) : List (String × Bool) :=
-  [("dotglob", s.dotglob), ("extglob", s.x.extglob), ("globstar", s.x.globstar), ("nullglob", s.nullglob), ("pipefail", s.pipefail)]
+  [("dotglob", s.dotglob), ("extglob", s.x.extglob), ("failglob", s.x.failglob), ("globstar", s.x.globstar),
+   ("inherit_errexit", s.x.inheritErrexit), ("nocaseglob", s.x.nocaseglob), ("nocasematch", s.x.nocasematch), ("nullglob", s.nullglob), ("pipefail", s.pipefail)]
 
 theorem lookupSparseElem_insertSparseElem_self (idx : Nat) (val : String) (arr : SparseArray) :
     lookupSparseElem idx (insertSparseElem idx val arr) = some val := by

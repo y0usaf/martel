@@ -551,6 +551,7 @@ structure PSt where
   pending : List PendingHD := []
   nextId : Nat := 0
   bodies : List (Nat × String) := []
+  marks : Option (Nat × Nat) := none
 
 def pEof (st : PSt) : Bool := st.pos ≥ st.cs.size
 
@@ -2119,6 +2120,31 @@ def pPrefix : Nat → Bool → Option Bool → PSt → Bool × Option Bool × PS
         | _ => s
       pPrefix fuel neg (some (posix || timing.getD false)) s
     | _ => (neg, timing, st)
+where
+  filled (stop : PSt) : SCmd → Except SynErr Unit
+    | .seq [] => .error { pos := stop.pos, msg := "syntax error: a command is missing here", incomplete := pEof (pSkipHwsComment stop) }
+    | _ => .ok ()
+  lineAt (p : PSt) (upto : Nat) : Nat :=
+    match p.marks with
+    | none => 0
+    | some (seen, line) => (List.range (upto - seen)).foldl (fun n i => if pPeekAt { p with pos := seen } i == some '\n' then n + 1 else n) line
+  marked (p : PSt) : PSt :=
+    if p.marks.isNone then p else
+      let q := pSkipHwsComment p
+      { q with marks := some (q.pos, lineAt q q.pos) }
+  placed (p : PSt) (c : SCmd) (after : PSt) : SCmd :=
+    if p.marks.isNone then c else
+      let text := (pSlice p p.pos after.pos).trimAscii.toString
+      let head := ((text.splitOn "\n").headD "").trimAscii.toString
+      match (match c with | .redir inner _ => inner | _ => c) with
+      | .ifC _ _ | .whileC _ _ _ | .group _ | .seq _ => c
+      | .simple _ _ _ => .at (match readSWord p with | .ok (_, q) => lineAt p q.pos | .error _ => lineAt p p.pos) text c
+      | .arrAssign _ _ _ | .arrElemAssign _ _ _ _ | .declArr _ _ _ => .at (lineAt p after.pos) text c
+      | .funDef _ src => .at (lineAt p (after.pos - src.length)) text c
+      | .forC _ _ _ => .at (lineAt p p.pos) (((head.splitOn ";").headD "").trimAscii.toString) c
+      | .caseC _ _ => .at (lineAt p p.pos) ((head.splitOn " in").headD "" ++ " in ") c
+      | .forArith _ _ _ _ => .at (lineAt p p.pos) head c
+      | _ => .at (lineAt p p.pos) text c
 
 mutual
 
@@ -2201,9 +2227,11 @@ def pPipelineF (fuel : Nat) (st : PSt) : Except SynErr (SCmd × PSt) :=
   let ended := match pPeek s1 with
     | none | some '\n' | some ';' | some '&' | some ')' => true
     | _ => false
-  if timing.isSome && ended then
+  if (timing.isSome || neg) && ended then
     return (wrap (if neg then .pipe true [.seq []] else .seq []), s1)
+  let s1 := pPrefix.marked s1
   let (first, cur0) ← pCmdF f s1
+  let first := pPrefix.placed s1 first cur0
   let mut cur := cur0
   let mut stages : List SCmd := [first]
   for _ in [0:loopFuel st] do
@@ -2212,15 +2240,19 @@ def pPipelineF (fuel : Nat) (st : PSt) : Except SynErr (SCmd × PSt) :=
       let s2 ← pSkipNewlines (pAdv s 1)
       if pEof s2 then
         throw { pos := s.pos, msg := "expected command after '|'", incomplete := true }
+      let s2 := pPrefix.marked s2
       let (nextC, cur') ← pCmdF f s2
-      stages := nextC :: stages
+      stages := pPrefix.placed s2 nextC cur' :: stages
       cur := cur'
     else
       break
   if !neg && stages.length == 1 then
     return (wrap first, cur)
   else
-    return (wrap (.pipe neg stages.reverse), cur)
+    let whole := SCmd.pipe neg stages.reverse
+    return (wrap (match first, stages with
+      | .at line _ _, .at _ text _ :: _ :: _ => .at line text whole
+      | _, _ => whole), cur)
 
 def pCmdF (fuel : Nat) (st : PSt) : Except SynErr (SCmd × PSt) :=
   match fuel with
@@ -2235,6 +2267,7 @@ def pCmdF (fuel : Nat) (st : PSt) : Except SynErr (SCmd × PSt) :=
       return ← pArithCmdF s
     else
     let (body, s1) ← pSeqF f (fun t => pPeek (pSkipHwsComment t) == some ')') (pAdv s)
+    pPrefix.filled s1 body
     let s1 := pSkipHwsComment s1
     match pPeek s1 with
     | some ')' =>
@@ -2245,6 +2278,7 @@ def pCmdF (fuel : Nat) (st : PSt) : Except SynErr (SCmd × PSt) :=
     match peekWordLit s with
     | some ("{", s1) =>
       let (body, s2) ← pSeqF f (fun t => ((peekWordLit t).map (·.1)) == some "}") s1
+      pPrefix.filled s2 body
       match peekWordLit s2 with
       | some ("}", s3) =>
         let (rs, s4) ← parseTrailingRedirs s3
@@ -2300,14 +2334,17 @@ def pIfF (fuel : Nat) (startPos : Nat) (st : PSt) : Except SynErr (SCmd × PSt) 
   let mut cur := st
   for _ in [0:loopFuel st] do
     let (cond, s1) ← pSeqF f isIfStop cur
+    pPrefix.filled s1 cond
     match peekWordLit s1 with
     | some ("then", s2) =>
       let (body, s3) ← pSeqF f isIfStop s2
+      pPrefix.filled s3 body
       branches := (cond, body) :: branches
       match peekWordLit s3 with
       | some ("elif", s4) => cur := s4
       | some ("else", s4) =>
         let (ebody, s5) ← pSeqF f (fun t => ((peekWordLit t).map (·.1)) == some "fi" || isListStop t) s4
+        pPrefix.filled s5 ebody
         els := some ebody
         match peekWordLit s5 with
         | some ("fi", s6) =>
@@ -2330,9 +2367,11 @@ def pWhileF (fuel : Nat) (startPos : Nat) (isUntil : Bool) (st : PSt) : Except S
     | some ("do", _) | some ("done", _) => true
     | _ => isListStop t
   let (cond, s1) ← pSeqF f isStop st
+  pPrefix.filled s1 cond
   match peekWordLit s1 with
   | some ("do", s2) =>
     let (body, s3) ← pSeqF f isStop s2
+    pPrefix.filled s3 body
     match peekWordLit s3 with
     | some ("done", s4) =>
       let (rs, s5) ← parseTrailingRedirs s4
@@ -2349,6 +2388,7 @@ def pForF (fuel : Nat) (startPos : Nat) (st : PSt) : Except SynErr (SCmd × PSt)
     let ((initPs, condPs, stepPs), s4) ← pForArithHead startPos s0
     let isStop := fun (t : PSt) => ((peekWordLit t).map (·.1)) == some "done" || isListStop t
     let (body, s5) ← pSeqF f isStop s4
+    pPrefix.filled s5 body
     match peekWordLit s5 with
     | some ("done", s6) =>
       let (rs, s7) ← parseTrailingRedirs s6
@@ -2389,6 +2429,7 @@ def pForF (fuel : Nat) (startPos : Nat) (st : PSt) : Except SynErr (SCmd × PSt)
   | some ("do", s5) =>
     let isStop := fun (t : PSt) => ((peekWordLit t).map (·.1)) == some "done" || isListStop t
     let (body, s6) ← pSeqF f isStop s5
+    pPrefix.filled s6 body
     match peekWordLit s6 with
     | some ("done", s7) =>
       let (rs, s8) ← parseTrailingRedirs s7
@@ -2499,6 +2540,8 @@ def pSimpleF (fuel : Nat) (st : PSt) : Except SynErr (SCmd × PSt) :=
         else
           args := w :: args
         cur := s'
+  if args.isEmpty && assigns.isEmpty && redirs.isEmpty then
+    throw { pos := cur.pos, msg := "syntax error near " ++ (match pPeek cur with | some c => s!"'{c}'" | none => "the end"), incomplete := pEof cur }
   return (.simple assigns.reverse args.reverse redirs.reverse, cur)
 end
 
@@ -2536,6 +2579,7 @@ def patchHeredocs (bodies : List (Nat × String)) : SCmd → SCmd
   | .declArr c fs is => .declArr c fs is
   | .funDef n src => .funDef n src
   | .redir c rs => .redir (patchHeredocs bodies c) (patchRedirs bodies rs)
+  | .at line text c => .at line text (patchHeredocs bodies c)
 
 def patchList (bodies : List (Nat × String)) : List SCmd → List SCmd
   | [] => []
@@ -2592,16 +2636,28 @@ def pLines (st : PSt) : Except SynErr (List SCmd × PSt) := do
       break
   return ((if line.isEmpty then lines else joined line :: lines).reverse, cur)
 
-def parseLines (src : String) : Except SynErr (List SCmd) := do
-  let (cmds, st1) ← pLines { cs := src.toList.toArray, pos := 0 }
+def parseLines (src : String) (line : Option Nat := none) : Except SynErr (List SCmd) := do
+  let chars := src.toList
+  let marks := (line <|> (if asksForPlace true chars then some 1 else none)).map (0, ·)
+  let (cmds, st1) ← pLines { cs := chars.toArray, pos := 0, marks := marks }
   let st2 ← drainPendingHDs st1
   let st3 := pSkipHwsComment st2
   if !pEof st3 then
     throw { pos := st3.pos, msg := s!"unexpected token '{pPeek st3 |>.getD ' '}'", incomplete := false }
   return cmds.map (patchHeredocs st2.bodies)
+where
+  asksForPlace : Bool → List Char → Bool
+    | _, [] => false
+    | fresh, c :: rest =>
+      (if c == '.' then fresh && rest.head?.any Char.isWhitespace
+        else if c == '$' then ['_'].isPrefixOf rest || ['{', '_'].isPrefixOf rest
+        else (c == 'L' || c == 'D' || c == 'S' || c == 'R' || c == 'E' || c == 'B' || c == 'c' || c == 's') &&
+          ["LINENO", "DEBUG", "SECONDS", "RANDOM", "EPOCH", "BASH_COMMAND", "BASH_SUBSHELL", "caller", "source"].any
+            (fun w => w.toList.isPrefixOf (c :: rest))) ||
+      asksForPlace (c.isWhitespace || c == ';' || c == '&' || c == '|' || c == '(' || c == '{') rest
 
-def parseScript (src : String) : Except SynErr SCmd := do
-  let st0 : PSt := { cs := src.toList.toArray, pos := 0 }
+def parseScript (src : String) (line : Option Nat := none) : Except SynErr SCmd := do
+  let st0 : PSt := { cs := src.toList.toArray, pos := 0, marks := line.map (0, ·) }
   let (cmd, st1) ← pSeq isListStop st0
   let st2 ← drainPendingHDs st1
   let st3 := pSkipHwsComment st2

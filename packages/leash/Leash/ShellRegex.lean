@@ -213,26 +213,28 @@ def buildGroups (cs : List Char) (fullS fullE numCaps : Nat) (caps : Caps) : Lis
     | none => "")
   g0 :: rest
 
-def searchFrom (fuel : Nat) (cs : List Char) (r : Re) (numCaps : Nat) (startPos : Nat) :
-    Option (List String) :=
+def searchFrom (fuel : Nat) (cs : List Char) (r : Re) (numCaps : Nat) (startPos : Nat)
+    (shown : Option (List Char) := none) : Option (List String) :=
   match matchK fuel cs startPos [] [.re r] with
-  | some (endPos, caps) => some (buildGroups cs startPos endPos numCaps caps)
+  | some (endPos, caps) => some (buildGroups (shown.getD cs) startPos endPos numCaps caps)
   | none => none
 
-def searchFromList (fuel : Nat) (cs : List Char) (r : Re) (numCaps : Nat) :
-    List Nat → Option (List String)
+def searchFromList (fuel : Nat) (cs : List Char) (r : Re) (numCaps : Nat) (starts : List Nat)
+    (shown : Option (List Char) := none) : Option (List String) :=
+  match starts with
   | [] => none
   | p :: ps =>
-    match searchFrom fuel cs r numCaps p with
+    match searchFrom fuel cs r numCaps p shown with
     | some gs => some gs
-    | none => searchFromList fuel cs r numCaps ps
+    | none => searchFromList fuel cs r numCaps ps shown
 
-def regexMatch (pat text : String) : Option (List String) :=
-  match parseRegex pat with
+def regexMatch (pat text : String) (anyCase : Bool := false) : Option (List String) :=
+  match parseRegex (if anyCase then ((pat.toLower.replace "[:upper:]" "[:alpha:]").replace "[:lower:]" "[:alpha:]") else pat) with
   | none => none
   | some (r, numCaps) =>
     let cs := text.toList
-    searchFromList (1 <<< 60) cs r numCaps (List.range (cs.length + 1))
+    if anyCase then searchFromList (1 <<< 60) (cs.map Char.toLower) r numCaps (List.range (cs.length + 1)) (some cs)
+    else searchFromList (1 <<< 60) cs r numCaps (List.range (cs.length + 1))
 
 theorem regexMatch_zero_fuel (cs : List Char) (pos : Nat) (caps : Caps) (ks : List K) :
     matchK 0 cs pos caps ks = none := rfl

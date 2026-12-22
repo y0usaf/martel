@@ -911,6 +911,14 @@ structure ResolvedRedirs where
 def trimTrailingNewlines (s : String) : String :=
   String.ofList (s.toList.reverse.dropWhile (· == '\n')).reverse
 
+def optionStates (s : ReplState) : List (String × Bool) :=
+  [("allexport", s.x.allexport), ("braceexpand", true), ("emacs", false), ("errexit", s.errexit),
+   ("errtrace", s.x.errtrace), ("functrace", s.x.functrace), ("hashall", true), ("histexpand", s.x.prompting),
+   ("history", s.x.prompting), ("ignoreeof", false), ("interactive-comments", true), ("keyword", false),
+   ("monitor", s.x.prompting), ("noclobber", s.x.noclobber), ("noexec", false), ("noglob", s.noglob), ("nolog", false),
+   ("notify", false), ("nounset", s.nounset), ("onecmd", false), ("physical", false), ("pipefail", s.pipefail),
+   ("posix", false), ("privileged", false), ("verbose", false), ("vi", false), ("xtrace", s.xtrace)]
+
 def getSpecialParam (s : ReplState) (name : String) : Option String :=
   match name with
   | "?" => some (toString s.lastExit)
@@ -942,7 +950,75 @@ def getSpecialParam (s : ReplState) (name : String) : Option String :=
       | none =>
         match (getArray s name).bind (lookupSparseElem 0) with
         | some v => some v
-        | none => (getAssocArr s name).bind (assocGet "0")
+        | none =>
+          match (getAssocArr s name).bind (assocGet "0") with
+          | some v => some v
+          | none =>
+            let p := s.x.place
+            let live := fun (v : String) => if p.on then some v else none
+            match name with
+            | "LINENO" => live (toString p.line)
+            | "SECONDS" => live (toString ((p.now - p.started) / 1000000000))
+            | "EPOCHSECONDS" => live (toString ((p.now + p.wall) / 1000000000))
+            | "EPOCHREALTIME" =>
+              let t := ((p.now + p.wall) / 1000).toNat
+              live s!"{t / 1000000}.{((toString (1000000 + t % 1000000)).drop 1).toString}"
+            | "RANDOM" => live (toString (face p.seed))
+            | "SRANDOM" => live (toString (p.seed * 2 + face p.seed % 2))
+            | "BASH_COMMAND" => live p.text
+            | "BASH_SUBSHELL" => live (toString p.depth)
+            | "BASH_VERSION" => some "5.3.20(1)-release"
+            | "UID" => some (toString p.uid)
+            | "EUID" => some (toString p.euid)
+            | "HOSTNAME" => some p.host
+            | "BASH" => some p.exe
+            | "OSTYPE" => some "linux-gnu"
+            | "HOSTTYPE" => some "x86_64"
+            | "MACHTYPE" => some "x86_64-pc-linux-gnu"
+            | "PS4" => some "+ "
+            | "OPTERR" => some "1"
+            | "SHELLOPTS" => some (String.intercalate ":" (((optionStates s).filter (·.2)).map (·.1)))
+            | "BASHOPTS" => some (String.intercalate ":" (((allShopts s).filter (·.2)).map (·.1)))
+            | _ => none
+where
+  roll (s : ReplState) : ReplState :=
+    let h := if s.x.place.seed == 0 then 123459876 else s.x.place.seed
+    let t := Int.ofNat (16807 * (h % 127773)) - Int.ofNat (2836 * (h / 127773))
+    { s with x.place.seed := (if t < 0 then t + 2147483647 else t).toNat % 4294967296 }
+  face (seed : Nat) : Nat := ((seed >>> 16) ^^^ (seed &&& 65535)) &&& 32767
+  rolled (s : ReplState) (raw : String) : ReplState × String :=
+    if !s.x.place.on || !containsSubstr raw "RANDOM" || (lookupAssoc "RANDOM" s.vars).isSome then (s, raw)
+    else
+      let go := raw.toList.foldl (fun (acc : ReplState × List Char × List Char) c =>
+        let (st, out, word) := acc
+        if Leash.ShellAst.isIdentChar c then (st, out, c :: word)
+        else
+          let (st, out) := close st out word
+          (st, c :: out, [])) (s, [], [])
+      let (st, out) := close go.1 go.2.1 go.2.2
+      (st, String.ofList out.reverse)
+  close (s : ReplState) (out word : List Char) : ReplState × List Char :=
+    if word == ['M', 'O', 'D', 'N', 'A', 'R'] then
+      let st := roll s
+      (st, (toString (face st.x.place.seed)).toList.reverse ++ out)
+    else (s, word ++ out)
+
+def arrive (s : ReplState) (line : Nat) (text : String) (now : Int) :
+    { r : ReplState // r.x.place.line = line ∧ r.x.place.on = true ∧ r.lastExit = s.lastExit } :=
+  let p := s.x.place
+  let given := fun (name : String) => (lookupAssoc name s.vars).map (fun v => (v.trimAscii.toString.toInt?).getD 0)
+  let started := match given "SECONDS" with
+    | some v => now - v * 1000000000
+    | none => p.started
+  let seed := match given "RANDOM" with
+    | some v => (v % 4294967296).toNat
+    | none => if p.reseed then ((now / 1000).toNat + s.pid * 7919 + p.seed * 31) % 4294967296 else p.seed
+  let owned := ["LINENO", "SECONDS", "RANDOM"]
+  ⟨{ s with
+      vars := if s.vars.any (owned.contains ·.1) then s.vars.filter (!owned.contains ·.1) else s.vars
+      x.place := { p with
+        on := true, line := line, now := now, started := started, seed := seed, reseed := false
+        text := if p.trapping || text.isEmpty then p.text else text } }, rfl, rfl, rfl⟩
 
 def lookupParamVal (s : ReplState) (name : String) : Option String :=
   getSpecialParam s name
@@ -1023,7 +1099,7 @@ def walkTree (dotglob dirsOnly : Bool) : Nat → String → String → IO (List 
     pure acc
 
 def expandGlobSegs (cwd : String) (isAbs : Bool) (segs0 : List (List Char))
-    (sandboxRoot : Option String := none) (dotglob : Bool := false) (ext : Bool := false) (globstar : Bool := false) : IO (List String) := do
+    (sandboxRoot : Option String := none) (dotglob : Bool := false) (ext : Bool := false) (globstar : Bool := false) (anyCase : Bool := false) : IO (List String) := do
   let startDir := if isAbs then "/" else cwd
   let initPaths := if isAbs then ["/"] else [""]
   let fsOf := fun (base : String) =>
@@ -1077,7 +1153,8 @@ def expandGlobSegs (cwd : String) (isAbs : Bool) (segs0 : List (List Char))
               if !patShowDot then continue
             else if !dotglob && !patShowDot && name.startsWith "." then
               continue
-            if Leash.ShellGlob.globMatchChars seg name.toList ext then
+            if (if anyCase then Leash.ShellGlob.globMatchChars (seg.map (shiftCase false)) (name.toList.map (shiftCase false)) ext
+                else Leash.ShellGlob.globMatchChars seg name.toList ext) then
               matched := name :: matched
           for name in sortStrings matched do
             let joined := if base == "/" then "/" ++ name else if base.isEmpty then name else base ++ "/" ++ name
@@ -1094,7 +1171,7 @@ def expandGlobSegs (cwd : String) (isAbs : Bool) (segs0 : List (List Char))
 
 def expandGlobPattern (cwd : String) (patChars : List Char)
     (sandboxRoot : Option String := none) (nullglob : Bool := false) (dotglob : Bool := false)
-    (ext : Bool := false) (globstar : Bool := false) : IO (List String) := do
+    (ext : Bool := false) (globstar : Bool := false) (anyCase : Bool := false) : IO (List String) := do
   if !(Leash.ShellGlob.hasGlobMeta patChars || (ext && Leash.ShellGlob.hasExtOp patChars)) then
     return [String.ofList (Leash.ShellGlob.unescapePat patChars)]
   let (isAbs, rest) :=
@@ -1102,7 +1179,7 @@ def expandGlobPattern (cwd : String) (patChars : List Char)
     | '/' :: r => (true, r)
     | r => (false, r)
   let segs := Leash.ShellGlob.splitSlash rest
-  let matches_ ← expandGlobSegs cwd isAbs segs sandboxRoot dotglob ext globstar
+  let matches_ ← expandGlobSegs cwd isAbs segs sandboxRoot dotglob ext globstar anyCase
   if matches_.isEmpty then
     if nullglob then return []
     else return [String.ofList (Leash.ShellGlob.unescapePat patChars)]
@@ -1157,7 +1234,10 @@ def arithCtx (s : ReplState) : Leash.ShellArith.Ctx where
     | none =>
       match getArrayElem s name 0 with
       | some v => .ok v
-      | none => if s.nounset then .error s!"\x01{name}: unbound variable" else .ok ""
+      | none =>
+        match getSpecialParam s name with
+        | some v => .ok v
+        | none => if s.nounset then .error s!"\x01{name}: unbound variable" else .ok ""
   isAssoc := isAssocName s
   isReadonly name := isReadonly s (refName s name)
   place name i :=
@@ -1473,23 +1553,53 @@ def findBuiltinKind (name : String) : Option String :=
   | "fg" | "bg" | "declare" | "typeset" | "shopt" | "mapfile" | "readarray" | "complete" | "bind" => some "shell builtin"
   | _ => none
 
-def describeCmds (kw : String) (s : ReplState) (env : List (String × String)) (names : List String) (verbose : Bool) :
-    IO EvalResult := do
+def describeCmds (kw : String) (s : ReplState) (env : List (String × String)) (names : List String) (verbose : Bool)
+    (flags : List Char := []) : IO EvalResult := do
   let mut lines : List (FileRules.Stream × String) := []
-  let mut allOk := true
+  let mut missed := false
+  let has := flags.contains
+  let onlyFile := has 'p' || has 'P'
+  let dirs := ((lookupAssoc "PATH" env).getD "/usr/local/bin:/usr/bin:/bin").splitOn ":"
+  let runs := fun (p : String) => do
+    pure ((← pathCall p fun q => Posix.syscall6 21 q 1 0 0 0 0) == 0 && !(← (try (System.FilePath.mk p).isDir catch _ => pure false)))
   for n in names do
-    if (getFunc s n).isSome then
-      lines := (.out, if verbose then s!"{n} is a function\n" else n ++ "\n") :: lines
-    else
-      match findBuiltinKind n with
-      | some kind => lines := (.out, if verbose then s!"{n} is a {kind}\n" else n ++ "\n") :: lines
-      | none =>
-        match ← findInPathExt env n s.sandboxRoot s.cwd with
-        | some p => lines := (.out, if verbose then s!"{n} is {p}\n" else p ++ "\n") :: lines
-        | none =>
-          allOk := false
-          if verbose then lines := (.err, s!"{kw}: {n}: not found\n") :: lines
-  pure { okRes with ok := allOk, exitCode := if allOk then 0 else 1, mixed := lines.reverse }
+    let mut shell : List (String × String) := []
+    if !has 'P' then
+      if s.x.prompting then
+        if let some v := lookupAssoc n s.aliases then
+          shell := ("alias", if verbose then s!"{n} is aliased to `{v}'" else s!"alias {n}='{v}'") :: shell
+      if isWordOfShell n then shell := ("keyword", if verbose then s!"{n} is a shell keyword" else n) :: shell
+      if !has 'f' then
+        if let some src := getFunc s n then
+          shell := ("function", if verbose then s!"{n} is a function\n{n} () \n{src}" else n) :: shell
+      if (findBuiltinKind n).isSome && !["env", "expr", "clear", "reset"].contains n then
+        shell := ("builtin", if verbose then s!"{n} is a shell builtin" else n) :: shell
+    let mut files : List String := []
+    if shell.isEmpty || has 'a' then
+      if n.contains '/' then
+        if let some p ← findInPathExt env n s.sandboxRoot s.cwd then
+          if ← runs p then files := [p]
+      else if !n.isEmpty then
+        for d in dirs do
+          if files.isEmpty || has 'a' then
+            if let some p ← findInPathExt [("PATH", d)] n s.sandboxRoot s.cwd then
+              if ← runs p then files := p :: files
+    if shell.isEmpty && files.isEmpty && ["env", "expr", "clear", "reset"].contains n && !has 'P' then
+      shell := [("builtin", if verbose then s!"{n} is a shell builtin" else n)]
+    let hits := shell.reverse ++ files.reverse.map (fun p => ("file", if verbose && !onlyFile then s!"{n} is {p}" else p))
+    let kept := if has 'a' then hits else hits.take 1
+    if kept.isEmpty then
+      missed := true
+      if verbose && !onlyFile && !has 't' then lines := (.err, s!"{kw}: {n}: not found\n") :: lines
+    for (kind, text) in kept do
+      if onlyFile then
+        if kind == "file" then lines := (.out, text ++ "\n") :: lines
+      else lines := (.out, (if has 't' then kind else text) ++ "\n") :: lines
+  pure { okRes with ok := !missed, exitCode := if missed then 1 else 0, mixed := lines.reverse }
+where
+  isWordOfShell (n : String) : Bool :=
+    ["if", "then", "else", "elif", "fi", "case", "esac", "for", "select", "while", "until", "do", "done", "in",
+      "function", "time", "{", "}", "!", "[[", "]]", "coproc"].contains n
 
 def pipeExitCode (pipefail : Bool) (codes : List Int) (lastCode : Int) : Int :=
   if !pipefail then lastCode
@@ -1504,14 +1614,6 @@ def opAllowsUnset (op : String) : Bool :=
   match op with
   | ":-" | "-" | ":=" | "=" | ":+" | "+" | ":?" | "?" => true
   | _ => false
-
-def optionStates (s : ReplState) : List (String × Bool) :=
-  [("allexport", s.x.allexport), ("braceexpand", true), ("emacs", false), ("errexit", s.errexit),
-   ("errtrace", s.x.errtrace), ("functrace", s.x.functrace), ("hashall", true), ("histexpand", s.x.prompting),
-   ("history", s.x.prompting), ("ignoreeof", false), ("interactive-comments", true), ("keyword", false),
-   ("monitor", s.x.prompting), ("noclobber", s.x.noclobber), ("noexec", false), ("noglob", s.noglob), ("nolog", false),
-   ("notify", false), ("nounset", s.nounset), ("onecmd", false), ("physical", false), ("pipefail", s.pipefail),
-   ("posix", false), ("privileged", false), ("verbose", false), ("vi", false), ("xtrace", s.xtrace)]
 
 def listOptions (s : ReplState) (asCommands : Bool) : String :=
   unlines ((optionStates s).map (fun (name, on) =>
@@ -2393,7 +2495,8 @@ def evalControlCore (step : ReplState → SCmd → Option String → ReplState �
     match pr with
     | .error e => pure (s', .error e)
     | .ok pat =>
-      if Leash.ShellGlob.globMatch pat target s'.x.extglob then
+      let fold := fun (t : String) => if s'.x.nocasematch then t.map (shiftCase false) else t
+      if Leash.ShellGlob.globMatch (fold pat) (fold target) s'.x.extglob then
         pure (s', .ok true)
       else
         evalCasePatsM expandWord target s' rest
@@ -2497,6 +2600,7 @@ def expandHeredocLoop
         expandHeredocLoop expandPart runSub cs rem (i + 1) cur (c :: out)
 
 def scmdHandlesOwnErrexit : SCmd → Bool
+  | .at _ _ c => scmdHandlesOwnErrexit c
   | .andOr _ (_ :: _) => true
   | .ifC _ _ => true
   | .whileC _ _ _ => true
@@ -2655,22 +2759,23 @@ def redirOpen (saved : IO.Ref (List (UInt32 × Option UInt32))) (s : ReplState) 
     try
       let source ← match how with
         | some mode => do
-          if mode matches .readWrite then
-            if !(← System.FilePath.pathExists full) then IO.FS.writeFile full ""
-          openHigh full mode
+          if mode matches .readWrite then openRaw full 0o2000102 0o666 else openHigh full mode
         | none => do
-          let fd ← pathCall full fun p => Posix.syscall6 2 p 0o2000001 (USize.ofNat permissions) 0 0 0
-          if fd > 0x7fffffff then
-            throw (match (0 - fd).toNat with
-              | 2 => .noFileOrDirectory full 2 ""
-              | 21 => .inappropriateType none 21 ""
-              | 6 => .otherError 6 "no such device or address"
-              | _ => .permissionDenied none 13 "permission denied")
-          moveHigh fd.toUInt32
+          openRaw full 0o2000001 (USize.ofNat permissions)
       redirInstall saved source targets
       pure (.ok ())
     catch e =>
       pure (.error s!"{target}: {ioErrorText e}")
+where
+  openRaw (full : String) (flags mode : USize) : IO UInt32 := do
+    let fd ← pathCall full fun p => Posix.syscall6 2 p flags mode 0 0 0
+    if fd > 0x7fffffff then
+      throw (match (0 - fd).toNat with
+        | 2 => .noFileOrDirectory full 2 ""
+        | 21 => .inappropriateType none 21 ""
+        | 6 => .otherError 6 "no such device or address"
+        | _ => .permissionDenied none 13 "permission denied")
+    moveHigh fd.toUInt32
 
 def applyRedirsLoop
     (expandWord : ReplState → SWord → IO (ReplState × Except String String))
@@ -2686,7 +2791,7 @@ def applyRedirsLoop
       | _ => String.intercalate " " words
     s!"{shown}: ambiguous redirect"
   let duplicate := fun (saved : IO.Ref (List (UInt32 × Option UInt32))) (to n : UInt32) => do
-    if !(← isOpen n) then pure (.error s!"{n}: Bad file descriptor")
+    if !(← isOpen n) then pure (if to == n then .ok () else .error s!"{n}: Bad file descriptor")
     else
       redirSave saved to
       let _ ← Posix.dup2 n to
@@ -2770,18 +2875,19 @@ def emitRes (r : ReplState × EvalResult) (argv : List String := []) : IO (ReplS
     pure (setLastExit r.1 code, { r.2 with ok := code == 0, exitCode := code, stdout := "", stderr := "", mixed := [] })
 
 def stageStdin (s : ReplState) (piped : Bool) : SCmd → Nat
-  | .simple _ _ _ => s.x.jobStdin
+  | .simple _ _ _ | .at _ _ (.simple _ _ _) => s.x.jobStdin
   | _ => if piped then 2 else s.x.jobStdin
 
 def readsStdin (rs : List SRedir) : Bool :=
   rs.any (fun r => r.fd == 0 && match r.op with | .outT | .outForce | .outA | .bothT | .bothA => false | _ => true)
 
 def keptTraps (s : ReplState) : List (String × String) :=
-  s.traps.filter (fun (k, cmd) => cmd.isEmpty || (k == "ERR" && s.x.errtrace))
+  s.traps.filter (fun (k, cmd) => cmd.isEmpty || (k == "ERR" && s.x.errtrace) || (k == "DEBUG" && s.x.functrace))
 
 def subTraps (s : ReplState) : ReplState :=
   { s with traps := keptTraps s, x.inner := true,
-           x.shownTraps := if s.x.shownTraps.isEmpty then s.traps else s.x.shownTraps }
+           x.shownTraps := if s.x.shownTraps.isEmpty then s.traps else s.x.shownTraps
+           x.place := if s.x.place.on then { s.x.place with depth := s.x.place.depth + 1, reseed := true } else s.x.place }
 
 def promptBlocked : Nat := [2, 3, 15, 20, 21, 22].foldl (fun m n => m ||| signalBit n) 0
 
@@ -2855,7 +2961,7 @@ def pollTraps (run : ReplState → SCmd → IO (ReplState × EvalResult)) (befor
       let (s, res) :=
         if s.x.abort.isNone then (s, res)
         else (setLastExit { s with x.abort := none } 130, { res with exitCode := 130, shouldExit := false, flow := .none })
-      match parseScript act with
+      match parseScript act (if s.x.place.on then some 1 else none) with
       | .error e =>
         reportSyntax "trap" e
         pure (s, res)
@@ -2963,7 +3069,7 @@ def runExitTrap (run : ReplState → SCmd → IO (ReplState × EvalResult)) (r :
   | none => pure r
   | some act =>
     if act.isEmpty then return r
-    match parseScript act with
+    match parseScript act (if s.x.place.on then some 1 else none) with
     | .error e =>
       reportSyntax "exit trap" e
       pure r
@@ -3061,7 +3167,7 @@ def namesProcess (text : String) : Bool :=
 
 def opensSubshell : SCmd → Bool
   | .subshell _ => true
-  | .redir c _ => opensSubshell c
+  | .redir c _ | .at _ _ c => opensSubshell c
   | _ => false
 
 def forkStages (run : ReplState → SCmd → IO (ReplState × EvalResult)) (enter : Nat → IO Unit) (s : ReplState) :
@@ -3083,8 +3189,9 @@ def forkStages (run : ReplState → SCmd → IO (ReplState × EvalResult)) (ente
       let self ← Posix.syscall6 39 0 0 0 0 0 0
       let start := { subTraps s with
         x.jobPid := self.toNat, x.sigMask := 0, x.fatalMask := 0, x.session := .none, x.shared := false, x.quitOff := false
+        x.place.depth := s.x.place.depth + (if opensSubshell stage || stage matches .at _ _ (.simple _ _ _) then 0 else 1)
         x.direct := if opensSubshell stage then 1 else 0
-        x.execTail := stage matches .simple _ _ _
+        x.execTail := stage matches .simple _ _ _ | .at _ _ (.simple _ _ _)
         x.jobStdin := stageStdin s prev.isSome stage }
       let (ended, res) ← runExitTrap run (landed (← run start stage))
       let _ ← finishDrains [] ended
@@ -3095,7 +3202,7 @@ def forkStages (run : ReplState → SCmd → IO (ReplState × EvalResult)) (ente
 
 def ownInterrupts (run : ReplState → SCmd → IO (ReplState × EvalResult)) (s : ReplState) (cmd : SCmd) :
     IO (ReplState × EvalResult) := do
-  if cmd matches .simple _ _ _ then return ← run s cmd
+  if cmd matches .simple _ _ _ | .at _ _ (.simple _ _ _) then return ← run s cmd
   let r ← run (← startSession s .command) cmd
   if r.1.x.abort == some 130 || (← pendingSignal (readMask r.1)).isSome then dieInterrupted
   pure r
@@ -3234,6 +3341,7 @@ where
       { okRes with ok := ok, exitCode := if ok then 0 else 1, mixed := results.map fun | .ok t => (.out, t) | .error t => (.err, t) }
 
 def execTailPos : SCmd → Bool
+  | .at _ _ c => execTailPos c
   | .simple _ _ _ => true
   | .subshell body => execTailPos body
   | _ => false
@@ -3266,7 +3374,7 @@ def startProcSub (body trap : ReplState → SCmd → IO (ReplState × EvalResult
         let _ ← Posix.dup2 given (if reads then 1 else 0)
         for fd in siblings do closeFd fd
         closeInternalFds
-        match parseScript src with
+        match parseScript src (if s.x.place.on then some s.x.place.line else none) with
         | .error e =>
           reportSyntax "process substitution" e
           pure 2
@@ -3275,7 +3383,7 @@ def startProcSub (body trap : ReplState → SCmd → IO (ReplState × EvalResult
             interactiveTty := false, x.jobPid := (← selfPid).toNat, x.sigMask := 0, x.fatalMask := 0, x.session := .none
             x.shared := false, x.quitOff := false, x.holdTraps := false, x.ignored := none
             x.direct := if opensSubshell cmd then 1 else 0
-            x.execTail := cmd matches .simple _ _ _ }
+            x.execTail := cmd matches .simple _ _ _ | .at _ _ (.simple _ _ _) }
           let (ended, res) ← runExitTrap trap (landed (← body start cmd))
           let _ ← finishDrains [] ended
           pure res.exitCode
@@ -3413,8 +3521,14 @@ def sliceArray (s : ReplState) (spec name : String) : Except Failed (ReplState �
     .ok (s1, ← (sliceIndexed off len top ((getArray s1 name).getD [])).mapError (s1, ·))
   | none =>
     if isAssocName s name then
-      let (s1, off, len) ← evalSubstrRange s spec (· ≤ vals.length)
-      .ok (s1, sliceList off len (arrayVals s1 name))
+      let (s1, off, len) ← evalSubstrRange s spec (fun o => o ≤ vals.length && 0 ≤ o + vals.length + 1)
+      let from_ := if off < 0 then off + vals.length + 1 else off
+      if from_ < 0 || off > vals.length then .ok (s1, [])
+      else match len with
+        | some l =>
+          if l < 0 then .error (s1, s!"{l}: substring expression < 0")
+          else .ok (s1, sliceList (max 0 (from_ - 1)) (some (max 1 l)) (arrayVals s1 name))
+        | none => .ok (s1, sliceList (max 0 (from_ - 1)) none (arrayVals s1 name))
     else (substrVal s spec (vals.headD "")).map fun (s1, t) => (s1, [t])
 
 def sliceParams (s : ReplState) (spec : String) : Except Failed (ReplState × List String) := do
@@ -3474,6 +3588,22 @@ def assignTarget (s : ReplState) (name : String) (key : Option String) (v : Stri
   match setArrayElem s2 target i val with
   | some s3 => .ok s3
   | none => .error (s2, s!"{name}[{key}]: bad array subscript")
+where
+  instead (name : String) (key : Option String) (op : String) : ReplState × Except String String → IO (ReplState × Except String String)
+    | (s, r) =>
+      if op == ":=" || op == "=" then
+        match r with
+        | .error e => pure (s, .error e)
+        | .ok v =>
+          match assignTarget s name key v with
+          | .ok next => pure (next, .ok (if key.isSome then v else (lookupParamVal next name).getD v))
+          | .error (next, e) => pure (next, .error e)
+      else
+        let shown := match key with | some k => s!"{name}[{k}]" | none => name
+        let msg := match r with
+          | .ok m => if !m.isEmpty then m else if op == "?" then "parameter not set" else "parameter null or not set"
+          | .error e => e
+        pure (s, .error (if tagged msg then msg else s!"\x01{shown}: {msg}"))
 
 def appendVar (s : ReplState) (k v : String) : Except Failed ReplState := do
   let target := refName s k
@@ -3723,18 +3853,41 @@ def evalShoptArgs (s : ReplState) (args : List String) : ReplState × EvalResult
 def evalShoptCmd (s : ReplState) (args : List String) : ReplState × EvalResult :=
   match args with
   | n :: rest =>
-    if n.startsWith "-" then evalShoptArgs s args
+    if n.startsWith "-" then
+      let given := args.takeWhile (·.startsWith "-")
+      if given.any (·.contains 'o') then goOptions (String.join given) (args.drop given.length)
+      else evalShoptArgs s args
     else
       let rec goShow (acc : List (FileRules.Stream × String)) (code : Int) : List String → ReplState × EvalResult
         | [] => (s, { okRes with ok := code == 0, exitCode := code, mixed := acc.reverse })
         | m :: more =>
           match getShopt s m with
           | some on =>
-            let pad := String.ofList (List.replicate (15 - min 15 m.length) ' ')
+            let pad := String.ofList (List.replicate (20 - m.length) ' ')
             goShow ((.out, m ++ pad ++ "\t" ++ (if on then "on" else "off") ++ "\n") :: acc) (if on then code else 1) more
           | none => goShow ((.err, s!"shopt: {m}: invalid shell option name\n") :: acc) 1 more
       goShow [] 0 (n :: rest)
-  | [] => evalShoptArgs s args
+  | [] => goTable
+where
+  goTable : ReplState × EvalResult := (s, okRes (String.join ((allShopts s).map fun (n, on) =>
+    n ++ String.ofList (List.replicate (20 - n.length) ' ') ++ "\t" ++ (if on then "on" else "off") ++ "\n")))
+  goOptions (flag : String) (names : List String) : ReplState × EvalResult :=
+    let turned := if flag.contains 's' then some true else if flag.contains 'u' then some false else none
+    match turned, names with
+    | some on, _ :: _ => names.foldl (fun (st, r) n => match setOptName st n on with
+        | some st' => (st', r)
+        | none => (st, { errRes s!"shopt: {n}: invalid option name" with stderr := r.stderr ++ s!"shopt: {n}: invalid option name\n" })) (s, okRes)
+    | _, _ =>
+      let known := optionStates s
+      let asked := if names.isEmpty then known.filter (fun (_, on) => turned.all (· == on)) else names.filterMap (fun n => (known.lookup n).map (n, ·))
+      let missing := names.filter (fun n => (known.lookup n).isNone)
+      let good := missing.isEmpty && (names.isEmpty || asked.all (·.2))
+      let line := fun ((n, on) : String × Bool) =>
+        if flag.contains 'p' then s!"set {if on then "-" else "+"}o {n}\n"
+        else n ++ String.ofList (List.replicate (20 - n.length) ' ') ++ "\t" ++ (if on then "on" else "off") ++ "\n"
+      (s, { ok := good, exitCode := if good then 0 else 1
+            stdout := if flag.contains 'q' then "" else String.join (asked.map line)
+            stderr := String.join (missing.map fun n => s!"shopt: {n}: invalid option name\n") })
 
 def evalCatFast (s : ReplState) (args : List String) : IO (Option EvalResult) := do
   let mut files : List String := []
@@ -4190,6 +4343,12 @@ def evalDeclareCmd (s : ReplState) (kw : String) (args : List String) : ReplStat
   let has := fun (c : Char) => fl.contains c
   let isLocalKw := kw == "local"
   if isLocalKw && s.locals.isEmpty then (s, errRes "local: can only be used in a function")
+  else if has 'f' || has 'F' then
+    let names := if items.isEmpty then sortStrings (s.funcs.map (·.1)) else items
+    let found := names.map (fun n => (n, getFunc s n))
+    let ok := found.all (·.2.isSome)
+    (s, { okRes with ok := ok, exitCode := if ok then 0 else 1, mixed := found.filterMap fun (n, body) => body.map fun src =>
+      (.out, if has 'F' then (if items.isEmpty then s!"declare -f {n}\n" else n ++ "\n") else s!"{n} () \n{src}\n") })
   else if has 'p' || (items.isEmpty && !isLocalKw) then
     let names := if items.isEmpty then sortStrings (s.vars.map (·.1) ++ s.arrays.map (·.1) ++ s.x.assocs.map (·.1)) else items
     let found := names.map (fun n => (n, formatDeclareVar s n))
@@ -4344,14 +4503,14 @@ def leafPost (run : ReplState → SCmd → IO (ReplState × EvalResult)) (supp :
   match getTrap s "ERR" with
   | none => pure (s, res)
   | some tc =>
-    match parseScript tc with
+    match parseScript tc (if s.x.place.on then some s.x.place.line else none) with
     | .error e =>
       reportSyntax "trap" e
       pure (s, res)
     | .ok c =>
       if tc.isEmpty then return (s, res)
-      let (s2, tr) ← settleFault <$> run { setLastExit s res.exitCode with x.trapExit := some res.exitCode } c
-      let s2 := { s2 with x.trapExit := s.x.trapExit }
+      let (s2, tr) ← settleFault <$> run { setLastExit s res.exitCode with x.trapExit := some res.exitCode, x.place.trapping := true } c
+      let s2 := { s2 with x.trapExit := s.x.trapExit, x.place := { s2.x.place with line := s.x.place.line, trapping := s.x.place.trapping } }
       if tr.shouldExit then
         return (s2, { tr with stdout := res.stdout ++ tr.stdout, stderr := res.stderr ++ tr.stderr })
       pure (setLastExit s2 res.exitCode, { res with stdout := res.stdout ++ tr.stdout, stderr := res.stderr ++ tr.stderr })
@@ -4363,12 +4522,13 @@ def runTrapCmd (run : ReplState → SCmd → IO (ReplState × EvalResult)) (sig 
   | none => pure (s, res)
   | some tc =>
     if tc.isEmpty then return (s, res)
-    match parseScript tc with
+    match parseScript tc (if s.x.place.on then some s.x.place.line else none) with
     | .error e =>
       reportSyntax "trap" e
       pure (s, res)
     | .ok c =>
-      let (s2, tr) ← settleFault <$> run s c
+      let (s2, tr) ← settleFault <$> run { s with x.place.trapping := true } c
+      let s2 := { s2 with x.place := { s2.x.place with line := s.x.place.line, trapping := s.x.place.trapping } }
       if tr.shouldExit then
         return (s2, { tr with stdout := res.stdout ++ tr.stdout, stderr := res.stderr ++ tr.stderr })
       pure (setLastExit s2 s.lastExit, { res with stdout := res.stdout ++ tr.stdout, stderr := res.stderr ++ tr.stderr })
@@ -4550,7 +4710,7 @@ def applyPatOp (expandPart : ReplState → SPart → IO (ReplState × Except Str
   let oneWord := quoted && idx == "*"
   let unset := [SPart.lit "\x00"]
   let (s, found) ← if isList then pure (s, .ok "") else expandPart s <| match target with
-    | .arrElem n i _ _ => .arrElem n i "-" unset
+    | .arrElem n i _ _ => .arrElem n i (if s.nounset then "" else "-") unset
     | _ => .param name (if s.nounset then "" else "-") unset
   let .ok value := found | return (s, found.map fun _ => (false, []))
   let items := if isList then (if isElem then arrayVals s name else s.posArgs) else if value == "\x00" then [] else [value]
@@ -4624,7 +4784,7 @@ def applyPatOp (expandPart : ReplState → SPart → IO (ReplState × Except Str
     | "%" => .ok (items.map fun v => String.ofList (Leash.ShellGlob.trimSuffixChars (op == "%%") pat.toList v.toList s.x.extglob))
     | "#" => .ok (items.map fun v => String.ofList (Leash.ShellGlob.trimPrefixChars (op == "##") pat.toList v.toList s.x.extglob))
     | "/" => .ok (items.map fun v => String.ofList (Leash.ShellGlob.replaceModeChars
-        (if op == "/#" then 1 else if op == "/%" then 2 else 0) (op == "//") pat.toList (fill rep.toList) v.toList s.x.extglob))
+        (if op == "/#" then 1 else if op == "/%" then 2 else 0) (op == "//") pat.toList (fill rep.toList) v.toList s.x.extglob s.x.nocasematch))
     | "^" | "," => .ok (if pat.isEmpty && patPs.any (· matches .dq _ | .sq _) then items else items.map (Leash.ShellGlob.caseModStr op · pat))
     | "@U" => .ok (items.map (Leash.ShellGlob.caseModStr "^^" ·))
     | "@L" => .ok (items.map (Leash.ShellGlob.caseModStr ",," ·))
@@ -4747,12 +4907,13 @@ def evalCondExprFuel (fuel : Nat) (s : ReplState) (e : CondExpr)
         match Leash.ShellRegex.parseRegex rv with
         | none => pure (s2, .error s!"invalid regex: {rv}")
         | some _ =>
-          match Leash.ShellRegex.regexMatch rv lv with
+          match Leash.ShellRegex.regexMatch rv lv s2.x.nocasematch with
           | some groups => pure (setArrayList s2 "BASH_REMATCH" groups, .ok true)
           | none => pure (setArrayList s2 "BASH_REMATCH" [], .ok false)
       | "<" => pure (s2, .ok (lv < rv))
       | ">" => pure (s2, .ok (lv > rv))
-      | "==" | "=" | "!=" => pure (s2, .ok ((op == "!=") != Leash.ShellGlob.globMatch rv lv true))
+      | "==" | "=" | "!=" => pure (s2, .ok ((op == "!=") != (if s2.x.nocasematch then Leash.ShellGlob.globMatch (rv.map (shiftCase false)) (lv.map (shiftCase false)) true
+          else Leash.ShellGlob.globMatch rv lv true)))
       | _ =>
         match evalArithInt s2 lv with
         | .error (s3, err) => pure (s3, .error (if tagged err then err else "\x04" ++ err))
@@ -4795,10 +4956,12 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
       | .error e => pure (cur, .error e)
       | .ok raw =>
         let cur ← if cur.x.shared && namesProcess raw then ownProcess cur else pure cur
+        let (cur, raw) := getSpecialParam.rolled cur raw
         match evalArithInt cur raw with
         | .error (cur', e) => pure (cur', .error e)
         | .ok (cur', v) => pure (cur', .ok (toString v))
     | .param name op arg =>
+      let s := if s.x.place.on && (name == "RANDOM" || name == "SRANDOM") then getSpecialParam.roll s else s
       let s ← if s.x.shared && (name == "BASHPID" || (op == "!" && lookupParamVal s name == some "BASHPID")) then ownProcess s else pure s
       if op == "!" && (s.x.namerefs.find? (·.2.1 == name)).isSome then
         pure (s, .ok ((s.x.namerefs.find? (·.2.1 == name)).map (·.2.2) |>.getD ""))
@@ -4823,25 +4986,8 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
       match op with
       | "#len" => pure (s, .ok (toString v.length))
       | ":-" | "-" => if useVal then pure (s, .ok v) else expArg
-      | ":=" | "=" =>
-        if useVal then pure (s, .ok v)
-        else
-          let (cur, r) ← expArg
-          match r with
-          | .error e => pure (cur, .error e)
-          | .ok dv =>
-            match assignTypedVarChecked cur name dv with
-            | .ok cur' => pure (cur', .ok ((lookupParamVal cur' name).getD dv))
-            | .error (cur', e) => pure (cur', .error e)
+      | ":=" | "=" | ":?" | "?" => if useVal then pure (s, .ok v) else assignTarget.instead name none op (← expArg)
       | ":+" | "+" => if useVal then expArg else pure (s, .ok "")
-      | ":?" | "?" =>
-        if useVal then pure (s, .ok v)
-        else
-          let (cur, r) ← expArg
-          let msg := match r with
-            | .ok m => if !m.isEmpty then m else if op == "?" then "parameter not set" else "parameter null or not set"
-            | .error e => e
-          pure (cur, .error (if tagged msg then msg else s!"\x01{name}: {msg}"))
       | _ => pure (s, .ok v)
     | .arrElem name idxPs op arg =>
       let (s1, ir) ← expandPartsFlatFuel f s idxPs psRefOpt
@@ -4875,12 +5021,14 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
             match getAssocArr s1 name with
             | some m => .ok (s1, assocGet idxStr m)
             | none =>
+              let (s1, idxStr) := getSpecialParam.rolled s1 idxStr
               match evalArithInt s1 idxStr with
               | .error (s2, e) => .error (s2, tagSubscript e)
               | .ok (s2, idx) => .ok (s2, getArrayElem s2 name idx)
           match er with
           | .error (s2, e) => pure (s2, .error e)
           | .ok (s2, valOpt) =>
+            if s2.nounset && valOpt.isNone && !opAllowsUnset op then return (s2, .error s!"\x01{name}[{idxStr}]: unbound variable")
             let v := valOpt.getD ""
             let expArg := expandPartsFlatFuel f s2 arg psRefOpt
             match op with
@@ -4895,6 +5043,8 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
                 | .ok (s4, t) => pure (s4, .ok t)
             | ":-" | "-" => if paramUseVal op valOpt then pure (s2, .ok v) else expArg
             | ":+" | "+" => if paramUseVal op valOpt then expArg else pure (s2, .ok "")
+            | ":=" | "=" | ":?" | "?" =>
+              if paramUseVal op valOpt then pure (s2, .ok v) else assignTarget.instead name (some idxStr) op (← expArg)
             | _ => pure (s2, .ok v)
     | .arrLen name idxPs =>
       let whole := match idxPs with
@@ -5077,8 +5227,9 @@ def expandWordsFuel (fuel : Nat) (s : ReplState) (ws : List SWord)
           let pat := if cur.noglob || parts.all (·.2) then []
             else (parts.foldl (fun acc (t, q) => acc ++ (if q then Leash.ShellGlob.escapeLit t else t)) "").toList
           let found ← if Leash.ShellGlob.hasGlobMeta pat || (cur.x.extglob && Leash.ShellGlob.hasExtOp pat) then
-              expandGlobPattern (workDir cur) pat cur.sandboxRoot true cur.dotglob cur.x.extglob cur.x.globstar
+              expandGlobPattern (workDir cur) pat cur.sandboxRoot true cur.dotglob cur.x.extglob cur.x.globstar cur.x.nocaseglob
             else pure [plain]
+          if found.isEmpty && cur.x.failglob then return (cur, .error s!"no match: {plain}")
           out := (if found.isEmpty && !cur.nullglob then [plain] else found) ++ out
         pure (cur, .ok out)) s [] (Leash.ShellBrace.expandBraceWords ws)
 
@@ -5095,15 +5246,19 @@ def runCmdSubFuel (fuel : Nat) (s : ReplState) (src : String) : IO (String × Re
   | 0 => do pure ("", ← limitHit s)
   | f + 1 => do
     if s.x.abort.isSome then return ("", s)
-    match parseScript src with
+    match parseScript src (if s.x.place.on then some s.x.place.line else none) with
     | .error e =>
       reportSyntax "command substitution" e
       pure ("", setLastExit s 2)
-    | .ok cmd =>
+    | .ok parsed =>
+      let cmd := match parsed with
+        | .at _ _ c@(.simple [] [] [_]) => c
+        | c => c
       let s ← settleJobs s
       let sub : ReplState := { detachJobs (freshLocals (subTraps s)) false with
         interactiveTty := false, x.session := s.x.session.inner, x.holdTraps := true, x.shared := true
-        x.direct := if cmd matches .simple _ _ _ then 1 else 0 }
+        errexit := s.errexit && s.x.inheritErrexit
+        x.direct := if cmd matches .simple _ _ _ | .at _ _ (.simple _ _ _) then 1 else 0 }
       let body : SCmd := match cmd with
         | .simple [] [] [r] =>
           match r.op with
@@ -5135,14 +5290,21 @@ def callFunctionFuel (fuel : Nat) (s : ReplState) (name bodySrc : String) (args 
   match fuel with
   | 0 => do pure (abortEval 1 (← limitHit s))
   | f + 1 => do
-    match parseScript bodySrc with
+    let home := if s.x.place.on then some ((s.x.place.bodies.lookup name).getD (1, "")) else none
+    match parseScript bodySrc (home.map (·.1)) with
     | .error e => pure (setLastExit s 2, errRes s!"parse error in function: {e.msg}" 2)
     | .ok body =>
       let savedPos := s.posArgs
-      let hidden := fun (k : String) => (k == "RETURN" && !s.x.functrace) || (k == "ERR" && !s.x.errtrace)
+      let hidden := fun (k : String) => ((k == "RETURN" || k == "DEBUG") && !s.x.functrace) || (k == "ERR" && !s.x.errtrace)
       let saved := s.traps.filter (hidden ·.1)
       let entered : ReplState := { s with traps := s.traps.filter (!hidden ·.1), posArgs := args, locals := [] :: s.locals,
                                           localArrays := [] :: s.localArrays, x.localAssocs := [] :: s.x.localAssocs, x.callNames := name :: s.x.callNames }
+      let entered := match home with
+        | some (_, file) => { entered with x.place := { s.x.place with file := file, calls := (s.x.place.line, file) :: s.x.place.calls } }
+        | none => entered
+      let entered ← if s.x.functrace && home.isSome && !s.x.place.trapping then
+          pure (← runTrapCmd (fun st c => evalSCmdFuel f st c none true) "DEBUG" entered okRes).1
+        else pure entered
       let (after1, res1) ← evalSCmdFuel f entered body stdinOpt
       let (after0, res) ← runTrapCmd (fun st c => evalSCmdFuel f st c none true) "RETURN" after1 res1
       let after := { after0 with traps := saved.foldl (fun ts (k, v) => setAssoc k v ts) after0.traps }
@@ -5158,6 +5320,10 @@ def callFunctionFuel (fuel : Nat) (s : ReplState) (name bodySrc : String) (args 
         match after.x.localAssocs with
         | afr :: afs => (afr, afs)
         | [] => ([], [])
+      let backAt := fun (st : ReplState) => if st.x.place.on then
+          { st with x.place := { st.x.place with
+              line := s.x.place.line, file := s.x.place.file, calls := s.x.place.calls
+              started := if frame.any (·.1 == "SECONDS") then s.x.place.started else st.x.place.started } } else st
       let unnamed := { restoreAttrs s after (frame.map (·.1)) with x.callNames := s.x.callNames }
       let unref := { unnamed with
         posArgs := savedPos
@@ -5169,11 +5335,11 @@ def callFunctionFuel (fuel : Nat) (s : ReplState) (name bodySrc : String) (args 
       match res.flow with
       | .ret c =>
         let finalRes : EvalResult := { res with ok := c == 0, exitCode := c, flow := .none }
-        pure (setLastExit restored c, finalRes)
+        pure (backAt (setLastExit restored c), finalRes)
       | .exit c =>
         pure (setLastExit (if after.x.hooks || after.x.abort.isSome then restored else after) c, { res with ok := c == 0, exitCode := c, shouldExit := true })
       | _ =>
-        pure (restored, { res with flow := .none })
+        pure (backAt restored, { res with flow := .none })
 
 
 
@@ -5460,7 +5626,7 @@ def evalArgvFuel (fuel : Nat) (s : ReplState) (cmdEnv : List (String × String))
           let joined := String.intercalate " " eargs
           if joined.trimAscii.isEmpty then pure (s, okRes)
           else
-            match parseLines joined with
+            match parseLines joined (if s.x.place.on then some s.x.place.line else none) with
             | .error e => pure (setLastExit s 2, errRes s!"eval: {e.msg}" 2)
             | .ok cs => evalLines (fun st c => evalSCmdFuel f st c stdinOpt) s cs
         | "source", path :: sargs | ".", path :: sargs =>
@@ -5479,7 +5645,13 @@ def evalArgvFuel (fuel : Nat) (s : ReplState) (cmdEnv : List (String × String))
               let sBypass := unsetFunc s subCmd
               let (s', res) ← evalArgvFuel f sBypass effEnv (subCmd :: subArgs) stdinOpt
               pure ({ s' with funcs := s.funcs }, res)
-        | "type", names => pure (s, ← describeCmds "type" s cmdEnv names true)
+        | "type", targs =>
+          let given := targs.takeWhile (fun a => a.startsWith "-" && a.length > 1 && a != "--")
+          let flags := given.flatMap (fun a => (a.drop 1).toString.toList)
+          let rest := targs.drop given.length
+          match flags.find? (fun c => !"afptP".toList.contains c) with
+          | some c => pure (s, errRes s!"type: -{c}: invalid option\ntype: usage: type [-afptP] name [name ...]" 2)
+          | none => pure (s, ← describeCmds "type" s cmdEnv (if rest.head? == some "--" then rest.drop 1 else rest) true flags)
         | "[", targs =>
           match targs.reverse with
           | "]" :: revInner =>
@@ -5746,7 +5918,11 @@ def evalSourceFuel (fuel : Nat) (s : ReplState) (path : String) (args : List Str
         | .ok cmds =>
           let run := fun st c => evalSCmdFuel f st c stdinOpt
           let outer := s.x.callNames
-          let s := { s with x.callNames := "source" :: outer }
+          let here := s.x.place
+          let s := { s with x.callNames := "source" :: outer
+                            x.place := { s.x.place with file := path, calls := (s.x.place.line, path) :: s.x.place.calls } }
+          let back := fun (st : ReplState) =>
+            { st with x.callNames := outer, x.place := { st.x.place with line := here.line, file := here.file, calls := here.calls } }
           let (s1, res0) ←
             if args.isEmpty then
               evalLines run s cmds
@@ -5758,7 +5934,7 @@ def evalSourceFuel (fuel : Nat) (s : ReplState) (path : String) (args : List Str
             | .ret c => { res0 with flow := .none, exitCode := c, ok := c == 0 }
             | _ => res0
           let (s2, res) ← runTrapCmd (fun st c => evalSCmdFuel f st c none true) "RETURN" s1 res1
-          pure (setLastExit { s2 with x.callNames := outer } res.exitCode, res)
+          pure (setLastExit (back s2) res.exitCode, res)
       catch e =>
         if (leftCode e).isSome then throw e
         pure (s, errRes s!"{path}: {e}" 1)
@@ -5770,6 +5946,7 @@ def evalJobFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (suppressErrexit : Boo
   | f + 1 => do
     match cmd with
     | .group body => evalJobFuel f s body suppressErrexit
+    | .at line text inner => evalJobFuel f { s with x.place.line := line, x.place.text := text } inner suppressErrexit
     | .redir inner rs =>
       let psRef ← IO.mkRef ([] : List UInt32)
       let saved ← IO.mkRef ([] : List (UInt32 × Option UInt32))
@@ -5795,6 +5972,34 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
   match fuel with
   | 0 => do pure (abortEval 1 (← limitHit s))
   | f + 1 => do
+    if let .at line text inner := cmd then
+      let s ← if s.x.place.on then pure s else do
+        let mono ← IO.monoNanosNow
+        let clock ← withPage fun page => do
+          let _ ← Posix.syscall6 228 0 page 0 0 0 0
+          let bytes := (← peek page 16).toList
+          let read := fun (bs : List UInt8) => bs.foldr (fun b n => n * 256 + b.toNat) 0
+          pure (read (bytes.take 8) * 1000000000 + read (bytes.drop 8))
+        pure { s with x.place.wall := Int.ofNat clock - Int.ofNat mono }
+      let s := (arrive s line text (← IO.monoNanosNow)).1
+      let traced := !s.x.place.trapping && (lookupAssoc "DEBUG" s.traps).any (!·.isEmpty)
+      if !traced then return ← evalSCmdFuel f s inner stdinOpt suppressErrexit
+      let trace := fun (st : ReplState) => runTrapCmd (fun st c => evalSCmdFuel f st c none true) "DEBUG" st okRes
+      match (match inner with | .redir c _ => c | c => c) with
+      | .simple _ _ _ | .arithC _ | .condC _ | .caseC _ _ | .arrAssign _ _ _ | .arrElemAssign _ _ _ _ | .declArr _ _ _ | .forArith _ _ _ _ =>
+        let (s1, r) ← trace s
+        if r.shouldExit then return (s1, r)
+        return ← evalSCmdFuel f s1 inner stdinOpt suppressErrexit
+      | .pipe _ stages =>
+        let mut st := s
+        if !s.x.functrace then
+          for stage in stages do
+            if let .at line text (.simple _ _ _) := stage then
+              let (s1, r) ← trace (arrive st line text (← IO.monoNanosNow)).1
+              if r.shouldExit then return (s1, r)
+              st := s1
+        return ← evalSCmdFuel f st inner stdinOpt suppressErrexit
+      | _ => return ← evalSCmdFuel f s inner stdinOpt suppressErrexit
     let tail := s.x.execTail && execTailPos cmd
     let s := if s.x.execTail then { s with x.execTail := false } else s
     let s := if s.x.jobStdin == 2 && !(cmd matches .subshell _) then { s with x.jobStdin := 1 } else s
@@ -5803,6 +6008,7 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
     let s := if loops then { s with x.looping := true } else s
     let done ← (do
         match cmd with
+        | .at _ _ inner => evalSCmdFuel f s inner stdinOpt suppressErrexit
         | .seq cmds =>
           evalSeqPosixM (fun st c supp => evalSCmdFuel f st c stdinOpt supp) suppressErrexit s okRes cmds
         | .andOr first rest =>
@@ -5924,6 +6130,7 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
                           let (sAfter1, rawRes) ← evalArgvFuel f (if shadowed.isEmpty then runSt else enterPrefix runSt cmdEnv shadowed) cmdEnv argv none
                           let sAfter0 := if shadowed.isEmpty then sAfter1 else leavePrefix runSt sAfter1 shadowed
                           let sAfter := { sAfter0 with interactiveTty := sR.interactiveTty }
+                          let sAfter := if sAfter.x.place.on then assignShellVar sAfter "_" (argv.getLastD "") else sAfter
                           let (_, finalRes) ← emitRes (sAfter, rawRes) argv
                           pure (setLastExit sAfter finalRes.exitCode, finalRes)
             finally
@@ -5991,7 +6198,11 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
           | .ok items =>
             if !items.isEmpty && isReadonly sW var then
               return ← emitRes (← leafPost (fun st c => evalSCmdFuel f st c none true) suppressErrexit [] (arithFault sW s!"{var}: readonly variable"))
-            evalForLoopM (fun st c => evalSCmdFuel f st c stdinOpt suppressErrexit) var body sW "" "" 0 items
+            let run := fun st c => evalSCmdFuel f st c stdinOpt suppressErrexit
+            if !s.x.place.on then evalForLoopM run var body sW "" "" 0 items
+            else evalForLoopM (fun st c => do
+              let (s1, r) ← runTrapCmd (fun st c => evalSCmdFuel f st c none true) "DEBUG" (arrive st s.x.place.line s.x.place.text st.x.place.now).1 okRes
+              if r.shouldExit then pure (s1, r) else run s1 c) var body sW "" "" 0 items
         | .forArith initPs condPs stepPs body =>
           let (s1, initRes) ←
             if initPs.isEmpty then
@@ -6006,7 +6217,16 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
                 | .ok (s', _) => pure (s', Except.ok ())
           match initRes with
           | .error e => pure (arithFault s1 e)
-          | .ok () => runLoop (forArithRound (fun st ps => expandPartsFlatFuel f st ps none) (fun st c => evalSCmdFuel f st c stdinOpt suppressErrexit) condPs stepPs body) { cur := s1 }
+          | .ok () => runLoop (forArithRound (fun st ps => do
+              let st ← if s.x.place.on then
+                  pure (← runTrapCmd (fun st c => evalSCmdFuel f st c none true) "DEBUG" (arrive st s.x.place.line s.x.place.text st.x.place.now).1 okRes).1
+                else pure st
+              let (st, r) ← expandPartsFlatFuel f st ps none
+              match r with
+              | .ok raw =>
+                let (st, raw) := getSpecialParam.rolled st raw
+                pure (st, .ok raw)
+              | .error e => pure (st, .error e)) (fun st c => evalSCmdFuel f st c stdinOpt suppressErrexit) condPs stepPs body) { cur := s1 }
         | .whileC isUntil cond body =>
           runLoop (whileRound (fun st c supp => evalSCmdFuel f st c stdinOpt supp) isUntil suppressErrexit cond body) { cur := s }
         | .caseC word arms => withProcSubs fun psRef => do
@@ -6016,6 +6236,7 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
           | .ok target =>
             evalCaseArmsM (fun st w => expandWordToStrFuel f st w (some psRef)) (fun st c => evalSCmdFuel f st c stdinOpt suppressErrexit) target sW arms
         | .funDef name src =>
+          let s := if s.x.place.on then { s with x.place.bodies := (name, s.x.place.line, s.x.place.file) :: s.x.place.bodies.filter (·.1 != name) } else s
           pure (setLastExit (setFunc s name src) 0, okRes)
         | .arithC ps =>
           let r ← do
@@ -6024,6 +6245,7 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
             | .error e => pure (fault cur e)
             | .ok raw =>
               let cur ← if cur.x.shared && namesProcess raw then ownProcess cur else pure cur
+              let (cur, raw) := getSpecialParam.rolled cur raw
               match evalArithInt cur raw with
               | .error (cur', e) => pure (arithFault cur' e)
               | .ok (cur', v) =>
@@ -6125,7 +6347,7 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
             pure (setLastExit cur 0, okRes)
       : IO (ReplState × EvalResult))
     let done := if loops then ({ done.1 with x.looping := looping }, done.2) else done
-    let polls := done.1.x.sigMask != 0 && (cmd matches .simple _ _ _ | .subshell _ | .pipe _ _ | .arithC _ | .condC _)
+    let polls := done.1.x.sigMask != 0 && (cmd matches .simple _ _ _ | .at _ _ _ | .subshell _ | .pipe _ _ | .arithC _ | .condC _)
     emitRes (enforceAbort (← if polls then settleSignals (fun st c => evalSCmdFuel f st c none true) s.lastExit done else pure done))
 
 end

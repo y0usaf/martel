@@ -99,6 +99,12 @@ def makeInitState (sandboxOpt : Option String) : IO (Except String ReplState) :=
       else if !named.startsWith "/" then pure false
       else try pure ((← IO.FS.realPath named).toString == normCwd) catch _ => pure false
     let env := if same || found.isNone then initEnv else setAssoc "PWD" normCwd initEnv
+    let depth := ((lookupAssoc "SHLVL" env).bind String.toNat?).getD 0
+    let env := setAssoc "SHLVL" (toString (depth + 1)) env
+    let uid ← Posix.syscall6 102 0 0 0 0 0 0
+    let euid ← Posix.syscall6 107 0 0 0 0 0 0
+    let host ← try IO.FS.readFile "/proc/sys/kernel/hostname" catch _ => pure ""
+    let exe ← try pure (← IO.FS.realPath "/proc/self/exe").toString catch _ => pure ""
     pure (.ok {
       cwd := normCwd
       env := env
@@ -113,6 +119,11 @@ def makeInitState (sandboxOpt : Option String) : IO (Except String ReplState) :=
       ppid := ppid
       umask := mask.toNat
       x.startUmask := mask.toNat
+      x.place.uid := uid.toNat
+      x.place.euid := euid.toNat
+      x.place.host := host.trimAscii.toString
+      x.place.exe := exe
+      x.place.started := ← IO.monoNanosNow
     })
 
 def stripTrailingNl (s : String) : String :=

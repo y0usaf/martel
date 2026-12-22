@@ -179,7 +179,9 @@ def trimPrefixChars (longest : Bool) (pat v : List Char) (ext : Bool := false) :
   | some k => v.drop k
   | none => v
 
-def replaceChars (all : Bool) (pat : List Char) (rep : List Char → List Char) (v : List Char) (ext : Bool := false) : List Char :=
+def replaceChars (all : Bool) (pat : List Char) (rep : List Char → List Char) (v : List Char) (ext : Bool := false) (anyCase : Bool := false) : List Char :=
+  let folded := fun (cs : List Char) => if anyCase then cs.map Char.toLower else cs
+  let pat := folded pat
   let lit := if hasUnescapedMeta pat || (ext && hasExtOp pat) then none else some (unescapePat pat)
   let rec go (fuel : Nat) (cs : List Char) (acc : List Char) (done : Bool) : List Char :=
     match fuel with
@@ -191,8 +193,8 @@ def replaceChars (all : Bool) (pat : List Char) (rep : List Char → List Char) 
         if done then acc.reverse ++ cs
         else
           let hit := match lit with
-            | some l => if l.isPrefixOf cs then some l.length else none
-            | none => ((List.range cs.length).reverse.map (· + 1)).find? (fun k => globMatchChars pat (cs.take k) ext)
+            | some l => if l.isPrefixOf (if anyCase then folded (cs.take l.length) else cs) then some l.length else none
+            | none => ((List.range cs.length).reverse.map (· + 1)).find? (fun k => globMatchChars pat (folded (cs.take k)) ext)
           match hit with
           | some k => go f (cs.drop k) ((rep (cs.take k)).reverseAux acc) (!all)
           | none => go f rest (c :: acc) false
@@ -244,26 +246,27 @@ theorem globMatch_lit_exact (s : String) (h : ∀ c ∈ s.toList, isGlobMeta c =
   unfold globMatch globMatchChars
   exact globFuel_lit_exact s.toList _ (by omega) h
 
-def replaceModeChars (mode : Nat) (all : Bool) (pat : List Char) (rep : List Char → List Char) (v : List Char) (ext : Bool := false) : List Char :=
+def replaceModeChars (mode : Nat) (all : Bool) (pat : List Char) (rep : List Char → List Char) (v : List Char) (ext : Bool := false) (anyCase : Bool := false) : List Char :=
+  let folded := fun (cs : List Char) => if anyCase then cs.map Char.toLower else cs
   if mode == 1 then
     if pat.isEmpty then rep [] ++ v
     else
       let n := v.length
-      match ((List.range n).reverse.map (· + 1)).find? (fun k => globMatchChars pat (v.take k) ext) with
+      match ((List.range n).reverse.map (· + 1)).find? (fun k => globMatchChars (folded pat) (folded (v.take k)) ext) with
       | some k => rep (v.take k) ++ v.drop k
       | none =>
-        if globMatchChars pat [] ext then rep [] ++ v else v
+        if globMatchChars (folded pat) [] ext then rep [] ++ v else v
   else if mode == 2 then
     if pat.isEmpty then v ++ rep []
     else
       let n := v.length
-      match (List.range n).find? (fun k => globMatchChars pat (v.drop k) ext) with
+      match (List.range n).find? (fun k => globMatchChars (folded pat) (folded (v.drop k)) ext) with
       | some k => v.take k ++ rep (v.drop k)
       | none =>
-        if globMatchChars pat [] ext then v ++ rep [] else v
-  else if v.isEmpty && !pat.isEmpty && globMatchChars pat [] ext then rep []
+        if globMatchChars (folded pat) [] ext then v ++ rep [] else v
+  else if v.isEmpty && !pat.isEmpty && globMatchChars (folded pat) [] ext then rep []
   else
-    replaceChars all pat rep v ext
+    replaceChars all pat rep v ext anyCase
 
 def caseModStr (op : String) (v : String) (pat : String := "") : String :=
   let cs := v.toList
