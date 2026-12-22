@@ -928,6 +928,8 @@ def scanIdentEnd (st : PSt) : PSt :=
       | some ch => if isIdentChar ch then go f (pAdv s) else s
       | none => s
   go (loopFuel st) st
+where
+  sized (name : String) : SPart := if name == "@" || name == "*" then .param "#" "" [] else .param name "#len" []
 
 def scanDigitsEnd (st : PSt) : PSt :=
   let rec go : Nat → PSt → PSt
@@ -1229,7 +1231,7 @@ def scanParamBraceF : Nat → Bool → PSt → Except SynErr (SPart × PSt)
   if isLen then
     match idxOpt, pPeek s2b with
     | some idxPs, some '}' => return (.arrLen name idxPs, pAdv s2b)
-    | none, some '}' => return (.param name "#len" [], pAdv s2b)
+    | none, some '}' => return (scanIdentEnd.sized name, pAdv s2b)
     | _, none => throw { pos := st.pos, msg := "unterminated ${#...}", incomplete := true }
     | _, _ => throw { pos := s2b.pos, msg := "bad substitution", incomplete := false }
   if isIndirect then
@@ -1420,6 +1422,7 @@ def readSWord (st : PSt) (value : Bool := false) (named : Bool := true) : Except
           let (decoded, cur') ← scanAnsiCRaw (pAdv cur 2)
           acc := .sq decoded :: acc
           cur := cur'
+        | some '"' => cur := pAdv cur
         | some '(' =>
           acc := flush litAcc acc
           litAcc := []
@@ -1653,14 +1656,17 @@ def isFunDefAhead (st : PSt) : Bool :=
   match peekWordLit st with
   | some (w, s1) =>
     if w == "function" then true
-    else if isValidVarName w && !isKeyword w then
+    else if named w && !isKeyword w then
       let s2 := pSkipHws s1
       pPeek s2 == some '(' && pPeekAt (pSkipHws (pAdv s2)) 0 == some ')'
     else false
   | none => false
+where
+  named (w : String) : Bool :=
+    !w.isEmpty && w.toList.all (fun c => isIdentChar c || c == '-' || c == '.' || c == ':' || c == '+' || c == '@' || c == '/')
 
 def isCondUnaryOp (s : String) : Bool :=
-  s == "-z" || s == "-n" || s == "-e" || s == "-f" || s == "-d" || s == "-s" ||
+  s == "-a" || s == "-o" || s == "-R" || s == "-z" || s == "-n" || s == "-e" || s == "-f" || s == "-d" || s == "-s" ||
   s == "-r" || s == "-w" || s == "-x" || s == "-L" || s == "-h" || s == "-b" ||
   s == "-c" || s == "-p" || s == "-S" || s == "-O" || s == "-G" || s == "-u" ||
   s == "-g" || s == "-k" || s == "-t" || s == "-v"
@@ -2127,6 +2133,14 @@ where
     match p.marks with
     | none => 0
     | some (seen, line) => (List.range (upto - seen)).foldl (fun n i => if pPeekAt { p with pos := seen } i == some '\n' then n + 1 else n) line
+  word (s : PSt) : Except SynErr (SWord × PSt) := do
+    let (w, after) ← readSWord s
+    let named := match w with
+      | [.lit t] => t.startsWith "{" && t.endsWith "}" && isValidVarName ((t.drop 1).dropEnd 1).toString
+      | _ => false
+    if named && (pPeek after == some '<' || pPeek after == some '>') then
+      throw { pos := s.pos, msg := "a descriptor name in braces is not supported", incomplete := false }
+    pure (w, after)
   marked (p : PSt) : PSt :=
     if p.marks.isNone then p else
       let q := pSkipHwsComment p
@@ -2313,7 +2327,7 @@ def pFunDefF (fuel : Nat) (st : PSt) : Except SynErr (SCmd × PSt) :=
       let a1 := pSkipHws (pAdv a)
       pure (n, pAdv a1)
     | none => throw { pos := s0.pos, msg := "expected function name", incomplete := false }
-  if !isValidVarName name then
+  if !isFunDefAhead.named name then
     throw { pos := s0.pos, msg := s!"invalid function name: {name}", incomplete := false }
   let bodyStart ← pSkipNewlines s1
   let (_parsedBody, bodyEnd) ← pCmdF f bodyStart
@@ -2490,8 +2504,21 @@ def pSimpleF (fuel : Nat) (st : PSt) : Except SynErr (SCmd × PSt) :=
   match fuel with
   | 0 => .error (fuelErr st)
   | f + 1 => do
+  let assigning := fun (t : PSt) =>
+    (peekArrAssignAhead t).isSome || (peekArrElemAssignAhead t).isSome || (match readSWord t with
+      | .ok (w, _) => (splitAssignWord w).isSome
+      | .error _ => false)
+  let joined := fun (first : SCmd) (t : PSt) => do
+    let (rest, after) ← pSimpleF f t
+    match rest with
+    | .simple _ (_ :: _) _ => throw { pos := t.pos, msg := "an array assignment before a command is not supported", incomplete := false }
+    | .seq more => return (.seq (first :: more), after)
+    | rest => return (.seq [first, rest], after)
   match ← tryParseArrSimple f (pSkipHwsComment st) with
-  | some res => return res
+  | some (c, after) =>
+    let next := pSkipHws after
+    if (pPeek next).any isIdentStart && assigning next then return ← joined c next
+    return (c, after)
   | none => pure ()
   let mut cur := st
   let mut assigns : List (String × SWord) := []
@@ -2523,6 +2550,8 @@ def pSimpleF (fuel : Nat) (st : PSt) : Except SynErr (SCmd × PSt) :=
         redirs := r :: redirs
         cur := s'
       | none =>
+        if args.isEmpty && redirs.isEmpty && !assigns.isEmpty && (peekArrAssignAhead s).isSome then
+          return ← joined (.simple assigns.reverse [] []) s
         if args.isEmpty then
           match peekWordLit s with
           | some (kw, _) =>
@@ -2531,7 +2560,7 @@ def pSimpleF (fuel : Nat) (st : PSt) : Except SynErr (SCmd × PSt) :=
               cur := s
               break
           | none => pure ()
-        let (w, s') ← readSWord s
+        let (w, s') ← pPrefix.word s
         if args.isEmpty then
           match splitAssignWord w with
           | some (k, vw) => assigns := (k, vw) :: assigns

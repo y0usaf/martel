@@ -110,7 +110,7 @@ def makeInitState (sandboxOpt : Option String) : IO (Except String ReplState) :=
       env := env
       funcs := env.filterMap (fun (k, v) =>
         if k.startsWith "BASH_FUNC_" && k.endsWith "%%" && v.startsWith "() {" then some (((k.drop 10).dropEnd 2).toString, (v.drop 3).toString) else none)
-      vars := []
+      vars := [("IFS", " \t\n")]
       history := {}
       sandboxRoot := root
       initCwd := normCwd

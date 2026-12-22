@@ -996,7 +996,31 @@ def refusedCases : List (String × String) :=
     ("complete -W and compgen -W", "complete -W 'one two' foo; complete -p foo; complete -W \"a b\" x; complete -r foo; complete -p foo; echo $?; complete -p; compgen -W 'one two three' t; compgen -W 'a b' -- z; echo $?; R=($(compgen -W 'start stop go' -- st)); echo ${R[1]}"),
     ("declare -p: keys that need quotes", "declare -A m=(['a b']=1); declare -p m; m=(['q\"r$']=2); declare -p m") ]
 
-def allCases : List (String × String) := cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases ++ appendCases ++ exitTrapCases ++ arithErrorCases ++ modeCases ++ timeCases ++ processCases ++ quitCases ++ nameCases ++ printfCases ++ quoteCases ++ allexportCases ++ subscriptCases ++ keptCases ++ smallCases ++ readSignalCases ++ errexitCases ++ failedWriteCases ++ orderCases ++ noclobberCases ++ ambiguousCases ++ umaskCases ++ wordCases ++ procSubCases.map (fun (name, script) => (name, eachMode script)) ++ operatorCases ++ wholeTextCases ++ aliasCases ++ placeCases ++ refusedCases
+def scriptCases : List (String × String) :=
+  [ ("set -euo pipefail", "set -euo pipefail; echo $-; set -o | grep pipefail; false | true || echo pf; set +eo pipefail; false; echo go; set -o nope; echo $?; set -oe pipefail; echo $u; false; echo no"),
+    ("set -e: functions in a condition", "set -e; f() { false; echo in; return 1; }; if f; then echo y; else echo n; fi; f && echo y2; ! f; f || echo or; while f; do :; done; g() { false; echo g2; }; x=$(g) || echo cs; echo \"[$x]\"; eval 'false; echo ev' || echo no; echo 'false; echo src' > l; . ./l || echo no; f; echo never"),
+    ("set -e: ERR trap and functions", "trap 'echo E' ERR; set -e; f() { false; }; f || echo or; f; echo no"),
+    ("IFS: saved and restored", "old=$IFS; IFS=,; x=a,b; echo $x; IFS=$old; x='1 2 3'; set -- $x; echo $#; printf '%q %s\\n' \"$IFS\" \"${IFS+set}\"; unset IFS; set -- $x; echo $#"),
+    ("break, continue and return with nothing to leave", "break; echo $?; continue 2; echo $?; return; echo $?; return 5; echo $?; f() { break; echo in; }; for i in 1 2; do f; echo $i; done; for i in 1 2; do for j in 1 2; do break 5; done; done; echo $i$j; for i in 1; do break 0; echo no; done; echo $?; (return 3); echo $?"),
+    ("number of arguments", "set -- a 'b c'; echo ${#@} ${#*} \"${#@}\"; f() { echo ${#@}; }; f; f 1 2 3; echo ${#1}"),
+    ("translated strings", "echo $\"hi there\" x$\"y z\" \"$\" $; a=$\"b c\"; echo \"$a\"; case x in $\"x\") echo ok;; esac"),
+    ("set -u: slices", "set -u; (echo \"${u:1}\"; echo no); echo $?; (echo ${u:0:1}; echo no); echo $?; x=abc; echo ${x:1} \"${@:1}\""),
+    ("programs found on PATH replace the built-in ones", "mkdir bin; for c in ls cat grep wc head tail expr env clear; do printf '#!/bin/sh\\nprintf \"mock %s %%s\\\\n\" \"$*\"\\n' $c > bin/$c; chmod +x bin/$c; done; echo t > t; PATH=$PWD/bin:$PATH; ls; cat t; grep t t; wc -l t; head -1 t; tail -1 t; expr 1 + 1; env; clear; x=$(cat t); echo \"$x\""),
+    ("scripts without a first line", "echo 'echo \"run $1 $0\"' > r; chmod +x r; ./r a; echo $?; (./r b); echo \"$(./r c)\"; ./r d | cat; : > e; chmod +x e; ./e; echo $?"),
+    ("getopts: local OPTIND", "f() { local OPTIND o; while getopts 'ab:' o; do echo $o$OPTARG; done; shift $((OPTIND-1)); echo \"r:$*\"; }; f -a x; f -b 1 y; f -ab2 z; while getopts a o -a -a z; do echo $o $OPTIND; done"),
+    ("array assignments in one line", "a=(1) b=(2 3); echo ${a[0]}${b[1]}; IFS=$'\\n' c=($(printf 'x y\\nz\\n')); echo ${#c[@]}; x=1 y=(2) z=3; echo $x${y[0]}$z; q[0]=1 q[1]=2; echo ${q[@]}"),
+    ("cd and pwd: flags, - and CDPATH", "mkdir -p a/b; ln -s a/b l; cd l; [ \"$(pwd -P)\" = \"$PWD\" ]; echo $?; cd ..; cd -P l; echo ${PWD##*/}; cd - | grep -c /; cd -- a; echo ${PWD##*/}; cd ..; CDPATH=a; cd b | grep -c a/b; cd ''; echo $?; cd a b; echo $?; pwd -x; echo $?; unset HOME; cd; echo $?"),
+    ("test: options and -a", "set -o noglob; [ -o noglob ]; echo $?; [[ -o errexit ]]; echo $?; test -o nope; echo $?; touch f; [ -a f ]; echo $?; [[ -a nof ]]; echo $?"),
+    ("expr: strings", "expr abc : 'a\\(.\\)c'; expr length hello; expr 5 \\> 3; expr a = a; expr 1 - 1; echo $?; expr substr hello 2 3; expr 2 \\* 3; expr 1 +; echo $?"),
+    ("trace: quotes", "exec 2>&1; set -x; echo 'a b' '' \"it's\" 'a;b' $'n\\nl'; x='p q'; [ a = 'b c' ]; y="),
+    ("literal braces beside a redirect", "echo a {b} > out; echo {c} x{d} >> out; echo {e,f} > out2; cat out2"),
+    ("place: first command in the background", "{ echo $LINENO $BASH_SUBSHELL; } & wait; (echo $LINENO $BASH_SUBSHELL) & wait; echo $BASH_SUBSHELL & wait; if true; then echo $BASH_SUBSHELL; fi & wait"),
+    ("function names with dashes, dots and colons", "my-log() { echo \"${FUNCNAME[0]} $1\"; }; my-log 1; a.b() { echo ab; }; a.b; function x:y { echo xy; }; x:y; ns::fn() { echo ns; }; ns::fn; type -t my-log; unset -f my-log; my-log; echo $?"),
+    ("indirect: a default on a reference", "k=hello; declare -n r=k; echo \"${!r:-d}\" \"${!r+set}\"; declare -n q=zz; echo \"${!q:-d}\" \"${!q}\""),
+    ("read: a separator at the end of the last field", "for t in x:y: x:: x:y:z: 'x: y :' x: x::y: y; do IFS=: read a b <<< \"$t\"; IFS=: read c <<< \"$t\"; echo \"[$a][$b][$c]\"; done; IFS=': ' read a b <<< 'x y : '; echo \"[$b]\"; IFS=: read -r a b <<< 'x:y\\:'; echo \"[$b]\"; read a b <<< '  p  q  r  '; echo \"[$b]\""),
+    ("set and wc: layout", "x='a b' y=c; set | grep '^[xy]='; printf 'a b\\nc\\n' > f; wc f; wc -lw f; wc -l f") ]
+
+def allCases : List (String × String) := cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases ++ appendCases ++ exitTrapCases ++ arithErrorCases ++ modeCases ++ timeCases ++ processCases ++ quitCases ++ nameCases ++ printfCases ++ quoteCases ++ allexportCases ++ subscriptCases ++ keptCases ++ smallCases ++ readSignalCases ++ errexitCases ++ failedWriteCases ++ orderCases ++ noclobberCases ++ ambiguousCases ++ umaskCases ++ wordCases ++ procSubCases.map (fun (name, script) => (name, eachMode script)) ++ operatorCases ++ wholeTextCases ++ aliasCases ++ placeCases ++ refusedCases ++ scriptCases
 
 def interruptCases : List (String × String × String) :=
   [ ("external command", "sleep @", "130"),

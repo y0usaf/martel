@@ -94,6 +94,8 @@ structure ShellExt where
   abort : Option Int := none
   session : Session := .none
   looping : Bool := false
+  loops : Nat := 0
+  calm : Bool := false
   line : String := ""
   inner : Bool := false
   shownTraps : List (String × String) := []

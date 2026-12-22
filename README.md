@@ -150,7 +150,25 @@ Differences the random words do not reach:
 - **`~user`** is looked up in `/etc/passwd` only. `~1`, `~+1` and `~-1` (the directory stack) are not expanded.
 - **`${x@P}`:** `\!` and `\#` are always 1, and `\V` gives `5.3`. `${a[@]@K}` and `${a[@]@k}` are refused when they run.
 - **`echo -e` and `$'...'`:** `\U` with a number above `10FFFF`, which is no character, gives a zero byte.
-- **`read` with named variables:** when the last name takes a single field that ends in a separator, Bash drops that separator (`IFS=: read a b <<< x:y:` gives `y`), and `leash` keeps it.
+- **Text of a function and of `$BASH_COMMAND`:** Bash prints functions and commands laid out afresh, `leash` as they were written. In a `DEBUG` trap, `for ((...))` gives the whole loop instead of its three parts.
+- **`set -u`:** `${#z[@]}` after `declare -a z` is an error in Bash and 0 in `leash`.
+- **`set -e` with an `ERR` trap:** when `eval` ends the script, the trap runs twice.
+- **Programs that are missing from `PATH`:** `ls`, `cat`, `head`, `tail`, `wc`, `grep`, `find`, `stat`, `env` and `expr` still work in their built-in form, where Bash reports 127.
+- **`wc` on a here-string or here-document:** the columns are narrower, as for a file.
+- **Signals ignored when the shell starts:** `leash` can still trap them, and `trap` does not list them.
+- **`set -x`:** no lines for `for`, `case`, `[[ ]]`, `(( ))`, arrays and assignments before a command, and one `+` at every depth.
+- **`hash`** keeps no table, so `hash -t` also finds programs that were not used before. `complete -p` leaves out `-o`.
+- **`$GROUPS`** is empty, and `$BASH_SUBSHELL` is one too low in `{ ( ... ); } &`.
+- **A syntax error inside `$( )`:** Bash refuses the whole line, `leash` gives that substitution status 2 and goes on.
+- **`DEBUG` traps:** with `set -e`, a trap that ends in a failure does not end the script. The trap does not run for the commands of an `ERR` trap, and with `set -T` its first run in a function shows the line of the call.
+- **`declare -x a[0]=1`** does not mark the array for export, and `declare -r a[0]=1` sets the element, where Bash refuses.
+- **Programs that cannot run:** a damaged program or a missing interpreter gives 255 instead of 126.
+
+Refused with an error, though Bash accepts them:
+
+- `;&` and `;;&` in `case`, `{name}> file`, `coproc`, `select`, a `case` with bare `x)` patterns inside `$( )`, `[[ x =~ [ ]]`, `for` with `{ }` in place of `do` and `done`, and `${!r%x}` and other operators that change text when `r` is a reference made by `declare -n`.
+- `umask` with letters, `set -h`, `-b`, `-m`, `-k`, `-n`, `-t`, `-v`, `-B`, `-H`, `-o posix` and `-o vi`, `fc`, `logout`, `suspend`, `help NAME`, `enable -n`, `hash -p` and `-l`, `compgen` other than `-W`, and `complete` other than `-F` and `-W`. Lists for `-W` must be plain words.
+- `shopt` names other than `dotglob`, `extglob`, `failglob`, `globstar`, `inherit_errexit`, `nocaseglob`, `nocasematch`, `nullglob` and `pipefail`. `lastpipe` and `expand_aliases` are the ones scripts use.
 
 ### Compare the `tsp` encoder with Tern's Python SDK
 
