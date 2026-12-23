@@ -428,9 +428,12 @@ structure Scope where
   label : String
   mark : Option Mark := none
   count : Option Nat := none
+  icon : Option Icon := none
+  group : Option String := none
 
 instance : Enc Scope where
-  enc s := .obj ([("id", .str s.id), ("label", .str s.label)] ++ opt "mark" s.mark ++ opt "count" s.count)
+  enc s := .obj ([("id", .str s.id), ("label", .str s.label)] ++ opt "icon" s.icon ++ opt "mark" s.mark ++
+    opt "group" s.group ++ opt "count" s.count)
 
 structure FactColumn where
   id : String
@@ -507,6 +510,7 @@ structure Picker where
   actions : List PickerAction := []
   title : Option String := none
   side : List Node := []
+  rail : Bool := true
 
 def picker (p : Picker) : Node :=
   make "picker" ([("noun", .str p.noun), ("size", enc p.size), ("layout", enc p.layout),
@@ -515,7 +519,7 @@ def picker (p : Picker) : Node :=
     ("order", .arr (p.groups.flatMap EntryGroup.order)), ("total", enc p.entries.length)] ++
     opt "icon" p.icon ++ opt "placeholder" p.placeholder ++ opt "empty" p.empty ++ opt "search" p.search ++
     (if p.overComposer then [("anchor", .str "composer")] else []) ++
-    (if p.scopes.isEmpty then [] else [("scopes", enc p.scopes), ("scopeStyle", .str "rail")]) ++
+    (if p.scopes.isEmpty then [] else ("scopes", enc p.scopes) :: (if p.rail then [("scopeStyle", .str "rail")] else [])) ++
     opt "scope" p.scope ++ some1 "columns" p.columns ++ opt "selected" p.selected ++
     some1 "current" p.current ++ opt "level" (p.level.map fun l => Json.obj ([("label", .str l.label), ("value", .str l.value),
       ("steps", .arr (l.steps.map fun s => .obj [("id", .str s.1), ("label", .str s.2)]))] ++
