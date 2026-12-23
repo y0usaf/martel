@@ -1116,6 +1116,8 @@ inductive WordMode where
   | instead
   | quoted
   | pieces
+  | apart
+  | apartDefault
 
 def splitIfsChars (isSep isWsSep : Char → Bool) :
     List Char → List Char → WordEdge → List String → List String × String × WordEdge
@@ -3893,6 +3895,16 @@ where
     | .param name op arg => if isElse op then (.param name op [.lit "\x00"], some arg) else (.param name op arg, none)
     | .arrElem name idx op arg => if isElse op then (.arrElem name idx op [.lit "\x00"], some arg) else (.arrElem name idx op arg, none)
     | p => (p, none)
+  within (leaf : Bool → SPart → Bool) : Nat → Bool → List SPart → Bool
+    | 0, _, _ => false
+    | n + 1, inner, ps => ps.any fun p => leaf inner p || match p with
+      | .param _ _ arg | .arrElem _ _ _ arg => within leaf n true arg
+      | .dq ps => within leaf n inner ps
+      | _ => false
+  loose (inner : Bool) : List Char → List (String × Bool)
+    | '\\' :: c :: rest => ("\\", false) :: (String.singleton c, !inner) :: loose inner rest
+    | c :: rest => (String.singleton c, !(if inner then ":<=>[\\~" else "'<>[\\~").contains c) :: loose inner rest
+    | [] => []
   isElse (op : String) : Bool := op == ":-" || op == "-" || op == ":+" || op == "+"
   instead (name : String) (key : Option String) (op : String) : ReplState × Except String String → IO (ReplState × Except String String)
     | (s, r) =>
@@ -5459,11 +5471,12 @@ def expandWordFieldsFuel (fuel : Nat) (s : ReplState) (mode : WordMode) (w : SWo
   match fuel with
   | 0 => do pure (← limitHit s, .error "")
   | f + 1 => do
-    let quoted := mode matches .quoted
+    let apart := mode matches .apart | .apartDefault
+    let quoted := apart || mode matches .quoted
     let whole := mode matches .pieces
     let ifsOf := fun (st : ReplState) => (getShellVar st "IFS").getD " \t\n"
     let keep := fun (o : WordFields) (t : String) =>
-      { o with cur := if t.isEmpty && !whole then o.cur else (t, true) :: o.cur, edge := .inside }
+      { o with cur := if t.isEmpty && !whole && !apart then o.cur else (t, true) :: o.cur, edge := .inside }
     let split := fun (ifs : String) (o : WordFields) (t : String) =>
       let bare := o.done.isEmpty && o.cur.isEmpty && o.edge matches .fresh
       let o := { o with startsBlank := o.startsBlank || (bare && [" ", "\t", "\n"].any (t.startsWith ·)) }
@@ -5491,6 +5504,10 @@ def expandWordFieldsFuel (fuel : Nat) (s : ReplState) (mode : WordMode) (w : SWo
       let o := { o with lists := o.lists || !star, told := o.told || !star, named := o.named || !star || (mode matches .plain && match p with | .arrElem _ _ op _ => op != ":sub" | _ => false) }
       let filled := ts.dropWhile (·.isEmpty)
       let ts := if mode matches .instead && (p matches .param "*" _ _) && (ifsOf st).isEmpty && !filled.isEmpty && o.cur == start.cur && o.done == start.done then filled else ts
+      if apart && !ts.isEmpty then
+        let pieces := if star then (joined (first st) ts true).filter (!·.1.isEmpty) else joined (if (ifsOf st).isEmpty then " " else first st) ts true
+        { o with cur := pieces.reverse ++ o.cur, edge := if pieces.isEmpty then o.edge else .inside }
+      else
       match ts, mode, (ifsOf st).toList with
       | _, .pieces, _ =>
         let (sep, q) := match p with
@@ -5526,7 +5543,21 @@ def expandWordFieldsFuel (fuel : Nat) (s : ReplState) (mode : WordMode) (w : SWo
       let ts := if ts.isEmpty && !o.noItems then [""] else ts
       { out with cur := (joined (first st) ts true).reverse ++ out.cur, lists := out.lists || o.lists, hadNull := out.hadNull || ts == [""]
                  quotedLists := out.quotedLists || o.lists, told := out.told || (o.lists && !ts.isEmpty), named := out.named || (o.named && !ts.isEmpty) }
+    let resplit := fun (st : ReplState) (o : WordFields) =>
+      if !o.told then [o.cur.map fun x => (x.1, true)] else
+      let ifs := if (ifsOf st).isEmpty then " " else ifsOf st
+      let o' := o.cur.reverse.foldl (fun o x => if x.2 then { o with cur := x :: o.cur, edge := .inside } else split ifs o x.1) {}
+      (if o'.edge matches .inside then o'.cur :: o'.done else o'.done).reverse.map (·.map fun x => (x.1, true))
+    let after := fun (o : WordFields) (field : List (String × Bool)) => { next o with cur := field, edge := .inside }
+    let parted := fun (st : ReplState) (ps : List SPart) =>
+      let ifs := if (ifsOf st).isEmpty then " " else ifsOf st
+      assignTarget.within (fun _ p => which p == "@") 32 false ps && assignTarget.within (fun inner p => match p with
+        | .lit t => (assignTarget.loose inner t.toList).any fun x => !x.2 && ifs.contains x.1.front
+        | .param _ _ _ => false
+        | .arrElem _ _ op _ => op == ":sub" && which p == "*"
+        | p => which p == "*") 32 false ps
     let each := fun (idx : String) => idx == "@" || (idx == "*" && !quoted)
+    let eachOf := fun (idx : String) => each idx || (apart && idx == "*")
     let mut cur := s
     let mut out := start
     for p0 in w do
@@ -5548,12 +5579,13 @@ def expandWordFieldsFuel (fuel : Nat) (s : ReplState) (mode : WordMode) (w : SWo
       out := { out with told := out.told || (out.lists && !(p matches .lit _ | .sq _ | .tilde _ | .dq _)) }
       match p with
       | .lit t =>
-        out := if !(mode matches .plain) then put cur out t
+        out := if apart then { out with cur := (assignTarget.loose (mode matches .apartDefault) t.toList).reverse ++ out.cur, edge := .inside }
+          else if !(mode matches .plain) then put cur out t
           else if t.isEmpty then out else { out with cur := (t, false) :: out.cur, edge := .inside }
       | .sq t => out := if quoted then put cur out t else { keep out t with hadNull := out.hadNull || t.isEmpty }
       | .tilde u => out := keep out (← expandHome cur u)
       | .each target op _ _ =>
-        let (cur', r) ← applyPatOp (expandPartFlatFuel f · · psRefOpt) (expandCondPatFuel f · · · psRefOpt) (expandHeredocBodyFuel f) cur p quoted
+        let (cur', r) ← applyPatOp (expandPartFlatFuel f · · psRefOpt) (expandCondPatFuel f · · · psRefOpt) (expandHeredocBodyFuel f) cur p (quoted && !(apart && which p == "*"))
         cur := cur'
         match r with
         | .error e => return (cur, .error e)
@@ -5564,8 +5596,23 @@ def expandWordFieldsFuel (fuel : Nat) (s : ReplState) (mode : WordMode) (w : SWo
           out := if isList then putAll cur out p ts else if null then keep out "" else put cur out (ts.headD "")
       | .keyed _ _ _ => pure ()
       | .dq ps =>
+        if apart then
+          let (cur', r) ← expandWordFieldsFuel f cur mode ps out psRefOpt
+          cur := cur'
+          match r with
+          | .error e => return (cur, .error e)
+          | .ok o => out := o
+          continue
         let base := if whole then {} else { out with noItems := quoted && out.noItems }
-        let (cur', r) ← expandWordFieldsFuel f cur .quoted ps base psRefOpt
+        let (cur', r) ← if parted cur ps then do
+            let (cur', r) ← expandWordFieldsFuel f cur .apart ps {} psRefOpt
+            pure (cur', r.map fun o =>
+              let start := { base with noItems := o.noItems, lists := base.lists || o.lists, told := base.told || o.told, named := base.named || o.named }
+              if o.cur.isEmpty then start else
+              match (resplit cur' o).map (·.filter (!·.1.isEmpty)) with
+              | [] => { start with noItems := true }
+              | first :: more => more.foldl after { start with cur := first ++ start.cur, edge := .inside })
+          else expandWordFieldsFuel f cur .quoted ps base psRefOpt
         cur := cur'
         match r with
         | .error e => return (cur, .error e)
@@ -5577,9 +5624,9 @@ def expandWordFieldsFuel (fuel : Nat) (s : ReplState) (mode : WordMode) (w : SWo
           out := if whole then beside cur out o else { o' with hadNull := base.hadNull || nullOnly, named := if mode matches .instead && noChars && o.noItems then base.named else o.named }
       | _ =>
         let slice := match p with
-          | .substr name spec => if each name then some (false, spec, sliceParams) else none
+          | .substr name spec => if eachOf name then some (false, spec, sliceParams) else none
           | .arrElem name [.lit idx] ":sub" spec =>
-            if each idx then some ((arrayVals cur name).isEmpty, spec, fun st r => sliceArray st r name) else none
+            if eachOf idx then some ((arrayVals cur name).isEmpty, spec, fun st r => sliceArray st r name) else none
           | _ => none
         if let some (isEmpty, spec, take) := slice then
           if isEmpty then
@@ -5605,13 +5652,16 @@ def expandWordFieldsFuel (fuel : Nat) (s : ReplState) (mode : WordMode) (w : SWo
         | .ok "\x00", some arg =>
           let base := { out with noItems := false, hadNull := false }
           let special := whole || (!quoted && !(first cur).isEmpty && first cur != " ")
-          let (inner, base) := if special then (.pieces, {}) else (if quoted then .quoted else .instead, { base with lists := false })
+          let (inner, base) := if special then (.pieces, {}) else if apart then (.apartDefault, {}) else (if quoted then .quoted else .instead, { base with lists := false })
           let (cur', r) ← expandWordFieldsFuel f cur inner arg base psRefOpt
           cur := cur'
           match r with
           | .error e => return (cur, .error e)
           | .ok o =>
             out := if special then merge cur out o
+              else if apart then
+                let pieces := if o.told then ((resplit cur o).intersperse [(if (ifsOf cur).isEmpty then " " else first cur, false)]).reverse.flatten else o.cur
+                { out with cur := pieces ++ out.cur, edge := if pieces.isEmpty then out.edge else .inside, noItems := out.noItems && !o.noItems, lists := out.lists || o.lists, told := out.told || o.told }
               else if !quoted && o.hadNull && out.hadNull && o.cur == base.cur && o.done == base.done then out
               else { o with noItems := out.noItems && !o.noItems, hadNull := out.hadNull || (o.hadNull && !o.lists), lists := out.lists || o.lists }
         | .ok t, _ =>
@@ -5626,7 +5676,7 @@ def expandWordFieldsFuel (fuel : Nat) (s : ReplState) (mode : WordMode) (w : SWo
               if each idx then putAll cur out p (arrayVals cur name)
               else if quoted && idx == "*" && op != ":sub" && t.isEmpty && !(arrayVals cur name).isEmpty then keep out ""
               else put cur out t
-            | .arrKeys name idx => if each idx then putAll cur out p (arrayKeyList cur name) else put cur out t
+            | .arrKeys name idx => if eachOf idx then putAll cur out p (arrayKeyList cur name) else put cur out t
             | _ => put cur out t
     if mode matches .plain && out.blankField && out.named then out := { out with done := out.done.dropLast }
     pure (cur, .ok out)

@@ -1075,7 +1075,8 @@ def scanBraceExprF : Nat → Bool → (Char → Bool) → PSt → Except SynErr 
       | some '\n' => go f (pAdv s 2) acc litAcc held
       | some ch =>
         if !inDq then go f (pAdv s 2) (.sq (String.singleton ch) :: flush litAcc acc) []
-        else if "$`\"\\}".contains ch then go f (pAdv s 2) acc (ch :: litAcc) held
+        else if ch == '\\' then go f (pAdv s 2) (.sq "\\" :: flush litAcc acc) [] held
+        else if "$`\"}".contains ch then go f (pAdv s 2) acc (ch :: litAcc) held
         else go f (pAdv s 2) acc (ch :: '\\' :: litAcc) held
       | none => .error { pos := s.pos, msg := "trailing backslash in ${...}", incomplete := true }
     | some '$' =>
