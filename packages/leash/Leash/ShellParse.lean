@@ -1043,6 +1043,60 @@ theorem easyEnd_closes (cs : Array Char) (f : Nat) (inDq : Bool) (i j : Nat) (h 
       fun q step => ⟨Nat.le_of_succ_le (ih q (i + 1) step).1, (ih q (i + 1) step).2⟩
     grind
 
+def easyCase (cs : Array Char) : Nat → Place → Bool → Bool → Bool → Nat → Option (Nat × Bool)
+  | 0, _, _, _, _, _ => none
+  | f + 1, place, word, inDq, again, i =>
+    match cs[i]? with
+    | none => none
+    | some c =>
+      let next := cs[i + 1]?.getD ' '
+      let inWord := fun (_ : Unit) =>
+        if word then easyCase cs f place true (c == '"') again (i + 1)
+        else match place with
+          | .subject => easyCase cs f .caseIn true (c == '"') again (i + 1)
+          | .caseIn => if wordIs cs ['i', 'n'] i then easyCase cs f .arm true false again (i + 2) else none
+          | .arm =>
+            if wordIs cs ['e', 's', 'a', 'c'] i then easyCase cs f .start true false again (i + 4)
+            else easyCase cs f .pattern true (c == '"') again (i + 1)
+          | _ => easyCase cs f place true (c == '"') again (i + 1)
+      if isPlainChar c then
+        if inDq then easyCase cs f place true true again (i + 1)
+        else if (c == 'c' && next == 'a' && (place == .start || place == .args)) || (c == 'e' && next == 's' && place == .args) then none
+        else inWord ()
+      else if c == '\\' || c == '`' || (c == '$' && (next == '(' || next == '{' || next == '\'')) then none
+      else if inDq then if c == '(' || c == ')' then none else easyCase cs f place true (c != '"') again (i + 1)
+      else match c with
+        | ' ' | '\n' | '\t' | '\r' => easyCase cs f place false false again (i + 1)
+        | '<' | '\'' | '#' => none
+        | '(' => if place == .arm && !word then easyCase cs f .pattern false false again (i + 1) else none
+        | ')' =>
+          if place == .start then some (i, again)
+          else if place == .pattern then easyCase cs f .args false false true (i + 1)
+          else none
+        | ';' =>
+          if place == .args && (next == ';' || next == '&') then easyCase cs f .arm false false again (i + 2)
+          else if place == .start || place == .args then easyCase cs f place false false again (i + 1)
+          else none
+        | '|' | '&' | '>' =>
+          if place == .start || place == .args || (c == '|' && place == .pattern) then easyCase cs f place false false again (i + 1)
+          else none
+        | _ => inWord ()
+
+theorem easyCase_closes (cs : Array Char) (f : Nat) (place : Place) (word inDq again : Bool) (i j : Nat) (seen : Bool)
+    (h : easyCase cs f place word inDq again i = some (j, seen)) : i ≤ j ∧ cs[j]? = some ')' := by
+  induction f generalizing place word inDq again i with
+  | zero => simp [easyCase] at h
+  | succ f ih =>
+    have : ∀ p w q a n, easyCase cs f p w q a (i + n) = some (j, seen) → i ≤ j ∧ cs[j]? = some ')' :=
+      fun p w q a n step => ⟨Nat.le_trans (Nat.le_add_right i n) (ih p w q a (i + n) step).1, (ih p w q a (i + n) step).2⟩
+    unfold easyCase at h
+    dsimp only at h
+    repeat' split at h
+    all_goals first
+      | contradiction
+      | exact this _ _ _ _ _ h
+      | grind
+
 def scanCmdSubBody (st : PSt) : Except SynErr (String × PSt) :=
   let start := st.pos
   let rec go : Nat → PSt → Level → List Level → List (String × Bool) → Except SynErr (String × PSt)
@@ -1173,10 +1227,11 @@ def scanCmdSubBody (st : PSt) : Except SynErr (String × PSt) :=
     | some _ =>
       let top := top.begin s
       go f (skipPlain f (text || top.place == .args) s) top rest hdQ
-  match easyEnd st.cs (loopFuel st) false start with
-  | some i =>
+  match if wordIs st.cs ['c', 'a', 's', 'e'] start then easyCase st.cs (loopFuel st) .subject true false st.recheck (start + 4)
+    else (easyEnd st.cs (loopFuel st) false start).map (·, st.recheck) with
+  | some (i, again) =>
     let body := pSlice st start i
-    .ok (body, { st with pos := i + 1, recheck := false, subs := if st.recheck then body :: st.subs else st.subs })
+    .ok (body, { st with pos := i + 1, recheck := false, subs := if again then body :: st.subs else st.subs })
   | none => go (loopFuel st) st .fresh [] []
 
 def scanBacktickBody (st : PSt) : Except SynErr (String × PSt) :=
