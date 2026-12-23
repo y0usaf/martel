@@ -4259,25 +4259,6 @@ def splitKeepNewlines (content : String) : List String :=
         go rest (c :: cur) acc res
     go content.toList [] [] []
 
-def evalHeadFast (s : ReplState) (args : List String) : IO (Option EvalResult) := do
-  match parseLineCountFlags args with
-  | none => return none
-  | some (n, fileOpt) =>
-    let dataRes ←
-      match fileOpt with
-      | none | some "-" => return none
-      | some f =>
-        match ← resolveSandboxPath s f with
-        | .error e => pure (Except.error s!"head: {f}: {e}\n")
-        | .ok full =>
-          try pure (Except.ok (← IO.FS.readFile full))
-          catch _ => pure (Except.error s!"head: {f}: No such file or directory\n")
-    match dataRes with
-    | .error e => return some (errRes e 1)
-    | .ok content =>
-      let lines := splitKeepNewlines content
-      return some (okRes (String.join (lines.take n)))
-
 def evalTailFast (s : ReplState) (args : List String) : IO (Option EvalResult) := do
   match parseLineCountFlags args with
   | none => return none
@@ -4909,6 +4890,7 @@ where
   opening (path : String) (n : Nat) : IO ByteArray := do
     try (← IO.FS.Handle.mk path .read).read (USize.ofNat n) catch _ => pure (encode "\x7fELF")
   own (env : List (String × String)) (cmd : String) : IO Bool := do
+    if env.any (fun (k, _) => k == "POSIXLY_CORRECT" || cmd == "tail" && k == "_POSIX2_VERSION") then return false
     match ← findInPathExt env cmd with
     | none => pure true
     | some path => pure ((← opening path 4).toList == [127, 69, 76, 70])
@@ -6087,13 +6069,6 @@ def evalArgvFuel (fuel : Nat) (s : ReplState) (cmdEnv : List (String × String))
             | none => evalExternalState s cmdEnv cmd cargs stdinOpt
           else
             evalExternalState s cmdEnv cmd cargs stdinOpt
-        | "head", hargs =>
-          if !s.interactiveTty then
-            match ← (do if (← fastFilesOk s hargs) && (← fastFilesOk.own cmdEnv cmd) then evalHeadFast s hargs else pure none) with
-            | some res => pure (s, res)
-            | none => evalExternalState s cmdEnv cmd hargs stdinOpt
-          else
-            evalExternalState s cmdEnv cmd hargs stdinOpt
         | "tail", targs =>
           if !s.interactiveTty then
             match ← (do if (← fastFilesOk s targs) && (← fastFilesOk.own cmdEnv cmd) then evalTailFast s targs else pure none) with
