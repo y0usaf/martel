@@ -1,4 +1,5 @@
 import Cleanker.Proofs
+import Cleanker.Sweep
 
 #print axioms Cleanker.Proofs.baseChars_path
 #print axioms Cleanker.Proofs.readme_allowed
@@ -105,3 +106,17 @@ import Cleanker.Proofs
 #print axioms Cleanker.Scan.inner
 #print axioms Cleanker.Scan.guard
 #print axioms Cleanker.Clean.judge
+#print axioms Cleanker.Save.saveWith_keeps
+#print axioms Cleanker.Save.cleanker_saves_batches_safely
+#print axioms Cleanker.Save.run_is_play
+#print axioms Cleanker.Sweep.plan_sweeps_safely
+#print axioms Cleanker.Sweep.sweep_removes_only_what_it_may
+#print axioms Cleanker.Sweep.does_nothing_once_broken
+#print axioms Cleanker.Sweep.noteFolders_writes_every_folder_on_a_whole_pipe
+#print axioms Cleanker.Kernel.release_closes_each_held_folder_once
+#print axioms Cleanker.Kernel.letGo_closes_each_held_folder_once
+#print axioms Cleanker.Kernel.hands_refuse_once_broken
+#print axioms Cleanker.Kernel.hands_answer_from_the_kernel
+#print axioms Cleanker.Kernel.hands_name_each_file_apart
+#print axioms Cleanker.Kernel.hands_let_go_of_each_held_folder
+#print axioms Cleanker.Kernel.closed_touches_nothing_and_says_why

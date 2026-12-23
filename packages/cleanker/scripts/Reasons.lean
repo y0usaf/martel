@@ -14,4 +14,10 @@ unproven Cleanker.Meaning.see | rulebook: how one byte changes what counts as th
 unproven Cleanker.Meaning.tripled | rulebook: whether a closing quote is one character three times
 unproven Cleanker.Meaning.word | rulebook: the word before a slash, read from the file
 unproven Cleanker.Meaning.wordBreak | rulebook: the characters after which a hash starts a shell comment
+unproven Cleanker.Save.Why.text | the words the promise is written in: one sentence for each way a save can fail
+unproven Cleanker.Save.failLine | the words the promise is written in: the line naming a file that could not be saved and why
+unproven Cleanker.Save.leftLine | the words the promise is written in: the line naming a temporary file left behind
+unproven Cleanker.Save.linesFor | the words the promise is written in: the lines for one save, none when it was saved
+unproven Cleanker.Save.privateMode | the words the promise is written in: the mode a new temporary file is created with, 0600
+unproven Cleanker.Save.shown | the words the promise is written in: escape control characters so a name fills one terminal line
 "

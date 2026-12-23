@@ -41,7 +41,10 @@ def run (cmd : String) (args : Array String) (cwd : Option String := none) : IO 
   let (rc, out) ← runB cmd args cwd
   return (rc, utf8 out)
 
-def git (repo : String) (args : Array String) : IO (UInt32 × String) := run "git" (#["-C", repo] ++ args)
+def git (repo : String) (args : Array String) : IO (UInt32 × String) := do
+  let (rc, out) ← run "git" (#["-C", repo] ++ args)
+  if rc == 127 || rc == 255 then throw (.userError "git could not be started")
+  return (rc, out)
 
 def gitOut (repo : String) (args : Array String) : IO String := return (← git repo args).2
 

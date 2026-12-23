@@ -2,6 +2,8 @@ import Cleanker.Repo
 import Cleanker.Tests
 import Cleanker.Clean
 import Cleanker.Arr
+import Cleanker.Kernel
+import Cleanker.Sweep
 
 namespace Cleanker.Main
 
@@ -61,13 +63,53 @@ structure Opts where
   only : List String := []
   stripTests : Bool := false
 
-def apply (repo : String) (o : Opts) : IO (Array Change) := do
+def dropFile (desk : Option Kernel.Desk) (path : String) : IO Bool := do
+  if desk.isNone then return true
+  if ← removeFile path then return true
+  eprint (Save.shown ("could not delete " ++ path))
+  return false
+
+theorem dropFile_without_a_desk_deletes_nothing (desk : Option Kernel.Desk) (path : String) (s : Cleanker.Save.Moment) :
+    ∀ b e, dropFile desk path s = .ok b e ↔ dropFile desk path s = .ok b e ∧ (desk.isNone = true → b = true) := by
+  have main : ∀ b e, dropFile desk path s = .ok b e → (desk.isNone = true → b = true) := by
+    intro b e h none_
+    unfold dropFile at h
+    rw [ite_eq_left none_] at h
+    rw [Kernel.pure_ok] at h
+    cases h
+    rfl
+  intro b e
+  exact ⟨fun h => ⟨h, main b e h⟩, fun h => h.1⟩
+
+theorem dropFile_says_deleted_only_if_removed (desk : Option Kernel.Desk) (path : String) (s : Cleanker.Save.Moment) :
+    ∀ b e, dropFile desk path s = .ok b e ↔ dropFile desk path s = .ok b e ∧
+      (b = true → desk.isNone = true ∨ ∃ m n, removeFile path m = .ok true n) := by
+  have main : ∀ b e, dropFile desk path s = .ok b e → (b = true → desk.isNone = true ∨ ∃ m n, removeFile path m = .ok true n) := by
+    intro b e h yes
+    unfold dropFile at h
+    by_cases none_ : desk.isNone = true
+    · exact Or.inl none_
+    · rw [ite_eq_right none_] at h
+      obtain ⟨r, m, g, did⟩ := Kernel.ok_bind h
+      cases r with
+      | true => exact Or.inr ⟨s, m, g⟩
+      | false =>
+        obtain ⟨u, n, _, did⟩ := Kernel.ok_bind did
+        cases u
+        rw [Kernel.pure_ok] at did
+        cases did
+        cases yes
+  intro b e
+  exact ⟨fun h => ⟨h, main b e h⟩, fun h => h.1⟩
+
+def apply (repo : String) (o : Opts) (desk : Option Kernel.Desk) (code0 : UInt32) : IO (Array Change × UInt32) := do
   let mut changes : Array Change := #[]
+  let mut code := code0
   let cfg ← gitConfig repo
   if !o.force then
     let reason ← policyReason repo cfg
-    if startsWith reason "explicit off" then return #[("", "skip-explicit-off", 0)]
-    if reason.isEmpty then return #[("", "skip-not-enrolled", 0)]
+    if startsWith reason "explicit off" then return (#[("", "skip-explicit-off", 0)], code)
+    if reason.isEmpty then return (#[("", "skip-not-enrolled", 0)], code)
   let files ← tracked repo
   let exclude ← ignorePatterns repo none (some files)
   let tests := o.stripTests || truthy (setting cfg "cleanker.strip-tests")
@@ -81,32 +123,68 @@ def apply (repo : String) (o : Opts) : IO (Array Change) := do
   if !o.only.isEmpty then
     lf := (Arr.amap (fun (k, v) => (k, v.filter (onlyAbs.contains ·))) lf).filter (!·.2.isEmpty)
   let mut edited : Array (Clean.Edit o.dry) := #[]
+  let mut todo : Array Save.Edit := #[]
+  let mut wiredOnly : List String := []
   let mut rejects : Array Change := #[]
+  let trim := fun c => (Tests.cargoTrim (utf8 c) plan.deletes).1.toUTF8
   for (lang, fs) in lf do
     let hot := Read.hotTable (specOf lang)
     for f in fs do
       if doomed.contains f || !(← isFile f) then continue
+      if desk.isSome then
+        if edited.back?.any (·.path == f) then continue
+        if ← isLink f then changes := changes.push (f, "skip-symlink", 0); continue
       let some d ← readBytes f | continue
+      let wired := plan.edits.any (·.1 == f)
       let alter : Option (ByteArray → ByteArray) :=
-        if tests && !hold.contains f then some fun c => (Tests.stripTestBlocks (relPath f repo) (utf8 c) plan.fmap).toUTF8
+        if wired then some trim
+        else if tests && !hold.contains f then some fun c => (Tests.stripTestBlocks (relPath f repo) (utf8 c) plan.fmap).toUTF8
         else if tests then some id else none
       match Clean.judge lang hot o.dry alter d with
       | ⟨.same, _⟩ => continue
       | ⟨.badText, _⟩ => changes := changes.push (f, "skip-encoding", 0)
       | ⟨.risky n, _⟩ => rejects := rejects.push (f, "REJECT_SYNTAX", n)
-      | ⟨.write new n, ok⟩ => edited := edited.push { lang, path := f, old := (· = d), new, found := n, alter, read := ⟨d, rfl⟩, fair := fun _ h => h ▸ ok }
+      | ⟨.write new n, ok⟩ =>
+        if !o.dry then
+          let some s := (Kernel.editOf f d new).1 | throw (.userError ("not a file name: " ++ f))
+          todo := todo.push s
+        edited := edited.push { lang, path := f, old := d, new, found := n, alter, fair := ok }
+        if wired then
+          if !(Clean.judge lang hot o.dry none d).1 matches .write .. then wiredOnly := f :: wiredOnly
   if o.dry then
-    for e in edited do changes := changes.push (e.path, "strip", e.found)
+    for e in edited do if !wiredOnly.contains e.path then changes := changes.push (e.path, "strip", e.found)
   else
-    let mut bad : List String := []
-    for e in edited do
-      if !(← writeBytes e.path e.new) then bad := e.path :: bad; changes := changes.push (e.path, "REJECT_IO", 0)
+    for (f, _) in plan.edits do
+      if edited.any (·.path == f) || (← isLink f) then continue
+      let some d ← readBytes f | continue
+      if (String.fromUTF8? d).isNone || (Arr.bytesEq (trim d) d).1 then continue
+      let some s := (Kernel.editOf f d (trim d)).1 | throw (.userError ("not a file name: " ++ f))
+      todo := todo.push s
+    let edits := todo.toList
+    let mut saved : Array Bool := #[]
+    if let some k := desk then
+      if let some kit := k.kit then
+        if !edits.isEmpty then
+          try Sweep.noteFolders kit edits
+          catch _ => eprint "cleanker: no list of this run could be kept, so if it is stopped its temporary files stay"
+      let saves ← Save.saveAll k.hands k.limit edits
+      if let some kit := k.kit then
+        if saves.1.any (·.2.tempLeft) then kit.left.set true
+      let told := (Save.reporter saves.1 code).1
+      for line in told.1 do eprint line
+      code := told.2
+      for (e, _, r) in edits.zip saves.1 do
+        saved := saved.push (r = .saved)
+        if r ≠ .saved then changes := changes.push (joinPath e.folder e.name.1, "REJECT_IO", 0)
     changes := changes ++ rejects
-    for e in edited do
-      if bad.contains e.path then continue
+    for (e, i) in edited.toList.zipIdx do
+      if saved[i]? == some false || wiredOnly.contains e.path then continue
       changes := changes.push (e.path, "strip", e.found)
-      if o.fmt then
-        if let some (c, args) ← fmtCmd e.lang e.path then let _ ← run c args
+      if o.fmt && desk.isSome then
+        if let some (c, args) ← fmtCmd e.lang e.path then
+          if (← run c args).1 != 0 then
+            eprint ("cleanker: " ++ c ++ " failed on " ++ e.path)
+            code := 1
   let mut mdTexts : Option (Array ByteArray) := none
   for m in files do
     if (!o.only.isEmpty && !onlyAbs.contains (joinPath repo m)) || !isMd m || inSkip m then continue
@@ -120,20 +198,15 @@ def apply (repo : String) (o : Opts) : IO (Array Change) := do
       if refs > 0 then changes := changes.push (joinPath repo m, "keep-referenced", refs); continue
     let full := joinPath repo m
     if !(← exists' full) then changes := changes.push (full, "md-gone", 0); continue
-    changes := changes.push (full, "rm-md", 0)
-    if !o.dry then let _ ← removeFile full
+    changes := changes.push (full, if ← dropFile desk full then "rm-md" else "REJECT_IO", 0)
   if tests then
     for (p, why) in plan.keeps do changes := changes.push (p, why, 0)
     for rel in plan.deletes do
       let full := joinPath repo rel
       if !(← exists' full) then changes := changes.push (full, "rm-test-gone", 0); continue
-      changes := changes.push (full, "rm-test", 0)
-      if !o.dry then let _ ← removeFile full
-    for (full, text) in plan.edits do
-      changes := changes.push (full, "test-wiring", 0)
-      if !o.dry then
-        if !(← writeBytes full text.toUTF8) then changes := changes.push (full, "REJECT_IO", 0)
-  return changes
+      changes := changes.push (full, if ← dropFile desk full then "rm-test" else "REJECT_IO", 0)
+    for (full, _) in plan.edits do changes := changes.push (full, "test-wiring", 0)
+  return (changes, if changes.any (·.2.1 == "REJECT_IO") then 1 else code)
 
 def addCount (m : Array (String × Nat)) (k : String) (v : Nat) : Array (String × Nat) :=
   match m.findIdx? (·.1 == k) with
@@ -447,9 +520,16 @@ def runMain (argv : List String) : IO UInt32 := do
         say (padR (relPath p h) 56 ++ " " ++ padR (if isEnrolled reason then "on" else "off") 8 ++ " " ++ (if reason.isEmpty then "-" else reason))
       return 0
     let dry := a.cmd == "dry-run"
+    let desk ← if dry || a.check then pure none else some <$> Kernel.openDesk
+    let kit := desk.bind (·.kit)
+    if let some k := kit then
+      let gone ← try Sweep.sweep k catch _ => pure 0
+      if gone > 0 then eprint ("cleanker: removed " ++ toString gone ++ " temporary file(s) that a stopped run left behind")
+    let mut code : UInt32 := 0
     let mut total : Array (String × Nat) := #[]
     for path in repos do
-      let ch ← apply path { dry := dry, fmt := a.format, force := a.force, only := a.files, stripTests := a.stripTests }
+      let (ch, next) ← apply path { dry := dry, fmt := a.format, force := a.force, only := a.files, stripTests := a.stripTests } desk code
+      code := next
       if ch.isEmpty then continue
       let n := countKinds ch
       let rmTests := n.foldl (fun acc (k, v) => if Arr.inWords " rm-test rm-test-gone test-wiring " k then acc + v else acc) 0
@@ -464,12 +544,16 @@ def runMain (argv : List String) : IO UInt32 := do
         if k == "skip-not-enrolled" || k == "skip-explicit-off" then
           say ("   skipped: " ++ String.ofList (k.toList.drop 5) ++ " (use --force to override)")
       total := n.foldl (fun acc (k, v) => addCount acc k v) total
+    if let some k := kit then Sweep.dropList k
     if dry then say "(dry run; nothing written)"
     say ("total " ++ dictRepr total)
     if a.check && total.any (fun (k, _) => k == "strip" || k == "rm-md" || startsWith k "rm-test" || k == "test-wiring") then
       return 1
-    return 0
+    return code
 
 end Cleanker.Main
 
-def main (args : List String) : IO UInt32 := Cleanker.Main.runMain args
+def main (args : List String) : IO UInt32 := do
+  try Cleanker.Main.runMain args catch e =>
+    Cleanker.Sys.eprint ("cleanker: " ++ toString e)
+    return 1

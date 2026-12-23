@@ -20,7 +20,11 @@ structure SNode where
 
 def keepRe : Regex.Re := Regex.compile Directives.keepPat (ml := true)
 
-def isKeep (t : String) : Bool := Regex.test keepRe (strip t)
+def keepIndex : Regex.Index keepRe := Regex.index keepRe
+
+def keeps (t : String) : {b // b = Regex.test keepRe (strip t)} := Regex.testIndexed keepIndex (strip t)
+
+def isKeep (t : String) : Bool := (keeps t).1
 
 def findFrom (d : ByteArray) (p : List UInt8) (st : Nat) : {o // Read.Found (Meaning.Has d · p) st o} := Read.find d p st
 
@@ -156,8 +160,8 @@ def inner (d : ByteArray) (rs : List (Spec × Nat × Nat)) :
         simp only [ite_eq_right h, List.mem_cons, exists_eq_or_imp, h3, false_or, false_and]
         exact h2⟩
 
-def guard (lang : String) (d : ByteArray) : {m : Masks // ∀ t, marked m t = true ↔ Protected lang d t} :=
-  let m := Read.strings (specOf lang) d
+def guard (lang : String) (d : ByteArray) (hot : Hots (specOf lang) := Read.hotTable (specOf lang)) : {m : Masks // ∀ t, marked m t = true ↔ Protected lang d t} :=
+  let m := Read.strings (specOf lang) d hot
   let ms := inner d (regions lang d)
   ⟨(m.1, ms.1), fun t => by
     rw [marked_iff, (ms.2 t).1, (ms.2 t).2, m.2 t]; rfl⟩
@@ -223,8 +227,8 @@ def jsxContainers (d : ByteArray) (spec : Core.Spec) : Array (Nat × Nat) × Arr
         else go f (i + 1) stack ends out attrs
   go d.size 0 [] [] #[] #[]
 
-def codeBrackets (spec : Core.Spec) (d : ByteArray) (braces : Bool) : ByteArray :=
-  let mask := (Read.codeMask spec d).1
+def codeBrackets (spec : Core.Spec) (d : ByteArray) (braces : Bool) (hot : Hots spec := Read.hotTable spec) : ByteArray :=
+  let mask := (Read.codeMask spec d hot).1
   let rec go : Nat → Nat → Array UInt8 → ByteArray
     | 0, _, out => ByteArray.mk out
     | f + 1, i, out =>
@@ -235,6 +239,9 @@ def codeBrackets (spec : Core.Spec) (d : ByteArray) (braces : Bool) : ByteArray 
         go f (i + 1) out'
       else go f (i + 1) out
   go d.size 0 #[]
+
+theorem codeBrackets_hots {spec d braces} (t u) : codeBrackets spec d braces t = codeBrackets spec d braces u := by
+  simp only [codeBrackets, Read.codeMask, Read.kindMask_hots t u]
 
 def toRw (n : SNode) : Rewrite.Node := { s := n.s, e := n.e, rep := n.rep, keep := isKeep n.text, doc := n.doc }
 

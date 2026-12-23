@@ -20,6 +20,8 @@ structure Def where
 
 abbrev Defs := NameMap Def
 
+def fileCalls : List Name := [`System.FilePath.readDir, `System.FilePath.pathExists, `IO.FS.readFile]
+
 def riskyPrimitives : List Name :=
   [`IO.FS.writeFile, `IO.FS.writeBinFile, `IO.FS.Handle.mk, `IO.FS.withFile, `IO.FS.Handle.write, `IO.FS.Handle.putStr,
     `IO.FS.Handle.truncate, `IO.FS.removeFile, `IO.FS.removeDir, `IO.FS.removeDirAll, `IO.FS.rename, `IO.FS.createDir,
@@ -210,10 +212,50 @@ def conclusionOf : Expr → Expr
   | .mdata _ e => conclusionOf e
   | e => e
 
-def isRestatement : Expr → Bool
-  | .lam _ _ b _ => isRestatement b
-  | .mdata _ e => isRestatement e
-  | e => [``rfl, ``Eq.refl, ``HEq.refl, ``Iff.refl, ``Iff.rfl, ``trivial].contains e.getAppFn.constName
+def sameThing : List Name :=
+  [``rfl, ``Eq.refl, ``HEq.refl, ``HEq.rfl, ``Iff.refl, ``Iff.rfl, ``trivial, ``True.intro, ``eq_self, ``iff_self]
+
+def passesOn : List (Name × List Nat) :=
+  [(``id, [1]), (``Eq.symm, [3]), (``Eq.trans, [4, 5]), (``Eq.mp, [2, 3]), (``Eq.mpr, [2, 3]), (``Iff.symm, [2]), (``Iff.trans, [3, 4]),
+    (``Iff.of_eq, [2]), (``propext, [2]), (``funext, [4]), (``of_eq_true, [1]), (``eq_true, [1]), (``congrArg, [5]), (``congrFun, [4]),
+    (``congr, [6, 7]), (``And.left, [2]), (``And.right, [2])]
+
+def proofArgs (env : Environment) (type : Expr) : List Nat := Id.run do
+  let erased := erasedArgs env type
+  let mut out := []
+  let mut t := type
+  for i in [0:erased.size] do
+    if erased[i]! && !endsInSort t.bindingDomain! then out := i :: out
+    t := t.bindingBody!
+  return out
+
+def isRestatement (env : Environment) : Nat → Expr → Bool
+  | 0, _ => true
+  | f + 1, .lam _ _ b _ | f + 1, .mdata _ b | f + 1, .proj _ _ b => isRestatement env f b
+  | f + 1, .letE _ _ v b _ => isRestatement env f (b.instantiate1 v)
+  | f + 1, e =>
+    let args := e.getAppArgs
+    let all (at_ : List Nat) := !at_.isEmpty && at_.all fun i => (args[i]?.map (isRestatement env f)).getD false
+    match e.getAppFn with
+    | .lam .. => isRestatement env f e.headBeta
+    | .const n us =>
+      if sameThing.contains n then true
+      else if let some (_, at_) := passesOn.find? (·.1 == n) then all at_
+      else match env.find? n with
+        | some (.ctorInfo c) => all (proofArgs env c.type)
+        | some (.thmInfo i) => isRestatement env f ((i.value.instantiateLevelParams i.levelParams us).beta args)
+        | _ => false
+    | _ => false
+
+def provenParts (env : Environment) : Nat → Expr → Expr → List Expr
+  | 0, _, _ => []
+  | f + 1, goal, .lam _ _ b _ | f + 1, goal, .mdata _ b => provenParts env f goal b
+  | f + 1, goal, .letE _ _ v b _ => provenParts env f goal (b.instantiate1 v)
+  | f + 1, goal, e =>
+    match e.getAppFn, e.getAppArgs with
+    | .const ``And.intro _, #[a, b, p, q] => provenParts env f a p ++ provenParts env f b q
+    | .lam .., _ => provenParts env f goal e.headBeta
+    | _, _ => if isRestatement env deepest e then [] else [conclusionOf goal]
 
 def spokenGo (env : Environment) : Nat → Expr → NameSet → NameSet
   | 0, _, acc => acc
@@ -239,9 +281,10 @@ def theoremPromises (env : Environment) (t : Target) : NameMap (List Name) := Id
     unless t.roots.contains m.getRoot do continue
     for c in data.constants do
       if let .thmInfo i := c then
-        if (rangeOf env i.name).isSome && !isRestatement i.value then
+        if (rangeOf env i.name).isSome then
+          let spoken := (provenParts env deepest i.type i.value).foldl (fun s p => s ++ spokenOf env p) {}
           for f in spokenOf env (conclusionOf i.type) do
-            if moduleOf env f == m then
+            if spoken.contains f && moduleOf env f == m then
               out := out.insert f (i.name :: (out.find? f).getD [])
   return out
 
@@ -410,6 +453,139 @@ def problem (key : String) : String :=
   | "imports" :: _ => "imports a module from a higher layer"
   | _ => "no promise"
 
+
+structure TrustedEntry where
+  key : String
+  nums : List String
+  print : String
+  why : String
+
+def parseTrusted (text : String) : List TrustedEntry :=
+  let body := (text.splitOn "\"").getD 1 ""
+  (body.splitOn "\n").filterMap fun l =>
+    let t := l.trimAscii.toString
+    if t.isEmpty then none else
+    match t.splitOn " | " with
+    | k :: ns :: pr :: rest => some { key := k.trimAscii.toString, nums := (ns.trimAscii.toString.splitOn " ").filter (!·.isEmpty), print := pr.trimAscii.toString, why := " | ".intercalate rest }
+    | _ => none
+
+def readTrusted (path : System.FilePath) : IO (List TrustedEntry) := do
+  unless ← path.pathExists do return []
+  return parseTrusted (← IO.FS.readFile path)
+
+def trustedTotal : Nat := 22
+
+def typeOf (env : Environment) (n : Name) : Expr := ((env.find? n).map (·.type)).getD (.const .anonymous [])
+
+def syscallName : Name := `Posix.syscall6
+def mmapName : Name := `Posix.mmap
+
+def sysNums (e : Expr) : List Nat := Id.run do
+  let mut out : List Nat := []
+  let mut todo := #[e]
+  while h : todo.size > 0 do
+    let e := todo[todo.size - 1]
+    todo := todo.pop
+    match e with
+    | .app .. =>
+      if e.getAppFn.constName? == some syscallName then
+        if let some a := e.getAppArgs[0]? then
+          if let some (.lit (.natVal n)) := a.find? (fun | .lit (.natVal _) => true | _ => false) then out := n :: out
+      todo := todo.push e.getAppFn
+      for a in e.getAppArgs do todo := todo.push a
+    | .lam _ _ b _ => todo := todo.push b
+    | .letE _ _ v b _ => todo := todo.push b; todo := todo.push v
+    | .mdata _ b | .proj _ _ b => todo := todo.push b
+    | _ => pure ()
+  return out
+
+def loopNames : List String :=
+  ["List.foldl", "List.foldr", "List.find?", "List.filter", "List.filterMap", "List.any", "List.all", "List.map",
+   "List.forIn", "List.forM", "List.flatMap", "List.zip", "List.zipIdx", "Array.foldl", "Array.foldr", "Array.any",
+   "Array.all", "Array.filter", "Array.map", "Array.forIn", "Array.forM", "ForIn.forIn", "ForM.forM"]
+
+def isLoop (n : Name) : Bool := loopNames.contains n.toString
+
+def hasNat (t : Expr) : Bool := Id.run do
+  let mut todo := #[t]
+  while h : todo.size > 0 do
+    let e := todo[todo.size - 1]
+    todo := todo.pop
+    if e.constName? == some `Nat then return true
+    match e with
+    | .app f a => todo := (todo.push f).push a
+    | .forallE _ d b _ => todo := (todo.push d).push b
+    | .lam _ d b _ => todo := (todo.push d).push b
+    | .letE _ t v b _ => todo := ((todo.push t).push v).push b
+    | .mdata _ b | .proj _ _ b => todo := todo.push b
+    | _ => pure ()
+  return false
+
+def hashOf (s : String) : String :=
+  let h := s.toList.foldl (fun h c => (h * 131 + c.toNat + 1) % 1000000007) 5381
+  toString h
+
+def sourceOf (dir : String) (env : Environment) (n : Name) : IO String := do
+  let path := System.FilePath.mk dir / ((moduleOf env n).toString.replace "." "/" ++ ".lean")
+  let lines := (← IO.FS.readFile path).splitOn "\n"
+  match rangeOf env n with
+  | none => return "no range"
+  | some r => return String.intercalate "\n" (lines.extract (r.pos.line - 1) r.endPos.line)
+
+def ownedBy (env : Environment) (n : Name) : List Name := Id.run do
+  let mut out : List Name := []
+  for data in env.header.moduleData do
+    if data.constNames.contains n then
+      for c in data.constants do
+        if c.name != n && ownerOf env c.name == n then out := c.name :: out
+  return out
+
+def checkTrusted (dir : String) (env : Environment) (defs : Defs) (promised : NameSet) : IO (List String × NameSet × NameSet) := do
+  let entries ← readTrusted (System.FilePath.mk dir / "scripts" / "Trusted.lean")
+  let mut errs : List String := []
+  let mut names : NameSet := {}
+  let mut blocked : NameSet := {}
+  if entries.isEmpty then return ([], names, blocked)
+  if entries.length != trustedTotal then errs := s!"trusted list: {entries.length} entries, not {trustedTotal}" :: errs
+  for e in entries do
+    let n := e.key.toName
+    names := names.insert n
+    if e.why.length < 12 then errs := s!"trusted {e.key}: the assumption is missing" :: errs
+    unless defs.contains n do errs := s!"trusted {e.key}: not reached as a definition" :: errs; continue
+    let owned := ownedBy env n
+    let body := (bodyOf env n).getD (.const .anonymous [])
+    let mut used : List Name := (usedAtRunTime env body).toList
+    let mut nums : List Nat := sysNums body
+    let mut recs : List (Name × Bool) := [(n, hasNat (typeOf env n))]
+    for o in owned do
+      let ob := (bodyOf env o).getD (.const .anonymous [])
+      used := used ++ (usedAtRunTime env ob).toList
+      nums := nums ++ sysNums ob
+      recs := recs ++ [(o, hasNat (typeOf env o))]
+    let isExtern := n == syscallName || n == mmapName
+    let fileCall := used.any (fun u => riskyPrimitives.contains u || fileCalls.contains u)
+    let direct := nums != [] || used.contains mmapName || fileCall
+    if !isExtern && !direct then errs := s!"trusted {e.key}: does not call syscall6, mmap or a file operation itself" :: errs
+    let mut tokens : List String := (nums.map toString).eraseDups
+    if used.contains mmapName then tokens := "mmap" :: tokens
+    if fileCall then tokens := "file" :: tokens
+    if !isExtern && tokens.toArray.qsort (· < ·) != e.nums.toArray.qsort (· < ·) then
+      errs := s!"trusted {e.key}: the line says {e.nums}, the code uses {tokens}" :: errs
+    let src ← sourceOf dir env n
+    if hashOf src != e.print then errs := s!"trusted {e.key}: the code changed since it was listed (fingerprint {hashOf src}, line {e.print})" :: errs
+    if let some r := rangeOf env n then
+      if r.endPos.line - r.pos.line + 1 > 20 then errs := s!"trusted {e.key}: more than 20 lines" :: errs
+    for u in used do
+      if isLoop u then errs := s!"trusted {e.key}: loops over a list ({u} {used}), not a byte count" :: errs
+    for (o, nat) in recs do
+      let ob := (bodyOf env o).getD (.const .anonymous [])
+      if (usedAtRunTime env ob).contains o && !nat then errs := s!"trusted {o}: loops without a byte count" :: errs
+  for e in entries do
+    let n := e.key.toName
+    for u in ((defs.find? n).map (·.users.toList)).getD [] do
+      if !promised.contains u && !names.contains u then blocked := blocked.insert u
+  return (errs, names, blocked)
+
 structure Seen where
   def_ : Def
   id : Name
@@ -418,7 +594,7 @@ structure Seen where
   shape : List String
   range : Option DeclarationRange
 
-def lookAt (t : Target) (layers : List Layer) (mains : List Name) : IO (List Seen × List String × List String) := do
+def lookAt (t : Target) (layers : List Layer) (mains : List Name) : IO (List Seen × List String × List String × NameSet × NameSet) := do
   let env ← importModules (mains.toArray.map ({ module := · })) {}
   let defs := spreadRisk (reach env t)
   let thms := theoremPromises env t
@@ -429,7 +605,21 @@ def lookAt (t : Target) (layers : List Layer) (mains : List Name) : IO (List See
     { def_ := d, id := if n == `main then .str d.module "main" else n, keys := constructs env d, shape := oversize env d,
       range := rangeOf env n, state := if promised.contains n then "promise" else if ok.contains n then "helper" else "none" }
   let (shape, errs) ← moduleRules env t layers
-  return (seen, assumptions env t (defs.foldl (fun l n _ => n :: ((thms.find? n).getD [] ++ l)) []) ++ shape, errs)
+  let (terrs, tnames, blocked) ← checkTrusted t.dir env defs promised
+  return (seen, assumptions env t (defs.foldl (fun l n _ => n :: ((thms.find? n).getD [] ++ l)) []) ++ shape, errs ++ terrs, tnames, blocked)
+
+def trustedNews (dir : String) (now : List TrustedEntry) : IO (List String) := do
+  let some base ← git? dir #["merge-base", "origin/main", "HEAD"] | return []
+  let old := match ← git? dir #["show", s!"{base.trimAscii.toString}:scripts/Trusted.lean"] with
+    | some text => parseTrusted text
+    | none => []
+  let added := now.filter fun e => !old.any fun o => o.key == e.key
+  let changed := now.filter fun e => old.any fun o => o.key == e.key && (o.nums != e.nums || o.print != e.print || o.why != e.why)
+  let line (e : TrustedEntry) := e.key ++ " (" ++ " ".intercalate e.nums ++ ", " ++ e.print ++ ")"
+  let mut out : List String := []
+  if !added.isEmpty then out := ("trusted entries added since origin/main: " ++ ", ".intercalate (added.map line)) :: out
+  if !changed.isEmpty then out := ("trusted entries changed since origin/main: " ++ ", ".intercalate (changed.map line)) :: out
+  return out
 
 def checkPackage (t : Target) : IO (List String × String) := do
   let file (n : String) : System.FilePath := System.FilePath.mk t.dir / "scripts" / n
@@ -442,16 +632,28 @@ def checkPackage (t : Target) : IO (List String × String) := do
   let mut open_ : List (String × Name × DeclarationRange) := []
   let mut proven := 0
   let mut helped := 0
+  let mut trustedCount := 0
+  let mut trustedNames : NameSet := {}
+  let mut blockedNames : NameSet := {}
   for task in ← t.mains.mapM (fun ms => IO.asTask (lookAt t layers ms) .dedicated) do
-    let (seen, assumed, unlisted) ← IO.ofExcept task.get
+    let (seen, assumed, unlisted, tnames, blocked) ← IO.ofExcept task.get
+    trustedNames := trustedNames.insertMany tnames.toList
+    blockedNames := blockedNames.insertMany blocked.toList
     errs := unlisted.filter (!errs.contains ·) ++ errs
     keys := keys.insertMany assumed
     for s in seen do
       if found.contains s.id then continue
       found := found.insert s.id
-      keys := keys.insertMany (s.keys ++ s.shape)
+      if !tnames.contains s.def_.name then keys := keys.insertMany (s.keys ++ s.shape)
       if s.state == "promise" then proven := proven + 1
-      else if s.state == "helper" then helped := helped + 1
+      else if s.state == "helper" then
+        if blockedNames.contains s.def_.name then
+          keys := keys.insert s!"unproven {label s.def_}"
+          modOf := modOf.insert s!"unproven {label s.def_}" s.def_.module.toString
+          if let some r := s.range then open_ := (label s.def_, s.def_.module, r) :: open_
+        else helped := helped + 1
+      else if tnames.contains s.def_.name then
+        trustedCount := trustedCount + 1
       else
         let k := s!"unproven {label s.def_}"
         keys := keys.insert k
@@ -487,8 +689,10 @@ def checkPackage (t : Target) : IO (List String × String) := do
     | some b =>
       let names ← changedOf t.dir b (open_.filter fun g => gapKeys.contains s!"unproven {g.1}")
       pure (if names.isEmpty then "" else s!"\n{t.pkg}: changed since origin/main and still unproven: {", ".intercalate names}")
+  let news ← trustedNews t.dir (← readTrusted (file "Trusted.lean"))
+  let news := news.foldl (fun acc l => acc ++ s!"\n{t.pkg}: {l}") ""
   return (errs.toArray.qsort (· < ·) |>.toList,
-    s!"{t.pkg}: {found.toList.length} definitions reached, {proven} with a promise, {helped} helpers of those, {excused} excused with a reason, {proofGaps.length} gaps; {shapeGaps.length} size or import gaps{changed}")
+    s!"{t.pkg}: {found.toList.length} definitions reached, {proven} with a promise, {helped} helpers of those, {trustedCount} trusted, {excused} excused with a reason, {proofGaps.length} gaps; {shapeGaps.length} size or import gaps{changed}{news}")
 
 def names (sep s : String) : List Name := (s.splitOn sep).map String.toName
 

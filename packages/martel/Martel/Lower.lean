@@ -1029,6 +1029,7 @@ structure CompileOpts where
   avx512 : Bool := true
   shellJobctl : Bool := false
   keepSigpipe : Bool := false
+  deepStack : Bool := false
   overrides : Array NativeOverrideDesc := defaultNativeOverrides
   pins : Array String := #[]
   deriving Inhabited
@@ -1172,7 +1173,7 @@ def lowerModule (mod0 : Module) (opts : CompileOpts := {}) : Except String Lower
     names := fnIds.fold (fun a k v => arrSet a v.toNat k)
       ((arrZipIdx runtimeNames).foldl (fun a (n, i) => arrSet a i s!"runtime {n}")
         (arrSet (arrReplicate funcs.size "") mainId.toNat "runtime main"))
-    mainStack := if shellJobctl then shellStackBytes else 0
+    mainStack := if shellJobctl || opts.deepStack then shellStackBytes else 0
   }
 
 end Martel.LeanIr

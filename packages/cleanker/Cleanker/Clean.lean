@@ -15,6 +15,10 @@ theorem cleaned_none {lang d} (h : Found lang d []) : Cleaned lang d d := ⟨[],
 def sameBrackets (lang : String) (a b : ByteArray) : Bool :=
   (Arr.bytesEq (codeBrackets (specOf lang) a (lang != "Tsx")) (codeBrackets (specOf lang) b (lang != "Tsx"))).1
 
+def bracketsKept (lang : String) (hot : Hots (specOf lang)) (a b : ByteArray) : {r // r = sameBrackets lang a b} :=
+  ⟨(Arr.bytesEq (codeBrackets (specOf lang) a (lang != "Tsx") hot) (codeBrackets (specOf lang) b (lang != "Tsx") hot)).1, by
+    rw [codeBrackets_hots hot (Read.hotTable _), codeBrackets_hots (d := b) hot (Read.hotTable _)]; rfl⟩
+
 inductive Verdict where
   | same
   | badText
@@ -40,7 +44,7 @@ def judge (lang : String) (hot : Hots (specOf lang)) (dry : Bool) (alter : Optio
   else
     let rw := ns.1.map toRw
     let box := containers lang d
-    let c := stripSrc d (Protected lang d) marked (fun _ => guard lang d) rw box.1.toList
+    let c := stripSrc d (Protected lang d) marked (fun _ => guard lang d hot) rw box.1.toList
     have hc : Cleaned lang d c.1 := by
       obtain ⟨cs, h⟩ := c.2
       exact ⟨ns.1, cs, ns.2, h⟩
@@ -48,20 +52,19 @@ def judge (lang : String) (hot : Hots (specOf lang)) (dry : Bool) (alter : Optio
       have h2 := (Arr.bytesEq c.1 d).2.mp h2
       if h3 : (Arr.bytesEq (edit alter c.1) d).1 = true then ⟨.same, c.1, hc, (Arr.bytesEq _ _).2.mp h3⟩
       else ⟨.write (edit alter c.1) ns.1.length, fun h => h3 ((Arr.bytesEq _ _).2.mpr h), c.1, hc, rfl, fun _ => .inl h2⟩
-    else if h4 : dry = false ∧ (box.2.any (collapses d rw ·) = true ∨ sameBrackets lang d c.1 = false) then
-      ⟨.risky ns.1.length, h4.1, ns.1, c.1, ns.2, hc, fun h => h2 ((Arr.bytesEq _ _).2.mpr h), h4.2⟩
+    else if h4 : dry = false ∧ (box.2.any (collapses d rw ·) = true ∨ (bracketsKept lang hot d c.1).1 = false) then
+      ⟨.risky ns.1.length, h4.1, ns.1, c.1, ns.2, hc, fun h => h2 ((Arr.bytesEq _ _).2.mpr h), h4.2.imp_right fun h => (bracketsKept lang hot d c.1).2 ▸ h⟩
     else if h3 : (Arr.bytesEq (edit alter c.1) d).1 = true then ⟨.same, c.1, hc, (Arr.bytesEq _ _).2.mp h3⟩
     else ⟨.write (edit alter c.1) ns.1.length, fun h => h3 ((Arr.bytesEq _ _).2.mpr h), c.1, hc, rfl, fun hd => .inr (by
-      simp only [hd, true_and, not_or, Bool.not_eq_false] at h4; exact h4.2)⟩
+      simp only [hd, true_and, not_or, Bool.not_eq_false, (bracketsKept lang hot d c.1).2] at h4; exact h4.2)⟩
 
 structure Edit (dry : Bool) where
   lang : String
   path : String
-  old : ByteArray → Prop
+  old : ByteArray
   new : ByteArray
   found : Nat
   alter : Option (ByteArray → ByteArray)
-  read : ∃ b, old b
-  fair : ∀ b, old b → Fair lang dry alter b (.write new found)
+  fair : Fair lang dry alter old (.write new found)
 
 end Cleanker.Clean

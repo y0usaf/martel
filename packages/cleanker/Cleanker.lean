@@ -17,5 +17,10 @@ import Cleanker.Scan
 import Cleanker.Repo
 import Cleanker.Tests
 import Cleanker.Clean
+import Cleanker.Save
+import Cleanker.Saver
+import Cleanker.Batch
+import Cleanker.Kernel
+import Cleanker.Sweep
 import Cleanker.Laws
 import Cleanker.Proofs

@@ -17,9 +17,6 @@ class Opener (m : Type → Type) (ε τ : Type) where
 
 abbrev Writer (m : Type → Type) (ε : Type) := Stream → (b : Text) → m (Except ε (Took b))
 
-def modeFor (o : Open) : Option IO.FS.Mode :=
-  if o.create then some (if o.mustBeNew then .writeNew else if o.empty then .write else .append) else none
-
 inductive Item (ε τ : Type) where
   | step (s : Step) (to : τ)
   | settled (r : Except ε Unit)
@@ -99,17 +96,6 @@ def others : List String := ["command", "complete", "help", "jobs", "kill", "pop
 theorem failCode_one {name : String} (h : name ∉ others) : failCode name = 1 := by
   unfold failCode
   split <;> first | rfl | simp [others] at h
-
-def Asks (o : Open) : Option IO.FS.Mode → Prop
-  | some .write => o.create ∧ ¬o.mustBeNew ∧ o.empty ∧ ¬o.append
-  | some .writeNew => o.create ∧ o.mustBeNew ∧ ¬o.empty ∧ ¬o.append
-  | some .append => o.create ∧ ¬o.mustBeNew ∧ ¬o.empty ∧ o.append
-  | some _ => False
-  | none => ¬o.create ∧ ¬o.mustBeNew ∧ ¬o.empty ∧ ¬o.append
-
-theorem modeFor_asks (r : Redir) (p : String) :
-    Asks (normal r p) (modeFor (normal r p)) ∧ Asks (onlyNew r p) (modeFor (onlyNew r p)) ∧ Asks (asItIs r p) (modeFor (asItIs r p)) := by
-  rcases r with ⟨_, _ | _ | _, _⟩ <;> simp [Asks, modeFor, normal, onlyNew, asItIs]
 
 def answer {ε : Type} (e : ε) (ok : Bool) : Except ε Unit := if ok then .ok () else .error e
 

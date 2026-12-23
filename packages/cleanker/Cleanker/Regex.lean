@@ -253,6 +253,55 @@ def scanFrom (re : Re) (e : Env) : Nat → Nat → Option Caps
 def envOf (re : Re) (s : Array Char) : Env := { s := s, ml := re.fl.ml, dot := re.fl.dot }
 def searchArr (re : Re) (s : Array Char) (st : Nat := 0) : Option Caps := scanFrom re (envOf re s) (s.size + 2 - st) st
 def test (re : Re) (s : String) : Bool := (searchArr re s.toList.toArray).isSome
+
+def begins (a : Alt) (x : Char) : Bool := match a.first with | some fs => fs.contains x | none => true
+
+theorem tryAt_filter {re e i x} (h : e.s[i]? = some x) : tryAt re e i = (re.alts.filter (begins · x)).findSome? fun a =>
+    m e (4096 + 64 * e.s.size) a.node re.fl.ci i [] (fun j cp => some ((0, i, j) :: cp)) := by
+  have go : ∀ (as : List Alt) (f : Alt → Option Caps),
+      (as.findSome? fun a => if begins a x = true then f a else none) = (as.filter (begins · x)).findSome? f := by
+    intro as f
+    induction as with
+    | nil => rfl
+    | cons a as ih => by_cases hb : begins a x = true <;> simp [List.findSome?_cons, hb, ih]
+  rw [← go]
+  simp only [tryAt, h]
+  congr 1
+  funext a
+  rcases hf : a.first with _ | fs <;> simp [begins, hf]
+
+abbrev Index (re : Re) := {t : Array (List Alt) // ∀ (x : Char) l, t[x.toNat]? = some l → l = re.alts.filter (begins · x)}
+
+def index (re : Re) : Index re := ⟨Array.ofFn (n := 128) fun k => re.alts.filter (begins · (Char.ofNat k)), fun x l h => by
+  rw [Array.getElem?_ofFn] at h
+  split at h
+  · simpa using h.symm
+  · cases h⟩
+
+def tryIndexed {re : Re} (t : Index re) (e : Env) (i : Nat) : {r // r = tryAt re e i} :=
+  match h : e.s[i]? with
+  | none => ⟨tryAt re e i, rfl⟩
+  | some x => match h1 : t.1[x.toNat]? with
+    | none => ⟨tryAt re e i, rfl⟩
+    | some [] => ⟨none, by rw [tryAt_filter h, ← t.2 x _ h1]; rfl⟩
+    | some (a :: as) => ⟨(a :: as).findSome? fun a => m e (4096 + 64 * e.s.size) a.node re.fl.ci i [] (fun j cp => some ((0, i, j) :: cp)), by
+      rw [tryAt_filter h, ← t.2 x _ h1]⟩
+
+def scanIndexed {re : Re} (t : Index re) (e : Env) (f i : Nat) : {r // r = scanFrom re e f i} :=
+  match f with
+  | 0 => ⟨none, rfl⟩
+  | f + 1 =>
+    if h : i > e.s.size then ⟨none, by simp [scanFrom, h]⟩
+    else match h1 : (tryIndexed t e i).1 with
+      | some cp => ⟨some cp, by simp [scanFrom, h, ← (tryIndexed t e i).2, h1]⟩
+      | none =>
+        let r := scanIndexed t e f (i + 1)
+        ⟨r.1, by simp [scanFrom, h, ← (tryIndexed t e i).2, h1, r.2]⟩
+
+def testIndexed {re : Re} (t : Index re) (s : String) : {b // b = test re s} :=
+  let a := s.toList.toArray
+  ⟨(scanIndexed t (envOf re a) (a.size + 2) 0).1.isSome, by rw [(scanIndexed t _ _ _).2]; rfl⟩
+
 def matchAt (re : Re) (s : Array Char) (i : Nat := 0) : Option Caps := tryAt re (envOf re s) i
 def grp (s : Array Char) (cp : Caps) (n : Nat) : Option String :=
   (cp.find? (·.1 == n)).map fun (_, a, z) => String.ofList ((s.toList.drop a).take (z - a))

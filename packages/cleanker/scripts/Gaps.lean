@@ -133,11 +133,7 @@ unproven Cleanker.Regex.findAllArr
 unproven Cleanker.Regex.firstOf
 unproven Cleanker.Regex.flatAlt
 unproven Cleanker.Regex.grp
-unproven Cleanker.Regex.isS
-unproven Cleanker.Regex.isW
 unproven Cleanker.Regex.itemChar
-unproven Cleanker.Regex.itemHit
-unproven Cleanker.Regex.m
 unproven Cleanker.Regex.matchAt
 unproven Cleanker.Regex.mkCat
 unproven Cleanker.Regex.parseAlt
@@ -151,8 +147,6 @@ unproven Cleanker.Regex.searchArr
 unproven Cleanker.Regex.span0
 unproven Cleanker.Regex.subArr
 unproven Cleanker.Regex.test
-unproven Cleanker.Regex.tryAt
-unproven Cleanker.Regex.wAt
 unproven Cleanker.Repo.batchDiffAdded
 unproven Cleanker.Repo.batchObjects
 unproven Cleanker.Repo.bytesContain
@@ -187,13 +181,11 @@ unproven Cleanker.Repo.words
 unproven Cleanker.Rewrite.bisect
 unproven Cleanker.Rewrite.collapses
 unproven Cleanker.Rewrite.lineStarts
-unproven Cleanker.Scan.codeBrackets
 unproven Cleanker.Scan.isIdentB
 unproven Cleanker.Scan.isKeep
 unproven Cleanker.Scan.jsxContainers
 unproven Cleanker.Scan.jsxLookBack
 unproven Cleanker.Scan.jsxOpenAt
-unproven Cleanker.Scan.keepRe
 unproven Cleanker.Scan.tagStart
 unproven Cleanker.Scan.toRw
 unproven Cleanker.Sys.absPath

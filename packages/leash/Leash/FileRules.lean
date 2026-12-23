@@ -70,6 +70,20 @@ def guarded (keep : Bool) (r : Redir) : Bool := keep && r.op == .replace
 theorem asks_read_write_for_all (r : Redir) (p : String) :
     (normal r p).mode = 0o666 ∧ (onlyNew r p).mode = 0o666 ∧ (asItIs r p).mode = 0o666 := ⟨rfl, rfl, rfl⟩
 
+def modeFor (o : Open) : Option IO.FS.Mode :=
+  if o.create then some (if o.mustBeNew then .writeNew else if o.empty then .write else .append) else none
+
+def Asks (o : Open) : Option IO.FS.Mode → Prop
+  | some .write => o.create ∧ ¬o.mustBeNew ∧ o.empty ∧ ¬o.append
+  | some .writeNew => o.create ∧ o.mustBeNew ∧ ¬o.empty ∧ ¬o.append
+  | some .append => o.create ∧ ¬o.mustBeNew ∧ ¬o.empty ∧ o.append
+  | some _ => False
+  | none => ¬o.create ∧ ¬o.mustBeNew ∧ ¬o.empty ∧ ¬o.append
+
+theorem modeFor_asks (r : Redir) (p : String) :
+    Asks (normal r p) (modeFor (normal r p)) ∧ Asks (onlyNew r p) (modeFor (onlyNew r p)) ∧ Asks (asItIs r p) (modeFor (asItIs r p)) := by
+  rcases r with ⟨_, _ | _ | _, _⟩ <;> simp [Asks, modeFor, normal, onlyNew, asItIs]
+
 theorem guarded_iff (keep : Bool) (r : Redir) : guarded keep r = true ↔ keep = true ∧ r.op = .replace := by
   simp [guarded]
 

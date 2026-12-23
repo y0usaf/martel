@@ -221,6 +221,7 @@ inductive SpecialExtern where
   | strPosAtEnd
   | strToUtf8
   | baUget
+  | baUgetWord
   | baGet
   | baGetBang
   | arrUget (inc : Bool)
@@ -358,6 +359,7 @@ def externTable : Array ExternDesc := #[
   { name := "ByteArray.mk", minArity := 1, kind := .rtCall .baMk #[0] },
   { name := "ByteArray.size", minArity := 1, kind := .fieldLoad 0 8 false true },
   { name := "ByteArray.uget", minArity := 2, kind := .special .baUget },
+  { name := "ByteArray.ugetUInt64LE", minArity := 2, kind := .special .baUgetWord },
   { name := "ByteArray.usize", minArity := 1, kind := .fieldLoad 0 8 false false },
   { name := "ByteArray.validateUTF8", minArity := 1, kind := .rtCall .baValidateUtf8 #[0] },
   { name := "Char.ofNatAux", minArity := 1, kind := .uintOfNat 32 },
@@ -857,6 +859,7 @@ def emitExternCall (funName : String) (args : Array VReg) (rt : RtIds) :
             label lblD
             pure ba
           | .baUget => loadIdx .u8 (arrGetD args 0 VReg.none) (arrGetD args 1 VReg.none) 1 24
+          | .baUgetWord => loadIdx .i64 (arrGetD args 0 VReg.none) (arrGetD args 1 VReg.none) 1 24
           | .baGet =>
             let idx ← emitUintOfNat rt (arrGetD args 1 VReg.none)
             loadIdx .u8 (arrGetD args 0 VReg.none) idx 1 24

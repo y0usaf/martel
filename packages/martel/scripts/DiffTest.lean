@@ -1226,7 +1226,7 @@ structure Cfg where
   jobs : Nat := 12
   keep : Bool := false
   batch : Nat := 50
-  flags : Array String := #[]
+  flags : Array String := #["--auto-hooks"]
 
 def bashBin : IO String := return (← IO.getEnv "BASH_BIN").getD "bash"
 
