@@ -1065,7 +1065,9 @@ def restCases : List (String × String) :=
     ("text after a home folder and a colon stays as written", shown ++ "HOME=/h; x=1; s ~:$x ~/$x ~:~ ~:\"$x\" ~: a:~:$x ~:$x/$x ~:${x} ~:x$x-y; s ~:a\\ b ~:$(echo) ~:$((1+1))/$x ~nosuch:$x; b=~:$x; s \"$b\"; for i in ~:$x; do s \"$i\"; done; export k=~:$x; s \"$k\"") ]
 
 def listingCases : List (String × String) :=
-  [ ("lists after every word", ": > a.c; printf '<%s>' *.c $(: > b.c)"),
+  [ ("a plain name after a wildcard must exist", "mkdir -p s/t r .h; : > ab; : > s/x; : > s/t/x; ln -s gone r/x; : > 'r/a*b'; printf '<%s>' */x */y ./*/x */t/x */x/ */t/ */. */.. */*/x */a\\*b $PWD/*/y s/y*/x /et[c]/passwd /et[c]/nope; echo"),
+    ("a plain name after a wildcard under nullglob, globstar and failglob", "mkdir -p s/t; : > ab; : > s/t/x; shopt -s nullglob globstar; printf '<%s>' */x **/x **/t/x **/y */t; echo; [ -e */x ] && echo yes; for f in */y; do echo $f; done; shopt -u nullglob; shopt -s failglob; echo */y; echo no"),
+    ("lists after every word", ": > a.c; printf '<%s>' *.c $(: > b.c)"),
     ("lists around a quoted substitution", ": > a.c; printf '<%s>' *.c \"$(: > b.c)\" *.c"),
     ("lists after a removal", ": > a.c; printf '<%s>' *.c $(rm a.c)"),
     ("lists after defaults, subscripts and arithmetic", ": > a.c; n=(); printf '<%s>' ./* ${x:-$(: > b.c)} *.c ${n[$(: > c.c; echo 0)]} *.c $(($(: > d.c; echo 1)+1))"),
