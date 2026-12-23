@@ -2726,9 +2726,9 @@ def evalControlCore (step : ReplState → SCmd → Option String → ReplState �
     | .error e => pure (s', .error e)
     | .ok chunk => expandPartsFlatM expandOne s' (acc ++ chunk) rest
 
-@[inline] def expandWordsM {m : Type → Type} [Monad m]
-    (expandOne : ReplState → SWord → m (ReplState × Except String (List String)))
-    (s : ReplState) (acc : List String) : List SWord → m (ReplState × Except String (List String))
+@[inline] def expandWordsM {m : Type → Type} [Monad m] {α β : Type}
+    (expandOne : ReplState → α → m (ReplState × Except String (List β)))
+    (s : ReplState) (acc : List β) : List α → m (ReplState × Except String (List β))
   | [] => pure (s, .ok acc.reverse)
   | w :: rest => do
     let (s', r) ← expandOne s w
@@ -4516,11 +4516,29 @@ def isKeyedWord : SWord → Bool
   | [.keyed _ _ _] => true
   | _ => false
 
+abbrev GlobField := String × List Char
+
+def matchField (s : ReplState) (field : GlobField) : IO (ReplState × Except String (List String)) := do
+  let (plain, pat) := field
+  let pat := if s.noglob then [] else pat
+  let found ← if Leash.ShellGlob.hasGlobMeta pat || (s.x.extglob && Leash.ShellGlob.hasExtOp pat) then
+      expandGlobPattern (workDir s) pat s.sandboxRoot true s.dotglob s.x.extglob s.x.globstar s.x.nocaseglob
+    else pure [plain]
+  if found.isEmpty && s.x.failglob then return (s, .error s!"no match: {plain}")
+  pure (s, .ok (if found.isEmpty && !s.nullglob then [plain] else found))
+
+def matchFields (expanded : IO (ReplState × Except String (List GlobField))) :
+    IO (ReplState × Except String (List String)) := do
+  let (s, r) ← expanded
+  match r with
+  | .error e => pure (s, .error e)
+  | .ok fields => expandWordsM matchField s [] fields
+
 def collectArrOps
     (expandIdx : ReplState → List SPart → IO (ReplState × Except String String))
-    (expandWs : ReplState → List SWord → IO (ReplState × Except String (List String)))
-    (cur : ReplState) (acc : List (Option (String × Bool) × String)) :
-    List SWord → IO (ReplState × Except String (List (Option (String × Bool) × String)))
+    (expandWs : ReplState → List SWord → IO (ReplState × Except String (List GlobField)))
+    (cur : ReplState) (acc : List (Option (String × Bool) × GlobField)) :
+    List SWord → IO (ReplState × Except String (List (Option (String × Bool) × GlobField)))
   | [] => pure (cur, .ok acc.reverse)
   | w :: rest => do
     match w with
@@ -4528,7 +4546,7 @@ def collectArrOps
       let (c1, kr) ← expandIdx cur idxPs
       let (c2, vr) ← expandIdx c1 valPs
       match kr, vr with
-      | .ok k, .ok v => collectArrOps expandIdx expandWs c2 ((some (k, app), v) :: acc) rest
+      | .ok k, .ok v => collectArrOps expandIdx expandWs c2 ((some (k, app), (v, [])) :: acc) rest
       | .error e, _ | _, .error e => pure (c2, .error e)
     | _ =>
       let (c1, r) ← expandWs cur [w]
@@ -4551,15 +4569,22 @@ def fillIndexed (name : String) (cur : ReplState) (arr : SparseArray) (next : Na
 
 def assignArrayElems
     (expandIdx : ReplState → List SPart → IO (ReplState × Except String String))
-    (expandWs : ReplState → List SWord → IO (ReplState × Except String (List String)))
+    (expandWs : ReplState → List SWord → IO (ReplState × Except String (List GlobField)))
     (s : ReplState) (name : String) (append assoc : Bool) (elems : List SWord) :
     IO (ReplState × Except String Unit) := do
   if !assoc && !isIntVar s name && s.x.caseVars.isEmpty && !elems.any isKeyedWord then
-    let (s1, er) ← expandWs s elems
+    let (s1, er) ← matchFields (expandWs s elems)
     match er with
     | .error e => return (s1, .error e)
     | .ok vals => return ((if append then appendArrayList s1 name vals else setArrayList s1 name vals), .ok ())
   let (cur, er) ← collectArrOps expandIdx expandWs s [] elems
+  let (cur, er) ← match er with
+    | .error e => pure (cur, .error e)
+    | .ok ops => expandWordsM (fun st (key, field) => match key with
+        | some _ => pure (st, .ok [(key, field.1)])
+        | none => do
+          let (st, r) ← matchField st field
+          pure (st, r.map (·.map (none, ·)))) cur [] ops
   match er with
   | .error e => pure (cur, .error e)
   | .ok ops =>
@@ -5563,7 +5588,7 @@ def expandWordFieldsFuel (fuel : Nat) (s : ReplState) (mode : WordMode) (w : SWo
       | .sq t => out := if quoted then put cur out t else { keep out t with hadNull := out.hadNull || t.isEmpty }
       | .tilde u => out := keep out (← expandHome cur u)
       | .each target op _ _ =>
-        let (cur', r) ← applyPatOp (expandPartFlatFuel f · · psRefOpt) (expandCondPatFuel f · · · psRefOpt) (expandHeredocBodyFuel f) cur p quoted
+        let (cur', r) ← applyPatOp (expandPartFlatFuel f · · psRefOpt) (expandCondPatFuel f · · · psRefOpt) (expandHeredocBodyFuel f) cur p (quoted || (whole && which p == "@"))
         cur := cur'
         match r with
         | .error e => return (cur, .error e)
@@ -5641,9 +5666,9 @@ def expandWordFieldsFuel (fuel : Nat) (s : ReplState) (mode : WordMode) (w : SWo
     if mode matches .plain && out.blankField && out.named then out := { out with done := out.done.dropLast }
     pure (cur, .ok out)
 
-def expandWordsFuel (fuel : Nat) (s : ReplState) (ws : List SWord)
+def expandFieldsFuel (fuel : Nat) (s : ReplState) (ws : List SWord)
     (psRefOpt : Option (IO.Ref (List UInt32)) := none) :
-    IO (ReplState × Except String (List String)) :=
+    IO (ReplState × Except String (List GlobField)) :=
   match fuel with
   | 0 => do pure (← limitHit s, .error "")
   | f + 1 =>
@@ -5670,20 +5695,14 @@ def expandWordsFuel (fuel : Nat) (s : ReplState) (ws : List SWord)
       match r with
       | .error e => pure (cur, .error e)
       | .ok o =>
-        let mut out : List String := []
-        for field in (if o.edge matches .inside then o.cur :: o.done else o.done) do
+        pure (cur, .ok ((if o.edge matches .inside then o.cur :: o.done else o.done).foldl (fun out field =>
           let parts := field.reverse
           let plain := match parts with
             | [(t, _)] => t
             | _ => parts.foldl (fun acc (t, _) => acc ++ t) ""
-          let pat := if cur.noglob || parts.all (·.2) then []
+          let pat := if parts.all (·.2) then []
             else (parts.foldl (fun acc (t, q) => acc ++ (if q then Leash.ShellGlob.escapeLit t else t)) "").toList
-          let found ← if Leash.ShellGlob.hasGlobMeta pat || (cur.x.extglob && Leash.ShellGlob.hasExtOp pat) then
-              expandGlobPattern (workDir cur) pat cur.sandboxRoot true cur.dotglob cur.x.extglob cur.x.globstar cur.x.nocaseglob
-            else pure [plain]
-          if found.isEmpty && cur.x.failglob then return (cur, .error s!"no match: {plain}")
-          out := (if found.isEmpty && !cur.nullglob then [plain] else found) ++ out
-        pure (cur, .ok out)) s [] (Leash.ShellBrace.expandBraceWords ws)
+          (plain, pat) :: out) []))) s [] (Leash.ShellBrace.expandBraceWords ws)
 
 def expandHeredocBodyFuel (fuel : Nat) (s : ReplState) (body : String) :
     IO (ReplState × String) :=
@@ -5735,7 +5754,7 @@ def applyRedirsFuel (fuel : Nat) (s : ReplState) (redirs : List SRedir)
   match fuel with
   | 0 => do pure (← limitHit s, .error "")
   | f + 1 =>
-    applyRedirsLoop (fun st w => expandWordToStrFuel f st w psRefOpt true) (fun st w => expandWordsFuel f st [w] psRefOpt) (expandHeredocBodyFuel f) saved s redirs
+    applyRedirsLoop (fun st w => expandWordToStrFuel f st w psRefOpt true) (fun st w => matchFields (expandFieldsFuel f st [w] psRefOpt)) (expandHeredocBodyFuel f) saved s redirs
 
 def callFunctionFuel (fuel : Nat) (s : ReplState) (name bodySrc : String) (args : List String)
     (stdinOpt : Option String) : IO (ReplState × EvalResult) :=
@@ -6543,7 +6562,7 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
                     let (after, res) ← finish cur baseRes
                     pure (setLastExit after res.exitCode, res)
                 else
-                  let (sArg, argRes) ← expandWordsFuel f s args (some psRef)
+                  let (sArg, argRes) ← matchFields (expandFieldsFuel f s args (some psRef))
                   match argRes with
                   | .error e =>
                     pure (fault sArg e)
@@ -6664,7 +6683,7 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
           let (sW, itemsRes) ←
             match wordsOpt with
             | none => pure (s, .ok s.posArgs)
-            | some ws => expandWordsFuel f s ws (some psRef)
+            | some ws => matchFields (expandFieldsFuel f s ws (some psRef))
           match itemsRes with
           | .error e =>
             pure (fault sW e)
@@ -6751,7 +6770,7 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
           if isReadonly s name then
             pure (fault s s!"{name}: readonly variable")
           else
-            let (s1, er) ← withProcSubs fun psRef => assignArrayElems (fun st ps => expandPartsFlatFuel f st ps (some psRef)) (fun st ws => expandWordsFuel f st ws (some psRef)) s name append (isAssocName s name) elems
+            let (s1, er) ← withProcSubs fun psRef => assignArrayElems (fun st ps => expandPartsFlatFuel f st ps (some psRef)) (fun st ws => expandFieldsFuel f st ws (some psRef)) s name append (isAssocName s name) elems
             match er with
             | .error e => pure (fault s1 e)
             | .ok () => pure (setLastExit s1 0, okRes)
@@ -6804,7 +6823,7 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
               | some elems =>
                 if isReadonly cur name then
                   return (setLastExit cur 1, errRes s!"{kw}: {name}: readonly variable")
-                let (cur1, er) ← withProcSubs fun psRef => assignArrayElems (fun st ps => expandPartsFlatFuel f st ps (some psRef)) (fun st ws => expandWordsFuel f st ws (some psRef)) cur name isApp (isA || isAssocName cur name) elems
+                let (cur1, er) ← withProcSubs fun psRef => assignArrayElems (fun st ps => expandPartsFlatFuel f st ps (some psRef)) (fun st ws => expandFieldsFuel f st ws (some psRef)) cur name isApp (isA || isAssocName cur name) elems
                 cur := cur1
                 match er with
                 | .error e => return (fault cur e)

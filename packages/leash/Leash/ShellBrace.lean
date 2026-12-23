@@ -8,11 +8,31 @@ def maxSeqLen : Nat := 2147483647
 
 def seqLen (a b step : Int) : Nat := (b - a).natAbs / step.natAbs + 1
 
+mutual
+def openBraces : SPart → Nat
+  | .lit s => s.toList.count '{'
+  | .param _ _ arg => openBracesIn arg
+  | .arrElem _ idx _ arg => openBracesIn idx + openBracesIn arg
+  | .arrLen _ idx => openBracesIn idx
+  | .each target _ arg rep => openBraces target + openBracesIn arg + openBracesIn rep
+  | .substr _ spec => openBracesIn spec
+  | .through p => openBraces p
+  | _ => 0
+
+def openBracesIn : List SPart → Nat
+  | [] => 0
+  | p :: rest => openBraces p + openBracesIn rest
+end
+
+def isHeldOpen : SPart × Bool → Bool
+  | (.lit _, false) => true
+  | _ => false
+
 def wordToRawParts : SWord → List (SPart × Bool)
   | [] => []
   | .lit s :: rest =>
     (s.toList.map (fun c => (.lit (String.singleton c), true))) ++ wordToRawParts rest
-  | p :: rest => (p, false) :: wordToRawParts rest
+  | p :: rest => (p, false) :: (List.replicate (openBraces p) (.lit "", false) ++ wordToRawParts rest)
 
 def coalesceLits : SWord → SWord
   | [] => []
@@ -142,7 +162,7 @@ def scanBraceClose (depth : Nat) (curRev : List (SPart × Bool))
     Option (List (List (SPart × Bool)) × Bool × List (SPart × Bool))
   | [] => none
   | y :: ys =>
-    if isRawChar y '{' then
+    if isRawChar y '{' || isHeldOpen y then
       scanBraceClose (depth + 1) (y :: curRev) altsRev hasComma ys
     else if isRawChar y '}' then
       if depth == 0 then
@@ -154,11 +174,15 @@ def scanBraceClose (depth : Nat) (curRev : List (SPart × Bool))
     else
       scanBraceClose depth (y :: curRev) altsRev hasComma ys
 
-def scanBraceOpen (prefixRev : List (SPart × Bool)) : List (SPart × Bool) →
+def scanBraceOpen (held : Nat) (prefixRev : List (SPart × Bool)) : List (SPart × Bool) →
     Option (List (SPart × Bool) × List (List (SPart × Bool)) × Bool × List (SPart × Bool))
   | [] => none
   | x :: rest =>
-    if isRawChar x '{' then
+    if isHeldOpen x then
+      scanBraceOpen (held + 1) (x :: prefixRev) rest
+    else if held > 0 then
+      scanBraceOpen (if isRawChar x '{' then held + 1 else if isRawChar x '}' then held - 1 else held) (x :: prefixRev) rest
+    else if isRawChar x '{' then
       match scanBraceClose 0 [] [] false rest with
       | some (alts, hasComma, after) =>
         if hasComma then
@@ -169,15 +193,15 @@ def scanBraceOpen (prefixRev : List (SPart × Bool)) : List (SPart × Bool) →
             let sw := coalesceLits (single.map (·.1))
             match tryExpandSeq sw with
             | some _ => some (prefixRev.reverse, [single], false, after)
-            | none => scanBraceOpen (x :: prefixRev) rest
-          | _ => scanBraceOpen (x :: prefixRev) rest
-      | none => scanBraceOpen (x :: prefixRev) rest
+            | none => scanBraceOpen 0 (x :: prefixRev) rest
+          | _ => scanBraceOpen 0 (x :: prefixRev) rest
+      | none => scanBraceOpen 0 (x :: prefixRev) rest
     else
-      scanBraceOpen (x :: prefixRev) rest
+      scanBraceOpen 0 (x :: prefixRev) rest
 
 def findTopBrace (items : List (SPart × Bool)) :
     Option (List (SPart × Bool) × List (List (SPart × Bool)) × Bool × List (SPart × Bool)) :=
-  scanBraceOpen [] items
+  scanBraceOpen 0 [] items
 
 def hasUnquotedBrace : SWord → Bool
   | [] => false
