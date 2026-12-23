@@ -2544,6 +2544,8 @@ def enforceAbort (r : ReplState × EvalResult) : ReplState × EvalResult :=
   | none => r
   | some c => (setLastExit r.1 c, { r.2 with ok := false, exitCode := c, shouldExit := true, flow := .exit c })
 
+@[noinline] def setExt (s : ReplState) (f : ShellExt → ShellExt) : ReplState := { s with x := f s.x }
+
 def fault (s : ReplState) (e : String) (status : Int := 1) : ReplState × EvalResult :=
   if s.x.abort.isSome then enforceAbort (s, errRes e)
   else
@@ -6648,14 +6650,14 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
     let quiets := suppressErrexit && !calm && (match cmd with
       | .simple assigns words _ => assigns.any (wordHasCmdSub ·.2) || words.any wordHasCmdSub
       | _ => false)
-    let s := if quiets then { s with x.calm := true } else s
+    let s := if quiets then setExt s ({ · with calm := true }) else s
     let tail := s.x.execTail && execTailPos cmd
-    let s := if s.x.execTail then { s with x.execTail := false } else s
-    let s := if s.x.jobStdin == 2 && !(cmd matches .subshell _) then { s with x.jobStdin := 1 } else s
+    let s := if s.x.execTail then setExt s ({ · with execTail := false }) else s
+    let s := if s.x.jobStdin == 2 && !(cmd matches .subshell _) then setExt s ({ · with jobStdin := 1 }) else s
     let looping := s.x.looping
     let within := s.x.loops
     let loops := cmd matches .forC _ _ _ | .forArith _ _ _ _ | .whileC _ _ _
-    let s := if loops then { s with x.looping := looping || s.x.session != .none, x.loops := within + 1 } else s
+    let s := if loops then setExt s fun x => { x with looping := looping || x.session != .none, loops := within + 1 } else s
     let done ← (do
         match cmd with
         | .at _ _ inner => evalSCmdFuel f s inner stdinOpt suppressErrexit
@@ -6681,7 +6683,7 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
         | .simple assigns args redirs =>
           let s ← settleSubs s
           let whole := s.x.direct != 0
-          let s := if whole then { s with x.direct := 0 } else s
+          let s := if whole then setExt s ({ · with direct := 0 }) else s
           let r ← do
             let psRef ← IO.mkRef ([] : List UInt32)
             let saved ← IO.mkRef ([] : List (UInt32 × Option UInt32))
@@ -6996,8 +6998,8 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
                 cur := exportShellVar cur name
             pure (setLastExit cur 0, okRes)
       : IO (ReplState × EvalResult))
-    let done := if loops then ({ done.1 with x.looping := looping, x.loops := within }, done.2) else done
-    let done := if done.1.x.calm != calm then ({ done.1 with x.calm := calm }, done.2) else done
+    let done := if loops then (setExt done.1 ({ · with looping, loops := within }), done.2) else done
+    let done := if done.1.x.calm != calm then (setExt done.1 ({ · with calm }), done.2) else done
     let polls := done.1.x.sigMask != 0 && (cmd matches .simple _ _ _ | .at _ _ _ | .subshell _ | .pipe _ _ | .arithC _ | .condC _)
     emitRes (enforceAbort (← if polls then settleSignals (fun st c => evalSCmdFuel f st c none true) s.lastExit done else pure done))
 
