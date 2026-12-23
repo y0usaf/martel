@@ -5296,9 +5296,21 @@ def expandCondPatFuel (fuel : Nat) (s : ReplState) (w : SWord) (esc : String →
           | .ok "\x00", some arg =>
             if getShellVar cur' "IFS" != some "" then expandCondPatFuel f cur' arg esc psRefOpt firstOnly
             else if arg.any (· matches .param "*" _ _ | .substr "*" _ | .each (.param "*" _ _) _ _ _) then do
-              let (cur', r) ← expandWordFieldsFuel f cur' .plain arg {} psRefOpt
-              pure (cur', r.map fun o => " ".intercalate (((if o.edge matches .inside then o.cur :: o.done else o.done).filter (·.any fun x => x.2 || !x.1.isEmpty)).reverse.map
-                fun ts => String.join (ts.reverse.map fun x => if x.2 then esc x.1 else x.1)))
+              let mut st := cur'
+              let mut o : WordFields := {}
+              for q in arg do
+                let (st', r) ← if (assignTarget.orElse q).2.isNone || assignTarget.which q == "*" then pure (st, .ok q) else do
+                  let (st', r) ← expandCondPatFuel f st [q] esc psRefOpt
+                  pure (st', r.map .lit)
+                let (st', r) ← match r with
+                  | .error e => pure (st', .error e)
+                  | .ok q => expandWordFieldsFuel f st' .plain [q] o psRefOpt
+                st := st'
+                match r with
+                | .error e => return (st, .error e)
+                | .ok o' => o := o'
+              pure (st, .ok (" ".intercalate ((if o.edge matches .inside then o.cur :: o.done else o.done).reverse.map
+                fun ts => String.join (ts.reverse.map fun x => if x.2 then esc x.1 else x.1))))
             else expandCondPatFuel f cur' (arg.map fun p => match p with
               | .arrElem name [.lit "*"] op arg => .arrElem name [.lit "@"] op arg
               | .each (.arrElem name [.lit "*"] o arg) op pat rep => .each (.arrElem name [.lit "@"] o arg) op pat rep
