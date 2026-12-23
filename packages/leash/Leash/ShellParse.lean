@@ -552,6 +552,8 @@ structure PSt where
   nextId : Nat := 0
   bodies : List (Nat × String) := []
   marks : Option (Nat × Nat) := none
+  sawCase : Bool := false
+  caseSubs : List String := []
 
 def pEof (st : PSt) : Bool := st.pos ≥ st.cs.size
 
@@ -829,6 +831,13 @@ def keywordAt (s : PSt) : String :=
   | some n => if (pPeekAt s n).all isWordBreak then pSlice s s.pos (s.pos + n) else ""
   | none => ""
 
+theorem keywordAt_quote (s : PSt) (h : pPeekAt s 0 = some '"') : keywordAt s = "" := by
+  have first : (List.range 9).find? (fun i => (pPeekAt s i).all fun c => isWordBreak c || c == '\'' || c == '"' || c == '\\' || c == '$' || c == '`') = some 0 := by
+    simp [List.range, List.range.loop, h]
+  unfold keywordAt
+  simp only [first, h]
+  simp [isWordBreak]
+
 def Level.enter (l : Level) (s : PSt) : Level :=
   let l := { l with word := true }
   match l.place with
@@ -850,11 +859,23 @@ def Level.enter (l : Level) (s : PSt) : Level :=
   | .test => if keywordAt s == "]]" then { l with place := .start } else l
   | _ => l
 
+theorem Level.enter_args (l : Level) (s : PSt) (h : l.place = .args) :
+    l.enter s = { l with word := true } := by
+  simp [Level.enter, h]
+
 def Level.next (l : Level) : Level :=
   { l with word := false, place := if l.place == .args || l.place == .loopDo then .start else l.place }
 
+theorem Level.next_ready (l : Level) : l.next.place ≠ .args ∧ l.next.cases = l.cases := by
+  constructor
+  · cases h : l.place <;> simp [Level.next, h]
+  · simp [Level.next]
+
 def Level.redirect (l : Level) : Level :=
   { l with word := false, place := if l.place == .start then .args else l.place }
+
+theorem Level.redirect_not_start (l : Level) : l.redirect.place ≠ .start := by
+  cases h : l.place <;> simp [Level.redirect, h]
 
 def scanCmdSubBody (st : PSt) : Except SynErr (String × PSt) :=
   let start := st.pos
@@ -937,9 +958,11 @@ def scanCmdSubBody (st : PSt) : Except SynErr (String × PSt) :=
       else go f (pAdv s) ({ place := .plain } :: { top with word := true } :: rest) hdQ
     | some ')' =>
       if text then go f (pAdv s) stack hdQ
-      else if top.place == .pattern then go f (pAdv s) ({ top with place := .start, word := false } :: rest) hdQ
+      else if top.place == .pattern then go f { pAdv s with sawCase := true } ({ top with place := .start, word := false } :: rest) hdQ
       else if top.cases > 0 then .error { pos := s.pos, msg := "syntax error near ')': expected 'esac'", incomplete := false }
-      else if rest.isEmpty then .ok (pSlice s start s.pos, pAdv s)
+      else if rest.isEmpty then
+        let body := pSlice s start s.pos
+        .ok (body, { pAdv s with sawCase := false, caseSubs := if s.sawCase then body :: s.caseSubs else s.caseSubs })
       else go f (pAdv s) rest hdQ
     | some '}' => go f (pAdv s) (if top.place == .brace && !inDq then rest else begun) hdQ
     | some ';' =>
@@ -2729,6 +2752,32 @@ def pLines (st : PSt) : Except SynErr (List SCmd × PSt) := do
       break
   return ((if line.isEmpty then lines else joined line :: lines).reverse, cur)
 
+def parseBody (src : String) (line : Option Nat) : Except SynErr (SCmd × List String) := do
+  let st0 : PSt := { cs := src.toList.toArray, pos := 0, marks := line.map (0, ·) }
+  let (cmd, st1) ← pSeq isListStop st0
+  let st2 ← drainPendingHDs st1
+  let st3 := pSkipHwsComment st2
+  if !pEof st3 then
+    throw { pos := st3.pos, msg := s!"unexpected token '{pPeek st3 |>.getD ' '}'", incomplete := false }
+  return (patchHeredocs st2.bodies cmd, st3.caseSubs)
+
+theorem parseBody_refuses (src : String) (line : Option Nat) (e : SynErr)
+    (h : pSeq isListStop { cs := src.toList.toArray, pos := 0, marks := line.map (0, ·) } = .error e) :
+    parseBody src line = .error e := by
+  simp [parseBody, h, bind, Except.bind]
+
+def checkSubs : Nat → List String → Except SynErr Unit
+  | _, [] => .ok ()
+  | 0, _ :: _ => .error { pos := 0, msg := "nesting too deep", incomplete := false }
+  | f + 1, body :: more =>
+    match parseBody body none with
+    | .ok (_, inner) => checkSubs f (inner ++ more)
+    | .error e => .error { e with incomplete := false }
+
+theorem checkSubs_refuses (f : Nat) (body : String) (more : List String) (e : SynErr)
+    (h : parseBody body none = .error e) : checkSubs f (body :: more) ≠ .ok () := by
+  cases f <;> simp [checkSubs, h]
+
 def parseLines (src : String) (line : Option Nat := none) : Except SynErr (List SCmd) := do
   let chars := src.toList
   let marks := (line <|> (if asksForPlace true chars then some 1 else none)).map (0, ·)
@@ -2737,6 +2786,7 @@ def parseLines (src : String) (line : Option Nat := none) : Except SynErr (List 
   let st3 := pSkipHwsComment st2
   if !pEof st3 then
     throw { pos := st3.pos, msg := s!"unexpected token '{pPeek st3 |>.getD ' '}'", incomplete := false }
+  checkSubs (chars.length + 1) st3.caseSubs
   return cmds.map (patchHeredocs st2.bodies)
 where
   asksForPlace : Bool → List Char → Bool
@@ -2750,13 +2800,9 @@ where
       asksForPlace (c.isWhitespace || c == ';' || c == '&' || c == '|' || c == '(' || c == '{') rest
 
 def parseScript (src : String) (line : Option Nat := none) : Except SynErr SCmd := do
-  let st0 : PSt := { cs := src.toList.toArray, pos := 0, marks := line.map (0, ·) }
-  let (cmd, st1) ← pSeq isListStop st0
-  let st2 ← drainPendingHDs st1
-  let st3 := pSkipHwsComment st2
-  if !pEof st3 then
-    throw { pos := st3.pos, msg := s!"unexpected token '{pPeek st3 |>.getD ' '}'", incomplete := false }
-  return patchHeredocs st2.bodies cmd
+  let (cmd, subs) ← parseBody src line
+  checkSubs (src.length + 1) subs
+  return cmd
 
 def isIncomplete (src : String) : Bool :=
   if hasTrailingUnescapedBackslash src then true

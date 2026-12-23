@@ -617,7 +617,6 @@ unproven Leash.ShellParse.scanSqRaw
 unproven Leash.ShellParse.splitArithTriple
 unproven Leash.ShellParse.splitAssignEq
 unproven Leash.ShellParse.splitAssignWord
-unproven Leash.ShellParse.startsWord
 unproven Leash.ShellParse.stripLeadingTabs
 unproven Leash.ShellParse.takeOctalChars
 unproven Leash.ShellParse.tryParseArrSimple
