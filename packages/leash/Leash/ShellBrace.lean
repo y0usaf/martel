@@ -53,6 +53,7 @@ def parseSignedInt (s : String) : Option Int :=
   else
     let (neg, body) :=
       if s.startsWith "-" then (true, String.ofList (s.toList.drop 1))
+      else if s.startsWith "+" then (false, String.ofList (s.toList.drop 1))
       else (false, s)
     if body.isEmpty || !body.toList.all Char.isDigit then none
     else

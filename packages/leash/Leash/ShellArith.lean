@@ -410,8 +410,20 @@ def elemRef (cx : Ctx) (vars : AState) (name sub : String) : Except Fail (String
       | .ok key => .ok (elemKey name key, key, vs)
       | .error e => .error (vs, e)
 
+@[noinline] def elemText (cx : Ctx) (vars : AState) (name full key : String) : String :=
+  match lookupVar full vars with
+  | some v => v
+  | none =>
+    match if key == "0" then lookupVar name vars else none with
+    | some v => v
+    | none => cx.item name key
+
+theorem elemText_own (cx : Ctx) (vars : AState) (name full key v : String) (h : lookupVar full vars = some v) :
+    elemText cx vars name full key = v := by
+  simp [elemText, h]
+
 def getElemInt (cx : Ctx) (vars : AState) (name full key : String) : Except Fail (Num × AState) :=
-  valueInt cx vars full ((lookupVar full vars).getD (cx.item name key))
+  valueInt cx vars full (elemText cx vars name full key)
 
 def putVarInt (vars : AState) (name : String) (v : Num) : AState :=
   setVarAssoc name (toString v.1) vars
