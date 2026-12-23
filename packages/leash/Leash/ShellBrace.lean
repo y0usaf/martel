@@ -8,21 +8,16 @@ def maxSeqLen : Nat := 2147483647
 
 def seqLen (a b step : Int) : Nat := (b - a).natAbs / step.natAbs + 1
 
-mutual
-def openBraces : SPart → Nat
-  | .lit s => s.toList.count '{'
-  | .param _ _ arg => openBracesIn arg
-  | .arrElem _ idx _ arg => openBracesIn idx + openBracesIn arg
-  | .arrLen _ idx => openBracesIn idx
-  | .each target _ arg rep => openBraces target + openBracesIn arg + openBracesIn rep
-  | .substr _ spec => openBracesIn spec
-  | .through p => openBraces p
-  | _ => 0
-
-def openBracesIn : List SPart → Nat
+def openBraces : List SPart → Nat
   | [] => 0
-  | p :: rest => openBraces p + openBracesIn rest
-end
+  | .lit s :: rest => s.toList.count '{' + openBraces rest
+  | .param _ _ arg :: rest | .through (.param _ _ arg) :: rest => openBraces arg + openBraces rest
+  | .arrElem _ idx _ arg :: rest | .through (.arrElem _ idx _ arg) :: rest => openBraces idx + openBraces arg + openBraces rest
+  | .arrLen _ idx :: rest => openBraces idx + openBraces rest
+  | .each (.arrElem _ idx _ _) _ arg rep :: rest => openBraces idx + openBraces arg + openBraces rep + openBraces rest
+  | .each _ _ arg rep :: rest => openBraces arg + openBraces rep + openBraces rest
+  | .substr _ spec :: rest => openBraces spec + openBraces rest
+  | _ :: rest => openBraces rest
 
 def isHeldOpen : SPart × Bool → Bool
   | (.lit _, false) => true
@@ -32,7 +27,7 @@ def wordToRawParts : SWord → List (SPart × Bool)
   | [] => []
   | .lit s :: rest =>
     (s.toList.map (fun c => (.lit (String.singleton c), true))) ++ wordToRawParts rest
-  | p :: rest => (p, false) :: (List.replicate (openBraces p) (.lit "", false) ++ wordToRawParts rest)
+  | p :: rest => (p, false) :: (List.replicate (openBraces [p]) (.lit "", false) ++ wordToRawParts rest)
 
 def coalesceLits : SWord → SWord
   | [] => []
