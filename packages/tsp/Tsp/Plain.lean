@@ -164,6 +164,6 @@ end
 end Plain
 
 def View.plain (v : View) (sym : Symbols) : String :=
-  String.join (((Plain.blocks sym ((v.tree "").grow "main" v.past.trees.toList).children).flatten).map (· ++ "\n"))
+  String.join (((Plain.blocks sym ((v.tree "").under "main" (v.past.older ++ ·)).children).flatten).map (· ++ "\n"))
 
 end Tsp

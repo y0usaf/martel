@@ -448,13 +448,14 @@ structure Entry where
   facts : List (String × Json) := []
   badges : List (String × Tone) := []
   title : Option String := none
+  detail : Option String := none
 
 instance : Enc Entry where
   enc e := .obj ([("id", .str e.id), ("label", .str e.label)] ++ opt "mark" e.mark ++ flag "mono" e.mono ++
     (if e.facts.isEmpty then [] else [("facts", .obj e.facts)]) ++
     (if e.badges.isEmpty then [] else
       [("badges", .arr (e.badges.map fun (t, tone) => .obj [("text", .str t), ("tone", enc tone)]))]) ++
-    opt "title" e.title)
+    opt "title" e.title ++ opt "detail" e.detail)
 
 structure EntryGroup where
   id : String
@@ -555,10 +556,8 @@ end Node
 
 structure Past where
   epoch : Nat := 0
-  first : Nat := 0
-  trees : Array Tree := #[]
-
-def Past.count (p : Past) : Nat := p.first + p.trees.size
+  older : List Tree := []
+  settled : Nat := 0
 
 structure View where
   main : List Node
@@ -568,10 +567,10 @@ structure View where
   focus : Option String := none
 
 def View.regions (v : View) : List Tree :=
-  [("main", v.past.count, v.main), ("dock", 0, v.dock), ("layer", 0, v.layer)].filterMap
-    fun (id, index, nodes) =>
-      if nodes.isEmpty && index == 0 then none
-      else some (.mk id "col" [] (Node.trees id {} index nodes))
+  [("main", v.past.epoch != 0, v.main), ("dock", false, v.dock), ("layer", false, v.layer)].filterMap
+    fun (id, always, nodes) =>
+      if nodes.isEmpty && !always then none
+      else some (.mk id "col" [] (Node.trees id {} 0 nodes))
 
 def View.tree (surface : String) (v : View) : Tree := .mk surface "col" [] v.regions
 

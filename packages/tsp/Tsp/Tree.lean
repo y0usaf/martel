@@ -96,12 +96,15 @@ def place (parent : String) (before : Prior) (start : Placed) : List Tree → Pl
 
 end
 
-def grow (region : String) (extra : List Tree) : Tree → Tree
+def under (region : String) (change : List Tree → List Tree) : Tree → Tree
   | mk id kind props children => mk id kind props (children.map fun
-    | mk child kind props kids => mk child kind props (if child == region then extra ++ kids else kids))
+    | mk child kind props kids => mk child kind props (if child == region then change kids else kids))
 
 def without (region : String) : Tree → Tree
   | mk id kind props children => mk id kind props (children.filter (·.id != region))
+
+def region (name : String) (t : Tree) : List Tree :=
+  ((t.children.find? (·.id == name)).map children).getD []
 
 end Tree
 

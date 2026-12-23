@@ -14,7 +14,7 @@ structure App (σ : Type) where
   tick : σ → Option Nat := fun _ => none
   fds : σ → List UInt32 := fun _ => []
   blobs : σ → List Blob := fun _ => []
-  drawn : σ → Nat → σ := fun s _ => s
+  drawn : σ → σ := id
   mood : σ → String := fun _ => "idle"
 
 namespace App
@@ -123,7 +123,7 @@ def draw {σ : Type} (app : App σ) (l : Live σ) : IO (Live σ) := do
   | (session, none) => pure { l with session }
   | (session, some frame) =>
     let _ ← Sys.writeAll 1 (message .frame l.limit l.chunk frame)
-    pure { l with session, chunk := l.chunk + 1, state := app.drawn l.state session.past.2 }
+    pure { l with session, chunk := l.chunk + 1, state := app.drawn l.state }
 
 def forward {σ : Type} (app : App σ) (l : Live σ) (e : Event) : IO (Option (Live σ)) := do
   pure ((← app.update l.state e).map fun state => { l with state })
