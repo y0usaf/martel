@@ -440,11 +440,6 @@ structure Level where
   detail : Option String := none
   icon : Option Icon := none
 
-instance : Enc Level where
-  enc l := .obj ([("label", .str l.label), ("value", .str l.value),
-    ("steps", .arr (l.steps.map fun (id, label) => .obj [("id", .str id), ("label", .str label)]))] ++
-    opt "detail" l.detail ++ opt "icon" l.icon)
-
 structure Picker where
   noun : String
   query : Field := {}
@@ -474,7 +469,9 @@ def picker (p : Picker) : Node :=
     (if p.overComposer then [("anchor", .str "composer")] else []) ++
     (if p.scopes.isEmpty then [] else [("scopes", enc p.scopes), ("scopeStyle", .str "rail")]) ++
     opt "scope" p.scope ++ some1 "columns" p.columns ++ opt "selected" p.selected ++
-    some1 "current" p.current ++ opt "level" p.level ++ some1 "actions" p.actions)
+    some1 "current" p.current ++ opt "level" (p.level.map fun l => Json.obj ([("label", .str l.label), ("value", .str l.value),
+      ("steps", .arr (l.steps.map fun s => .obj [("id", .str s.1), ("label", .str s.2)]))] ++
+      opt "detail" l.detail ++ opt "icon" l.icon)) ++ some1 "actions" p.actions)
 
 def empty (title : Text) (detail : Option Text := none) (icon : Option Icon := none)
     (variant : Option EmptyVariant := none) (children : List Node := []) : Node :=
