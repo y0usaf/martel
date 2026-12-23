@@ -5527,7 +5527,7 @@ def expandWordFieldsFuel (fuel : Nat) (s : ReplState) (mode : WordMode) (w : SWo
       let ts := (if o.edge matches .inside then o.cur :: o.done else o.done).reverse.map fun ts => String.join (ts.reverse.map (·.1))
       let ts := if ts.isEmpty && !o.noItems then [""] else ts
       { out with cur := (joined (first st) ts true).reverse ++ out.cur, lists := out.lists || o.lists, hadNull := out.hadNull || ts == [""]
-                 quotedLists := out.quotedLists || o.lists, told := out.told || (o.lists && !ts.isEmpty), named := out.named || o.named }
+                 quotedLists := out.quotedLists || o.lists, told := out.told || (o.lists && !ts.isEmpty), named := out.named || (o.named && !ts.isEmpty) }
     let each := fun (idx : String) => idx == "@" || (idx == "*" && !quoted)
     let mut cur := s
     let mut out := start
@@ -5576,7 +5576,7 @@ def expandWordFieldsFuel (fuel : Nat) (s : ReplState) (mode : WordMode) (w : SWo
           let newInside := o.edge matches .inside && !(base.edge matches .inside)
           let nullOnly := noChars && !(o.noItems && !base.noItems && !newInside)
           let o' := if quoted || o.edge matches .inside || o.noItems then o else keep o ""
-          out := if whole then beside cur out o else { o' with hadNull := base.hadNull || nullOnly }
+          out := if whole then beside cur out o else { o' with hadNull := base.hadNull || nullOnly, named := if mode matches .instead && noChars && o.noItems then base.named else o.named }
       | _ =>
         let slice := match p with
           | .substr name spec => if each name then some (false, spec, sliceParams) else none
