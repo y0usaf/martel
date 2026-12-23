@@ -5088,7 +5088,7 @@ def runLets (s : ReplState) : Int → List String → ReplState × EvalResult
 
 def applyPatOp (expandPart : ReplState → SPart → IO (ReplState × Except String String))
     (expandPat : ReplState → SWord → (String → String) → IO (ReplState × Except String String))
-    (expandText : ReplState → String → IO (ReplState × String)) (s : ReplState) (p : SPart) (quoted : Bool) :
+    (expandText : ReplState → String → IO (ReplState × String)) (s : ReplState) (p : SPart) (quoted : Bool) (apart : Bool := false) :
     IO (ReplState × Except String (Bool × List String)) := do
   let .each target op patPs repPs := p | return (s, .ok (false, []))
   let (name, idx, isElem) := match target with
@@ -5097,7 +5097,7 @@ def applyPatOp (expandPart : ReplState → SPart → IO (ReplState × Except Str
     | .arrElem n _ _ _ => (n, "", true)
     | _ => ("", "", false)
   let isList := idx == "@" || idx == "*"
-  let oneWord := quoted && idx == "*"
+  let oneWord := quoted && !apart && idx == "*"
   let unset := [SPart.lit "\x00"]
   let (s, found) ← if isList then pure (s, .ok "") else expandPart s <| match target with
     | .arrElem n i _ _ => .arrElem n i (if s.nounset then "" else "-") unset
@@ -5337,7 +5337,7 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
     let choose := fun (s : ReplState) (name : String) (key : Option String) (op : String) (arg : List SPart) (valOpt : Option String) (missing : Bool) (idx : List SPart) =>
       let v := valOpt.getD ""
       let useVal := !missing
-      let arg := if !quoted && !op.endsWith "=" && getShellVar s "IFS" == some "" then arg.map assignTarget.spaced else arg
+      let arg := if !quoted && !op.endsWith "=" && s.posArgs != [""] && getShellVar s "IFS" == some "" then arg.map assignTarget.spaced else arg
       let expArg := expandPartsFlatFuel f s arg psRefOpt quoted (assigns || op.endsWith "=")
       match op with
       | ":-" | "-" => if useVal then pure (s, .ok v) else expArg
@@ -5609,7 +5609,7 @@ def expandWordFieldsFuel (fuel : Nat) (s : ReplState) (mode : WordMode) (w : SWo
         | .arrElem name [.lit idx] _ _ => (idx == "@" || idx == "*") && arrayVals cur name == [""]
         | _ => false
       let bare := fun (which op : String) =>
-        if !quoted && op.startsWith ":" && op != ":sub" && ((which == "@" && whole) || ((which == "@" || which == "*") && !lone)) then (op.drop 1).toString else op
+        if !quoted && op.startsWith ":" && op != ":sub" && ((which == "@" && whole && !(lone && first cur == " ")) || ((which == "@" || which == "*") && !lone)) then (op.drop 1).toString else op
       let p : SPart := match p with
         | .param name op arg => .param name (bare name op) arg
         | .arrElem name [.lit idx] op arg => .arrElem name [.lit idx] (bare idx op) arg
@@ -5623,7 +5623,7 @@ def expandWordFieldsFuel (fuel : Nat) (s : ReplState) (mode : WordMode) (w : SWo
       | .sq t => out := if quoted then put cur out t else { keep out t with hadNull := out.hadNull || t.isEmpty }
       | .tilde u => out := keep out (← expandHome cur u)
       | .each target op _ _ =>
-        let (cur', r) ← applyPatOp (expandPartFlatFuel f · · psRefOpt) (expandCondPatFuel f · · · psRefOpt) (expandHeredocBodyFuel f) cur p ((quoted && !(apart && which p == "*")) || (whole && which p == "@"))
+        let (cur', r) ← applyPatOp (expandPartFlatFuel f · · psRefOpt) (expandCondPatFuel f · · · psRefOpt) (expandHeredocBodyFuel f) cur p (quoted || (whole && which p == "@")) apart
         cur := cur'
         match r with
         | .error e => return (cur, .error e)

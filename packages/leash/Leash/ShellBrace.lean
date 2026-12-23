@@ -255,9 +255,15 @@ def expandBraceWord (w : SWord) : List SWord :=
   let words := expandBraceFuel (w.foldl (fun n p => n + match p with | .lit s => s.length | _ => 1) 0 * 4 + 16) w
   if words.length == 1 then words else words.map fun w => match w with
     | .tilde user :: rest => .tilde user :: rejoined rest
-    | w => match Leash.ShellParse.expandAssignTilde false (coalesceLits (rejoined w)) with
-      | .lit t :: rest => if t.contains '=' then .lit "" :: .lit t :: rest else .lit t :: rest
-      | w => w
+    | w =>
+      let w := coalesceLits (rejoined w)
+      let w := match w with
+        | .lit t :: .sq _ :: _ | .lit t :: .dq _ :: _ =>
+          if t.startsWith "~:" && !t.contains '/' then w else Leash.ShellParse.expandAssignTilde false w
+        | _ => Leash.ShellParse.expandAssignTilde false w
+      match w with
+      | .lit t :: _ => if t.contains '=' then .lit "" :: w else w
+      | _ => w
 
 def expandBraceWords (ws : List SWord) : List SWord :=
   ws.flatMap expandBraceWord
