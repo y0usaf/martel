@@ -3042,8 +3042,9 @@ def applyRedirsLoop
       | [.lit text] => text
       | _ => String.intercalate " " words
     s!"{shown}: ambiguous redirect"
+  let badFd := fun (n : Nat) => s!"{n}: Bad file descriptor"
   let duplicate := fun (saved : IO.Ref (List (UInt32 × Option UInt32))) (to n : UInt32) => do
-    if !(← isOpen n) then pure (if to == n then .ok () else .error s!"{n}: Bad file descriptor")
+    if !(← isOpen n) then pure (if to == n then .ok () else .error (badFd n.toNat))
     else
       redirSave saved to
       let _ ← Posix.dup2 n to
@@ -3070,6 +3071,19 @@ def applyRedirsLoop
       catch e =>
         if (leftCode e).isSome then throw e
         pure (st, .settled (.error s!"here-document: {e}"))
+    let shut := fun (st : ReplState) => do
+      redirSave saved fd
+      closeFd fd
+      pure (st, .settled (.ok ()))
+    let copy := fun (st : ReplState) (n : Nat) (move : Bool) => do
+      let side := fun | 1 => some FileRules.Stream.out | 2 => some .err | _ => none
+      if let (false, some a, some b) := (move, side r.fd, side n) then return (st, .step (.join a b) r)
+      if n > 0x7fffffff then return (st, .settled (.error (badFd n)))
+      let done ← duplicate saved fd (UInt32.ofNat n)
+      if move && r.fd != n && done matches .ok () then
+        redirSave saved (UInt32.ofNat n)
+        closeFd (UInt32.ofNat n)
+      pure (st, .settled done)
     let how : Except IO.FS.Mode (Bool × FileRules.Op) ← match r.op with
       | .heredoc _ body expand =>
         if !expand then return ← supply cur body
@@ -3082,17 +3096,19 @@ def applyRedirsLoop
         match tr with
         | .error e => return (cur', .settled (.error (tagExpansion e)))
         | .ok txt => return ← supply cur' (txt ++ "\n")
-      | .closeFd =>
-        redirSave saved fd
-        closeFd fd
-        return (cur, .settled (.ok ()))
-      | .dupOut n | .dupIn n =>
-        match r.fd, n with
-        | 1, 1 => return (cur, .step (.join .out .out) r)
-        | 1, 2 => return (cur, .step (.join .out .err) r)
-        | 2, 1 => return (cur, .step (.join .err .out) r)
-        | 2, 2 => return (cur, .step (.join .err .err) r)
-        | _, _ => return (cur, .settled (← duplicate saved fd (UInt32.ofNat n)))
+      | .closeFd => return ← shut cur
+      | .dupOut n | .dupIn n => return ← copy cur n false
+      | .dup out move =>
+        let (cur', tr) ← expandFields cur r.target
+        match tr with
+        | .error e => return (cur', .settled (.error (tagExpansion e)))
+        | .ok [w] =>
+          if w == "-" then return ← shut cur'
+          if w.isEmpty then return (cur', .settled (.error ": Bad file descriptor"))
+          if w.all Char.isDigit then return ← copy cur' (w.toNat?.getD 0) move
+          if out && !move && r.fd == 1 then return (cur', .step (.file ⟨.both, .replace, [w]⟩) r)
+          return (cur', .settled (.error (ambiguous r [w])))
+        | .ok words => return (cur', .settled (.error (ambiguous r words)))
       | .inp => pure (.error .read)
       | .inout => pure (.error .readWrite)
       | .outT => pure (.ok (false, .replace))

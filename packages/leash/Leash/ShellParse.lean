@@ -1926,16 +1926,11 @@ def parseRedirAt (st : PSt) : Except SynErr (Option (SRedir × PSt)) := do
       let s3 := { s2 with nextId := id + 1, pending := s2.pending ++ [hd] }
       return some ({ fd := fdOpt.getD 0, op := .heredoc id "" expand, target := [] }, s3)
     else if pPeekAt s0 1 == some '&' then
-      if pPeekAt s0 2 == some '-' then return some ({ fd := fdOpt.getD 0, op := .closeFd, target := [] }, pAdv s0 3)
       let s1 := pSkipHws (pAdv s0 2)
+      if pPeek s1 == some '-' then return some ({ fd := fdOpt.getD 0, op := .closeFd, target := [] }, pAdv s1)
       let (w, s2) ← readSWord s1
-      match wordAsLit w with
-      | some "-" => return some ({ fd := fdOpt.getD 0, op := .closeFd, target := [] }, s2)
-      | some nStr =>
-        match nStr.toNat? with
-        | some n => return some ({ fd := fdOpt.getD 0, op := .dupIn n, target := w }, s2)
-        | none => return some ({ fd := fdOpt.getD 0, op := .inp, target := w }, s2)
-      | none => return some ({ fd := fdOpt.getD 0, op := .inp, target := w }, s2)
+      let (op, target) := copied .dupIn false w (pSlice s2 (s2.pos - 1) s2.pos == "-")
+      return some ({ fd := fdOpt.getD 0, op, target }, s2)
     else if pPeekAt s0 1 == some '>' then
       let s1 := pSkipHws (pAdv s0 2)
       let (w, s2) ← readSWord s1
@@ -1951,16 +1946,11 @@ def parseRedirAt (st : PSt) : Except SynErr (Option (SRedir × PSt)) := do
       let (w, s2) ← readSWord s1
       return some ({ fd := fdOpt.getD 1, op := .outA, target := w }, s2)
     else if pPeekAt s0 1 == some '&' then
-      if pPeekAt s0 2 == some '-' then return some ({ fd := fdOpt.getD 1, op := .closeFd, target := [] }, pAdv s0 3)
       let s1 := pSkipHws (pAdv s0 2)
+      if pPeek s1 == some '-' then return some ({ fd := fdOpt.getD 1, op := .closeFd, target := [] }, pAdv s1)
       let (w, s2) ← readSWord s1
-      match wordAsLit w with
-      | some "-" => return some ({ fd := fdOpt.getD 1, op := .closeFd, target := [] }, s2)
-      | some nStr =>
-        match nStr.toNat? with
-        | some n => return some ({ fd := fdOpt.getD 1, op := .dupOut n, target := w }, s2)
-        | none => return some ({ fd := fdOpt.getD 1, op := .bothT, target := w }, s2)
-      | none => return some ({ fd := fdOpt.getD 1, op := .bothT, target := w }, s2)
+      let (op, target) := copied .dupOut true w (pSlice s2 (s2.pos - 1) s2.pos == "-")
+      return some ({ fd := fdOpt.getD 1, op, target }, s2)
     else if pPeekAt s0 1 == some '|' then
       let s1 := pSkipHws (pAdv s0 2)
       let (w, s2) ← readSWord s1
@@ -1981,6 +1971,15 @@ def parseRedirAt (st : PSt) : Except SynErr (Option (SRedir × PSt)) := do
         return some ({ fd := 1, op := .bothT, target := w }, s2)
     else return none
   | _ => return none
+where
+  copied (known : Nat → SRedirOp) (out : Bool) (w : SWord) (dash : Bool) : SRedirOp × SWord :=
+    match dash, w.getLast?, w with
+    | true, some (.lit t), _ => (.dup out true, w.dropLast ++ (if t == "-" then [] else [.lit (t.dropEnd 1).toString]))
+    | _, _, [.lit t] =>
+      match if t.all Char.isDigit then t.toNat? else none with
+      | some n => (known n, w)
+      | none => (.dup out false, w)
+    | _, _, _ => (.dup out false, w)
 
 def parseTrailingRedirs (st : PSt) : Except SynErr (List SRedir × PSt) := do
   let mut cur := st
