@@ -183,6 +183,7 @@ def replaceChars (all : Bool) (pat : List Char) (rep : List Char → List Char) 
   let folded := fun (cs : List Char) => if anyCase then cs.map Char.toLower else cs
   let pat := folded pat
   let lit := if hasUnescapedMeta pat || (ext && hasExtOp pat) then none else some (unescapePat pat)
+  let atGap := lit.isNone && globMatchChars pat [] ext
   let rec go (fuel : Nat) (cs : List Char) (acc : List Char) (done : Bool) : List Char :=
     match fuel with
     | 0 => acc.reverse ++ cs
@@ -197,7 +198,7 @@ def replaceChars (all : Bool) (pat : List Char) (rep : List Char → List Char) 
             | none => ((List.range cs.length).reverse.map (· + 1)).find? (fun k => globMatchChars pat (folded (cs.take k)) ext)
           match hit with
           | some k => go f (cs.drop k) ((rep (cs.take k)).reverseAux acc) (!all)
-          | none => go f rest (c :: acc) false
+          | none => if atGap then go f rest (c :: (rep []).reverseAux acc) (!all) else go f rest (c :: acc) false
   if pat.isEmpty then v else go (v.length + 1) v [] false
 
 theorem globFuel_star_all (t : List Char) (f : Nat) (hf : t.length + 2 ≤ f) :
@@ -255,7 +256,7 @@ def replaceModeChars (mode : Nat) (all : Bool) (pat : List Char) (rep : List Cha
       match ((List.range n).reverse.map (· + 1)).find? (fun k => globMatchChars (folded pat) (folded (v.take k)) ext) with
       | some k => rep (v.take k) ++ v.drop k
       | none =>
-        if globMatchChars (folded pat) [] ext then rep [] ++ v else v
+        if (n != 0 || pat.head? == some '*') && globMatchChars (folded pat) [] ext then rep [] ++ v else v
   else if mode == 2 then
     if pat.isEmpty then v ++ rep []
     else
@@ -264,11 +265,12 @@ def replaceModeChars (mode : Nat) (all : Bool) (pat : List Char) (rep : List Cha
       | some k => v.take k ++ rep (v.drop k)
       | none =>
         if globMatchChars (folded pat) [] ext then v ++ rep [] else v
-  else if v.isEmpty && !pat.isEmpty && globMatchChars (folded pat) [] ext then rep []
+  else if v.isEmpty && pat.head? == some '*' && globMatchChars (folded pat) [] ext then rep []
   else
     replaceChars all pat rep v ext anyCase
 
-def caseModStr (op : String) (v : String) (pat : String := "") : String :=
+def caseModStr (op : String) (v : String) (pat : String := "")
+    (shift : Bool → Char → Char := fun up c => if up then c.toUpper else c.toLower) : String :=
   let cs := v.toList
   let p := if pat.isEmpty then "?" else pat
   let matchC := fun (c : Char) => globMatch p (String.singleton c)
@@ -276,15 +278,15 @@ def caseModStr (op : String) (v : String) (pat : String := "") : String :=
   | "^" =>
     match cs with
     | [] => ""
-    | c :: rest => String.ofList ((if matchC c then c.toUpper else c) :: rest)
+    | c :: rest => String.ofList ((if matchC c then shift true c else c) :: rest)
   | "^^" =>
-    String.ofList (cs.map (fun c => if matchC c then c.toUpper else c))
+    String.ofList (cs.map (fun c => if matchC c then shift true c else c))
   | "," =>
     match cs with
     | [] => ""
-    | c :: rest => String.ofList ((if matchC c then c.toLower else c) :: rest)
+    | c :: rest => String.ofList ((if matchC c then shift false c else c) :: rest)
   | ",," =>
-    String.ofList (cs.map (fun c => if matchC c then c.toLower else c))
+    String.ofList (cs.map (fun c => if matchC c then shift false c else c))
   | _ => v
 
 theorem caseModStr_lower_all : caseModStr ",," "HeLLo" = "hello" := by decide

@@ -23,11 +23,34 @@ def langFiles (repo : String) (files : List String) (exclude : List String) : Ar
         | none => out.push (l, [full])) #[]
   Arr.amap (fun (k, v) => (k, v.reverse)) out
 
-def tool (name attr : String) : IO (Option String) := do
-  for d in splitOn ':' ((← IO.getEnv "PATH").getD "") do
-    if !d.isEmpty then
+inductive Look where
+  | found (path : String)
+  | nowhere
+  | noTest
+
+def lookIn (name : String) : List String → IO Look
+  | [] => return .nowhere
+  | d :: rest => do
+    if d.isEmpty then lookIn name rest else
       let c := joinPath d name
-      if ← isExec c then return some c
+      if ← isFile c then
+        let rc := (← runB "test" #["-x", c]).1
+        if rc = 0 then return .found c else if rc = 127 ∨ rc = 255 then return .noTest else lookIn name rest
+      else lookIn name rest
+
+theorem lookIn_believes_test (name d : String) (rest : List String) (s a b : Save.Moment) (rc : UInt32) (out : ByteArray) (some_ : d.isEmpty = false)
+    (file : isFile (joinPath d name) s = .ok true a) (said : runB "test" #["-x", joinPath d name] none none a = .ok (rc, out) b) :
+    (rc = 0 → lookIn name (d :: rest) s = .ok (.found (joinPath d name)) b) ∧ (rc = 127 ∨ rc = 255 → lookIn name (d :: rest) s = .ok .noTest b) ∧
+      (rc ≠ 0 → ¬ (rc = 127 ∨ rc = 255) → lookIn name (d :: rest) s = lookIn name rest b) := by
+  have start : lookIn name (d :: rest) s = (if rc = 0 then pure (.found (joinPath d name)) else if rc = 127 ∨ rc = 255 then pure .noTest else lookIn name rest : IO Look) b := by
+    rw [lookIn, ite_eq_right (by simp [some_])]
+    exact (Kernel.bind_ok file).trans (by rw [ite_eq_left rfl]; exact Kernel.bind_ok said)
+  rw [start]
+  refine ⟨fun yes => by rw [ite_eq_left yes]; rfl, fun gone => ?_, fun no here => by rw [ite_eq_right no, ite_eq_right here]⟩
+  rw [ite_eq_right (by rcases gone with rfl | rfl <;> decide), ite_eq_left gone]
+  rfl
+
+def fetch (name attr : String) : IO (Option String) := do
   let bins := "/tmp/cleanker/bins"
   try IO.FS.createDirAll bins catch _ => pure ()
   let cache := joinPath bins name
@@ -44,6 +67,33 @@ def tool (name attr : String) : IO (Option String) := do
   let root := strip out
   let _ ← writeBytes cache root.toUTF8
   findBin root
+
+def noTestLine (name : String) : String := "cleanker: the test command is not on PATH, so " ++ name ++ " cannot be looked for"
+
+def tool (name attr : String) : IO (Option String) := do
+  match ← lookIn name (splitOn ':' ((← IO.getEnv "PATH").getD "")) with
+  | .found c => return some c
+  | .nowhere => fetch name attr
+  | .noTest => do
+    eprint (noTestLine name)
+    return some "test"
+
+theorem tool_names_a_missing_test (name attr : String) (s a b : Save.Moment) (path : Option String) (l : Look)
+    (env : (IO.getEnv "PATH" : BaseIO (Option String)) s = .mk path a) (looked : lookIn name (splitOn ':' (path.getD "")) a = .ok l b) :
+    match l with
+    | .found c => tool name attr s = .ok (some c) b
+    | .nowhere => tool name attr s = fetch name attr b
+    | .noTest => ∀ e, eprint (noTestLine name) b = .ok () e → tool name attr s = .ok (some "test") e := by
+  have start := (Kernel.bind_ok (f := fun path => lookIn name (splitOn ':' (path.getD "")) >>= fun l => match l with
+    | .found c => pure (some c)
+    | .nowhere => fetch name attr
+    | .noTest => do
+      eprint (noTestLine name)
+      pure (some "test")) (Kernel.lift_ok env)).trans (Kernel.bind_ok looked)
+  cases l with
+  | found c => exact start
+  | nowhere => exact start
+  | noTest => exact fun _ told => start.trans (Kernel.bind_ok told)
 
 def fmtCmd (lang path : String) : IO (Option (String × Array String)) := do
   let spec : Option (String × Array String) := match lang with

@@ -98,8 +98,8 @@ def pathCall (path : String) (call : USize → BaseIO USize) : IO USize := withP
   closeFd text
   call page
 
-def pathReachable (path : String) : IO Bool := do
-  pure ((← pathCall path fun p => Posix.syscall6 21 p 0 0 0 0 0) == 0)
+def pathReachable (path : String) (mode : USize := 0) : IO Bool := do
+  pure ((← pathCall path fun p => Posix.syscall6 21 p mode 0 0 0 0) == 0)
 
 def isFifo (path : String) : IO Bool := withPage fun page => do
   let got ← pathCall path fun p => Posix.syscall6 4 p page 0 0 0 0

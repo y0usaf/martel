@@ -552,6 +552,8 @@ structure PSt where
   nextId : Nat := 0
   bodies : List (Nat × String) := []
   marks : Option (Nat × Nat) := none
+  recheck : Bool := false
+  subs : List String := []
 
 def pEof (st : PSt) : Bool := st.pos ≥ st.cs.size
 
@@ -570,10 +572,33 @@ def nestFuel (st : PSt) : Nat := st.cs.size * 8 + 256
 
 def fuelErr (st : PSt) : SynErr := { pos := st.pos, msg := "nesting too deep", incomplete := false }
 
+def pushChars (cs : Array Char) : Nat → Nat → String → String
+  | 0, _, acc => acc
+  | n + 1, i, acc =>
+    match cs[i]? with
+    | none => acc
+    | some c => pushChars cs n (i + 1) (acc.push c)
+
 def pSlice (st : PSt) (start stop : Nat) : String :=
-  let hi := min stop st.cs.size
-  let lo := min start hi
-  String.ofList (st.cs.extract lo hi).toList
+  pushChars st.cs (min stop st.cs.size - start) start ""
+
+theorem pushChars_exact (cs : Array Char) (n i : Nat) (acc : String) :
+    (pushChars cs n i acc).toList = acc.toList ++ (cs.toList.drop i).take n := by
+  induction n generalizing i acc with
+  | zero => simp [pushChars]
+  | succ n ih =>
+    unfold pushChars
+    by_cases h : i < cs.size
+    · have at_i : cs.toList.drop i = cs[i] :: cs.toList.drop (i + 1) := by
+        rw [List.drop_eq_getElem_cons (by simpa using h)]
+        simp
+      simp [h, ih, at_i]
+    · have past : cs.toList.drop i = [] := List.drop_eq_nil_of_le (by simpa using h)
+      simp [h, past]
+
+theorem pSlice_exact (st : PSt) (start stop : Nat) :
+    (pSlice st start stop).toList = (st.cs.toList.drop start).take (min stop st.cs.size - start) := by
+  simp [pSlice, pushChars_exact]
 
 def isWordBreak (c : Char) : Bool :=
   c == ' ' || c == '\t' || c == '\r' || c == '\n' ||
@@ -744,6 +769,7 @@ def takeOctalChars (maxN : Nat) (acc : Nat) : List Char → Nat × List Char
 
 def decodeAnsiCFuel : Nat → List Char → List Char → String
   | 0, _, acc => String.ofList acc.reverse
+  | _ + 1, _, '\x00' :: acc => String.ofList acc.reverse
   | _ + 1, [], acc => String.ofList acc.reverse
   | f + 1, '\\' :: rest, acc =>
     match rest with
@@ -773,6 +799,8 @@ def decodeAnsiCFuel : Nat → List Char → List Char → String
         | some v1 => decodeAnsiCFuel f tl2 (Char.ofNat v1 :: acc)
         | none => decodeAnsiCFuel f tl ('x' :: '\\' :: acc)
       | [] => decodeAnsiCFuel f [] ('x' :: '\\' :: acc)
+    | 'c' :: '\\' :: '\\' :: tl => decodeAnsiCFuel f tl (Char.ofNat 28 :: acc)
+    | 'c' :: c :: tl => decodeAnsiCFuel f tl (Char.ofNat (if c == '?' then 127 else c.toUpper.toNat % 32) :: acc)
     | c :: tl =>
       if isOctalDigit c then
         let (v, tl') := takeOctalChars 2 (c.toNat - '0'.toNat) tl
@@ -812,35 +840,291 @@ def scanSkipHdQueue (queue : List (String × Bool)) (st : PSt) : Except SynErr P
     cur := cur'
   return cur
 
-def toggleDqHead : List Bool → List Bool
-  | [] => [true]
-  | q :: rest => (!q) :: rest
+inductive Place where
+  | start | args | name | loopVar | loopDo | subject | caseIn | arm | pattern | test | plain | brace
+  deriving DecidableEq
 
-def startsWord (start : Nat) (s : PSt) : Bool :=
-  s.pos ≤ start || " \t\n;&|(<>".contains (s.cs[s.pos - 1]?.getD ' ')
+structure Level where
+  place : Place := .start
+  quoted : Bool := false
+  literal : Bool := false
+  word : Bool := false
+  cases : Nat := 0
+
+def keywordFrom (cs : Array Char) : Nat → Nat → String → String
+  | 0, _, _ => ""
+  | f + 1, i, acc =>
+    match cs[i]? with
+    | none => acc
+    | some c =>
+      if isWordBreak c then acc
+      else if c == '\'' || c == '"' || c == '\\' || c == '$' || c == '`' then ""
+      else keywordFrom cs f (i + 1) (acc.push c)
+
+def keywordAt (s : PSt) : String := keywordFrom s.cs 9 s.pos ""
+
+theorem keywordAt_quote (s : PSt) (h : pPeekAt s 0 = some '"') : keywordAt s = "" := by
+  have first : s.cs[s.pos]? = some '"' := by
+    simp only [pPeekAt, Nat.add_zero] at h
+    split at h
+    · rename_i inside
+      simpa [inside] using h
+    · simp at h
+  simp [keywordAt, keywordFrom, first, isWordBreak]
+
+def wordIs (cs : Array Char) : List Char → Nat → Bool
+  | [], i => cs[i]?.all isWordBreak
+  | c :: rest, i => cs[i]? == some c && wordIs cs rest (i + 1)
+
+def mayBeKeyword (s : PSt) : Bool :=
+  let next := s.cs[s.pos + 1]?.getD ' '
+  match s.cs[s.pos]?.getD ' ' with
+  | '{' | '}' | '!' => true
+  | 'c' => next == 'a' || next == 'o'
+  | 'e' => next == 's' || next == 'l'
+  | 'f' => next == 'u' || next == 'o' || next == 'i'
+  | 's' => next == 'e'
+  | '[' => next == '['
+  | 'i' => next == 'f'
+  | 't' => next == 'h' || next == 'i'
+  | 'w' => next == 'h'
+  | 'u' => next == 'n'
+  | 'd' => next == 'o'
+  | '-' => next == 'p' || next == '-'
+  | _ => false
+
+def Level.enter (l : Level) (s : PSt) : Level :=
+  let l := { l with word := true }
+  match l.place with
+  | .start =>
+    if !mayBeKeyword s then { l with place := .args }
+    else if wordIs s.cs ['c', 'a', 's', 'e'] s.pos then { l with place := .subject, cases := l.cases + 1 }
+    else
+    let w := keywordAt s
+    if w == "" then { l with place := .args }
+    else if w == "esac" && l.cases > 0 then { l with cases := l.cases - 1 }
+    else if w == "function" then { l with place := .name }
+    else if w == "for" || w == "select" then { l with place := .loopVar }
+    else if w == "[[" then { l with place := .test }
+    else if ["if", "then", "elif", "else", "fi", "while", "until", "do", "done", "{", "}", "!", "time", "-p", "--", "coproc"].contains w then l
+    else { l with place := .args }
+  | .name => { l with place := .start }
+  | .loopVar => { l with place := .loopDo }
+  | .loopDo => { l with place := if wordIs s.cs ['d', 'o'] s.pos then .start else .args }
+  | .subject => { l with place := .caseIn }
+  | .caseIn => { l with place := if wordIs s.cs ['i', 'n'] s.pos then .arm else .args }
+  | .arm => if wordIs s.cs ['e', 's', 'a', 'c'] s.pos then { l with place := .start, cases := l.cases - 1 } else { l with place := .pattern }
+  | .test => if wordIs s.cs [']', ']'] s.pos then { l with place := .start } else l
+  | _ => l
+
+theorem Level.enter_args (l : Level) (s : PSt) (h : l.place = .args) :
+    l.enter s = { l with word := true } := by
+  simp [Level.enter, h]
+
+def Level.next (l : Level) : Level :=
+  { l with word := false, place := if l.place == .args || l.place == .loopDo then .start else l.place }
+
+theorem Level.next_ready (l : Level) : l.next.place ≠ .args ∧ l.next.cases = l.cases := by
+  constructor
+  · cases h : l.place <;> simp [Level.next, h]
+  · simp [Level.next]
+
+def Level.redirect (l : Level) : Level :=
+  { l with word := false, place := if l.place == .start then .args else l.place }
+
+theorem Level.redirect_not_start (l : Level) : l.redirect.place ≠ .start := by
+  cases h : l.place <;> simp [Level.redirect, h]
+
+def Level.inText (l : Level) : Bool :=
+  l.quoted || match l.place with
+    | .brace => true
+    | _ => false
+
+theorem Level.inText_exact (l : Level) : l.inText = true ↔ l.quoted = true ∨ l.place = .brace := by
+  unfold Level.inText
+  cases l.place <;> simp
+
+def Level.fresh : Level := {}
+
+def Level.plain : Level := { place := .plain }
+
+theorem Level.new_outside_text : Level.fresh.inText = false ∧ Level.plain.inText = false := by
+  decide
+
+@[inline] def Level.begin (l : Level) (s : PSt) : Level :=
+  if l.inText || l.word then l else l.enter s
+
+theorem Level.begin_once (l : Level) (s : PSt) (h : l.word = true) : l.begin s = l := by
+  simp [Level.begin, h]
+
+def charBefore (start : Nat) (s : PSt) : Char :=
+  if s.pos ≤ start then ' ' else s.cs[s.pos - 1]?.getD ' '
+
+theorem charBefore_start (s : PSt) : charBefore s.pos s = ' ' := by
+  simp [charBefore]
+
+@[inline] def isPlainChar (c : Char) : Bool :=
+  (c >= 'a' && c <= 'z') || (c >= '-' && c <= '9') || (c >= 'A' && c <= 'Z') || c == '_'
+
+theorem isPlainChar_special (c : Char) (h : c ∈ "\n\\'\"#<>$()};&| \t\r`".toList) : isPlainChar c = false := by
+  simp at h
+  rcases h with h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h <;> subst h <;> decide
+
+def plainEnd (cs : Array Char) (blanks : Bool) : Nat → Nat → Nat
+  | 0, i => i
+  | f + 1, i =>
+    match cs[i]? with
+    | none => i
+    | some c =>
+      if isPlainChar c || (blanks && c == ' ' && cs[i + 1]?.any isPlainChar) then plainEnd cs blanks f (i + 1)
+      else i
+
+theorem plainEnd_forward (cs : Array Char) (blanks : Bool) (f i : Nat) : i ≤ plainEnd cs blanks f i := by
+  induction f generalizing i with
+  | zero => simp [plainEnd]
+  | succ f ih =>
+    unfold plainEnd
+    split
+    · exact Nat.le_refl i
+    · split
+      · exact Nat.le_trans (Nat.le_succ i) (ih (i + 1))
+      · exact Nat.le_refl i
+
+theorem plainEnd_only_plain (cs : Array Char) (blanks : Bool) (f i j : Nat) (from_i : i ≤ j)
+    (before : j < plainEnd cs blanks f i) :
+    ∃ c, cs[j]? = some c ∧ (isPlainChar c = true ∨ (blanks = true ∧ c = ' ')) := by
+  induction f generalizing i with
+  | zero => simp [plainEnd] at before; omega
+  | succ f ih =>
+    unfold plainEnd at before
+    split at before
+    · omega
+    · rename_i c here
+      split at before
+      · rename_i plain
+        by_cases same : j = i
+        · subst same
+          refine ⟨c, here, ?_⟩
+          simp at plain
+          rcases plain with plain | plain
+          · exact .inl plain
+          · exact .inr plain.1
+        · exact ih (i + 1) (by omega) before
+      · omega
+
+def skipPlain (f : Nat) (blanks : Bool) (st : PSt) : PSt :=
+  { st with pos := plainEnd st.cs blanks f (st.pos + 1) }
+
+theorem skipPlain_moves (f : Nat) (blanks : Bool) (st : PSt) :
+    st.pos < (skipPlain f blanks st).pos ∧ (skipPlain f blanks st).cs = st.cs :=
+  ⟨plainEnd_forward st.cs blanks f (st.pos + 1), rfl⟩
+
+def easyEnd (cs : Array Char) : Nat → Bool → Nat → Option Nat
+  | 0, _, _ => none
+  | f + 1, inDq, i =>
+    match cs[i]? with
+    | none => none
+    | some c =>
+      if c == 'c' && cs[i + 1]?.getD ' ' == 'a' then none
+      else if c >= '*' then
+        if c == '\\' || c == '`' || c == '<' then none else easyEnd cs f inDq (i + 1)
+      else if c == ')' then if inDq then none else some i
+      else if c == '"' then easyEnd cs f (!inDq) (i + 1)
+      else if c == '(' || c == '\'' || c == '#' then none
+      else if c == '$' then
+        let next := cs[i + 1]?.getD ' '
+        if next == '(' || next == '{' || next == '\'' then none else easyEnd cs f inDq (i + 1)
+      else easyEnd cs f inDq (i + 1)
+
+theorem easyEnd_closes (cs : Array Char) (f : Nat) (inDq : Bool) (i j : Nat) (h : easyEnd cs f inDq i = some j) :
+    i ≤ j ∧ cs[j]? = some ')' := by
+  induction f generalizing i inDq with
+  | zero => simp [easyEnd] at h
+  | succ f ih =>
+    unfold easyEnd at h
+    have : ∀ q, easyEnd cs f q (i + 1) = some j → i ≤ j ∧ cs[j]? = some ')' :=
+      fun q step => ⟨Nat.le_of_succ_le (ih q (i + 1) step).1, (ih q (i + 1) step).2⟩
+    grind
+
+def easyCase (cs : Array Char) : Nat → Place → Bool → Bool → Bool → Nat → Option (Nat × Bool)
+  | 0, _, _, _, _, _ => none
+  | f + 1, place, word, inDq, again, i =>
+    match cs[i]? with
+    | none => none
+    | some c =>
+      let next := cs[i + 1]?.getD ' '
+      let inWord := fun (_ : Unit) =>
+        if word then easyCase cs f place true (c == '"') again (i + 1)
+        else match place with
+          | .subject => easyCase cs f .caseIn true (c == '"') again (i + 1)
+          | .caseIn => if wordIs cs ['i', 'n'] i then easyCase cs f .arm true false again (i + 2) else none
+          | .arm =>
+            if wordIs cs ['e', 's', 'a', 'c'] i then easyCase cs f .start true false again (i + 4)
+            else easyCase cs f .pattern true (c == '"') again (i + 1)
+          | _ => easyCase cs f place true (c == '"') again (i + 1)
+      if isPlainChar c then
+        if inDq then easyCase cs f place true true again (i + 1)
+        else if (c == 'c' && next == 'a' && (place == .start || place == .args)) || (c == 'e' && next == 's' && place == .args) then none
+        else inWord ()
+      else if c == '\\' || c == '`' || (c == '$' && (next == '(' || next == '{' || next == '\'')) then none
+      else if inDq then if c == '(' || c == ')' then none else easyCase cs f place true (c != '"') again (i + 1)
+      else match c with
+        | ' ' | '\n' | '\t' | '\r' => easyCase cs f place false false again (i + 1)
+        | '<' | '\'' | '#' => none
+        | '(' => if place == .arm && !word then easyCase cs f .pattern false false again (i + 1) else none
+        | ')' =>
+          if place == .start then some (i, again)
+          else if place == .pattern then easyCase cs f .args false false true (i + 1)
+          else none
+        | ';' =>
+          if place == .args && (next == ';' || next == '&') then easyCase cs f .arm false false again (i + 2)
+          else if place == .start || place == .args then easyCase cs f place false false again (i + 1)
+          else none
+        | '|' | '&' | '>' =>
+          if place == .start || place == .args || (c == '|' && place == .pattern) then easyCase cs f place false false again (i + 1)
+          else none
+        | _ => inWord ()
+
+theorem easyCase_closes (cs : Array Char) (f : Nat) (place : Place) (word inDq again : Bool) (i j : Nat) (seen : Bool)
+    (h : easyCase cs f place word inDq again i = some (j, seen)) : i ≤ j ∧ cs[j]? = some ')' := by
+  induction f generalizing place word inDq again i with
+  | zero => simp [easyCase] at h
+  | succ f ih =>
+    have : ∀ p w q a n, easyCase cs f p w q a (i + n) = some (j, seen) → i ≤ j ∧ cs[j]? = some ')' :=
+      fun p w q a n step => ⟨Nat.le_trans (Nat.le_add_right i n) (ih p w q a (i + n) step).1, (ih p w q a (i + n) step).2⟩
+    unfold easyCase at h
+    dsimp only at h
+    repeat' split at h
+    all_goals first
+      | contradiction
+      | exact this _ _ _ _ _ h
+      | grind
 
 def scanCmdSubBody (st : PSt) : Except SynErr (String × PSt) :=
   let start := st.pos
-  let rec go : Nat → PSt → List Bool → List (String × Bool) → Except SynErr (String × PSt)
-    | 0, _, _, _ => .error { pos := start, msg := "unterminated $(...)", incomplete := true }
-    | f + 1, s, stack, hdQ =>
-    let inDq := stack.headD false
-    match pPeek s with
+  let rec go : Nat → PSt → Level → List Level → List (String × Bool) → Except SynErr (String × PSt)
+    | 0, _, _, _, _ => .error { pos := start, msg := "unterminated $(...)", incomplete := true }
+    | f + 1, s, top, rest, hdQ =>
+    let inDq := top.quoted
+    let text := top.inText
+    match s.cs[s.pos]? with
     | none => .error { pos := start, msg := "unterminated $(...)", incomplete := true }
     | some '\n' =>
+      let top := if text then top else top.next
       if !inDq && !hdQ.isEmpty then do
         let s' ← scanSkipHdQueue hdQ (pAdv s)
-        go f s' stack []
+        go f s' top rest []
       else
-        go f (pAdv s) stack hdQ
+        go f (pAdv s) top rest hdQ
     | some '\\' =>
-      if pPeekAt s 1 == none then
-        .error { pos := s.pos, msg := "trailing backslash in $(...)", incomplete := true }
-      else
-        go f (pAdv s (if pPeekAt s 2 == some '#' then 3 else 2)) stack hdQ
+      match pPeekAt s 1 with
+      | none => .error { pos := s.pos, msg := "trailing backslash in $(...)", incomplete := true }
+      | some c =>
+        let top := if c == '\n' then top else top.begin s
+        go f (pAdv s 2) top rest hdQ
     | some '\'' =>
-      if inDq then
-        go f (pAdv s) stack hdQ
+      if inDq || top.literal then
+        go f (pAdv s) top rest hdQ
       else
         let rec sq : Nat → PSt → Except SynErr PSt
           | 0, _ => .error { pos := s.pos, msg := "unterminated single quote in $(...)", incomplete := true }
@@ -849,41 +1133,86 @@ def scanCmdSubBody (st : PSt) : Except SynErr (String × PSt) :=
             | none => .error { pos := s.pos, msg := "unterminated single quote in $(...)", incomplete := true }
             | some '\'' => .ok (pAdv t)
             | some _ => sq g (pAdv t)
+        let top := top.begin s
         do
           let s' ← sq (loopFuel s) (pAdv s)
-          go f s' stack hdQ
+          go f s' top rest hdQ
     | some '"' =>
-      go f (pAdv s) (toggleDqHead stack) hdQ
+      let top := top.begin s
+      go f (skipPlain f (!inDq) s) { top with quoted := !inDq } rest hdQ
     | some '#' =>
-      if !inDq && startsWord start s then
-        go f (pSkipComment (pAdv s)) stack hdQ
+      if !text && !top.word then
+        go f (pSkipComment (pAdv s)) top rest hdQ
       else
-        go f (pAdv s) stack hdQ
+        go f (pAdv s) top rest hdQ
     | some '<' =>
-      if !inDq && pPeekAt s 1 == some '<' && pPeekAt s 2 != some '<' then
+      if text then go f (pAdv s) top rest hdQ
+      else if pPeekAt s 1 != some '<' || top.place == .plain || top.place == .test then go f (pAdv s) top.redirect rest hdQ
+      else if pPeekAt s 2 == some '<' then go f { pAdv s 3 with recheck := true } top.redirect rest hdQ
+      else
         let (stripTabs, afterOp) :=
           if pPeekAt s 2 == some '-' then (true, pAdv s 3)
           else (false, pAdv s 2)
         do
           let (delim, _exp, s') ← readHeredocDelim afterOp
-          go f s' stack (hdQ ++ [(delim, stripTabs)])
-      else
-        go f (pAdv s) stack hdQ
+          go f s' top.redirect rest (hdQ ++ [(delim, stripTabs)])
+    | some '>' => go f (pAdv s) (if text then top else top.redirect) rest hdQ
     | some '$' =>
-      if pPeekAt s 1 == some '(' then
-        go f (pAdv s 2) (false :: stack) hdQ
-      else
-        go f (pAdv s) stack hdQ
+      match pPeekAt s 1 with
+      | some '(' =>
+        let top := top.begin s
+        if pPeekAt s 2 == some '(' then go f (pAdv s 3) .plain (.plain :: top :: rest) hdQ
+        else go f (pAdv s 2) .fresh (top :: rest) hdQ
+      | some '{' =>
+        let top := top.begin s
+        go f (pAdv s 2) { place := .brace, literal := inDq || top.literal } (top :: rest) hdQ
+      | some '\'' =>
+        if inDq || top.literal then go f (pAdv s) top rest hdQ
+        else
+          let top := top.begin s
+          do
+            let (_, s') ← scanAnsiCRaw (pAdv s 2)
+            go f { s' with recheck := true } top rest hdQ
+      | _ =>
+        let top := top.begin s
+        go f (skipPlain f false s) top rest hdQ
     | some '(' =>
-      if inDq then go f (pAdv s) stack hdQ
-      else go f (pAdv s) (false :: stack) hdQ
+      let prev := charBefore start s
+      if text then go f { pAdv s with recheck := true } top rest hdQ
+      else if top.place == .arm && !top.word then go f (pAdv s) { top with place := .pattern } rest hdQ
+      else if !top.word && (prev == '<' || prev == '>') then
+        let top := top.begin s
+        go f (pAdv s) .fresh (top :: rest) hdQ
+      else if (top.place == .start || top.place == .args || top.place == .loopVar) &&
+          !(top.word && (prev == '=' || prev == '@' || prev == '!' || prev == '+' || prev == '*' || prev == '?')) then
+        let arith := pPeekAt s 1 == some '(' && !top.word && top.place != .args
+        go f (pAdv s) (if arith then .plain else .fresh) ({ top with place := .start, word := false } :: rest) hdQ
+      else go f (pAdv s) .plain ({ top with word := true } :: rest) hdQ
     | some ')' =>
-      if inDq then go f (pAdv s) stack hdQ
+      if text then go f { pAdv s with recheck := true } top rest hdQ
+      else if top.place == .pattern then go f { pAdv s with recheck := true } { top with place := .start, word := false } rest hdQ
+      else if top.cases > 0 then .error { pos := s.pos, msg := "syntax error near ')': expected 'esac'", incomplete := false }
       else
-        match stack with
-        | [] => .ok (pSlice s start s.pos, pAdv s)
-        | [_] => .ok (pSlice s start s.pos, pAdv s)
-        | _ :: rest => go f (pAdv s) rest hdQ
+        match rest with
+        | [] =>
+          let body := pSlice s start s.pos
+          .ok (body, { pAdv s with recheck := false, subs := if s.recheck then body :: s.subs else s.subs })
+        | top :: rest => go f (pAdv s) top rest hdQ
+    | some '}' =>
+      match top.place == .brace && !inDq, rest with
+      | true, top :: rest => go f (pAdv s) top rest hdQ
+      | _, _ =>
+        let top := top.begin s
+        go f (pAdv s) top rest hdQ
+    | some ';' =>
+      if text then go f (pAdv s) top rest hdQ
+      else if top.cases > 0 && (pPeekAt s 1 == some ';' || pPeekAt s 1 == some '&') then
+        go f (pAdv s 2) { top with place := .arm, word := false } rest hdQ
+      else go f (pAdv s) top.next rest hdQ
+    | some '&' | some '|' =>
+      let prev := charBefore start s
+      go f (pAdv s) (if text || (!top.word && (prev == '<' || prev == '>')) then top else top.next) rest hdQ
+    | some ' ' | some '\t' | some '\r' => go f (pAdv s) (if text || !top.word then top else { top with word := false }) rest hdQ
     | some '`' => do
       let rec bt : Nat → PSt → Except SynErr PSt
         | 0, _ => .error { pos := s.pos, msg := "unterminated backtick in $(...)", incomplete := true }
@@ -895,13 +1224,20 @@ def scanCmdSubBody (st : PSt) : Except SynErr (String × PSt) :=
             else bt g (pAdv t 2)
           | some '`' => .ok (pAdv t)
           | some _ => bt g (pAdv t)
+      let top := top.begin s
       let s' ← bt (loopFuel s) (pAdv s)
-      go f s' stack hdQ
+      go f s' top rest hdQ
     | some _ =>
-      go f (pAdv s) stack hdQ
-  go (loopFuel st) st [false] []
+      let top := top.begin s
+      go f (skipPlain f (text || top.place == .args) s) top rest hdQ
+  match if wordIs st.cs ['c', 'a', 's', 'e'] start then easyCase st.cs (loopFuel st) .subject true false st.recheck (start + 4)
+    else (easyEnd st.cs (loopFuel st) false start).map (·, st.recheck) with
+  | some (i, again) =>
+    let body := pSlice st start i
+    .ok (body, { st with pos := i + 1, recheck := false, subs := if again then body :: st.subs else st.subs })
+  | none => go (loopFuel st) st .fresh [] []
 
-def scanBacktickBody (st : PSt) : Except SynErr (String × PSt) :=
+def scanBacktickBody (st : PSt) (inDq : Bool := false) : Except SynErr (String × PSt) :=
   let start := st.pos
   let rec go : Nat → PSt → List Char → Except SynErr (String × PSt)
     | 0, _, _ => .error { pos := start, msg := "unterminated backtick", incomplete := true }
@@ -915,7 +1251,7 @@ def scanBacktickBody (st : PSt) : Except SynErr (String × PSt) :=
       | some '`' => go f (pAdv s 2) ('`' :: acc)
       | some '\\' => go f (pAdv s 2) ('\\' :: acc)
       | some '\n' => go f (pAdv s 2) acc
-      | some c => go f (pAdv s 2) (c :: '\\' :: acc)
+      | some c => go f (pAdv s 2) (if inDq && c == '"' then c :: acc else c :: '\\' :: acc)
       | none => .error { pos := s.pos, msg := "trailing backslash in backtick", incomplete := true }
     | some c => go f (pAdv s) (c :: acc)
   go (loopFuel st) st []
@@ -930,6 +1266,11 @@ def scanIdentEnd (st : PSt) : PSt :=
   go (loopFuel st) st
 where
   sized (name : String) : SPart := if name == "@" || name == "*" then .param "#" "" [] else .param name "#len" []
+  sliced (inDq : Bool) (whole : String → List SPart → SPart) (spec : List SPart) : SPart :=
+    let spec := spec.map fun p => match p with | .sq t => .lit (if inDq then t else "'" ++ t ++ "'") | p => p
+    match whole ":sub" spec with
+    | .param name _ (_ :: _) => .substr name spec
+    | p => if spec.isEmpty then .each (whole "" []) ":" [] [] else p
 
 def scanDigitsEnd (st : PSt) : PSt :=
   let rec go : Nat → PSt → PSt
@@ -953,7 +1294,7 @@ def scanDollarShort (st : PSt) : Except SynErr (SPart × PSt) :=
     else
       .ok (.lit "$", st)
 
-def expandAssignTilde (colons : Bool) (ps : List SPart) (start : Bool := true) : List SPart :=
+def expandAssignTilde (colons : Bool) (ps : List SPart) (start : Bool := true) (inner : Bool := true) : List SPart :=
   let lit := fun (acc : List Char) => if acc.isEmpty then [] else [SPart.lit (String.ofList acc.reverse)]
   let rec go (last : Bool) : List Char → Bool → Option (List Char) → List Char → List SPart
     | [], _, none, acc => lit acc
@@ -966,18 +1307,24 @@ def expandAssignTilde (colons : Bool) (ps : List SPart) (start : Bool := true) :
         lit acc ++ .tilde (String.ofList user.reverse) :: go last cs (colons && c == ':') none [c]
       else if c.isAlphanum || c == '_' || c == '-' || c == '.' || c == '+' then go last cs false (some (c :: user)) acc
       else go last cs false none (c :: user ++ '~' :: acc)
-  let isElse := fun (op : String) => op.endsWith "-" || op.endsWith "+" || op.endsWith "="
+  let isElse := fun (op : String) => inner && (op.endsWith "-" || op.endsWith "+")
   match ps with
   | [] => []
   | .lit s :: rest =>
-    if start || colons then go rest.isEmpty s.toList start none [] ++ expandAssignTilde colons rest false else ps
+    if start || colons then go rest.isEmpty s.toList start none [] ++ expandAssignTilde colons rest false inner else ps
   | .param name op arg :: rest =>
     if !colons then ps
-    else .param name op (if isElse op then expandAssignTilde true arg else arg) :: expandAssignTilde colons rest false
+    else .param name op (if isElse op then expandAssignTilde true arg else arg) :: expandAssignTilde colons rest false inner
   | .arrElem name idx op arg :: rest =>
     if !colons then ps
-    else .arrElem name idx op (if isElse op then expandAssignTilde true arg else arg) :: expandAssignTilde colons rest false
-  | p :: rest => if colons then p :: expandAssignTilde colons rest false else ps
+    else .arrElem name idx op (if isElse op then expandAssignTilde true arg else arg) :: expandAssignTilde colons rest false inner
+  | p :: rest => if colons then p :: expandAssignTilde colons rest false inner else ps
+where
+  given (op : String) (arg : List SPart) : List SPart :=
+    let arg := expandAssignTilde false arg
+    if !op.endsWith "=" then arg else arg.map fun p => match p with
+      | .param _ _ _ | .arrElem _ _ _ _ => (expandAssignTilde true [p] false).headD p
+      | p => p
 
 def splitAssignEq (s : String) : Option (String × String) :=
   let rec go (acc : List Char) : List Char → Option (String × String)
@@ -1024,7 +1371,7 @@ def scanArithPartsF : Nat → PSt → Except SynErr (List SPart × PSt)
         let (ps, s') ← scanBracketExprF f (pAdv s 2)
         go f s' depth s'.pos (.arith ps :: a')
       | some '{' => do
-        let (p, s') ← scanParamBraceF f false (pAdv s 2)
+        let (p, s') ← scanParamBraceF f true (pAdv s 2)
         go f s' depth s'.pos (p :: a')
       | some c =>
         if isIdentStart c || isSpecialParamChar c then do
@@ -1069,13 +1416,19 @@ def scanBraceExprF : Nat → Bool → (Char → Bool) → PSt → Except SynErr 
         else go f s' (.sq t :: flush litAcc acc) []
     | some '"' => do
       let (ps, s') ← scanDoubleQuotePartsF f (pAdv s)
+      let (ps, s') := match inDq && (pPeek s').any isIdentChar && (s'.cs[s'.pos - 2]?).any isIdentChar, ps.getLast? with
+        | true, some (.param name "" []) =>
+          let more := scanIdentEnd s'
+          if name.toList.head?.any isIdentStart then (ps.dropLast ++ [.param (name ++ pSlice more s'.pos more.pos) "" []], more) else (ps, s')
+        | _, _ => (ps, s')
       go f s' (.dq ps :: flush litAcc acc) [] held
     | some '\\' =>
       match pPeekAt s 1 with
       | some '\n' => go f (pAdv s 2) acc litAcc held
       | some ch =>
         if !inDq then go f (pAdv s 2) (.sq (String.singleton ch) :: flush litAcc acc) []
-        else if "$`\"\\}".contains ch then go f (pAdv s 2) acc (ch :: litAcc) held
+        else if ch == '\\' then go f (pAdv s 2) (.sq "\\" :: flush litAcc acc) [] held
+        else if "$`\"}".contains ch then go f (pAdv s 2) acc (ch :: litAcc) held
         else go f (pAdv s 2) acc (ch :: '\\' :: litAcc) held
       | none => .error { pos := s.pos, msg := "trailing backslash in ${...}", incomplete := true }
     | some '$' =>
@@ -1117,9 +1470,10 @@ def scanBraceExprF : Nat → Bool → (Char → Bool) → PSt → Except SynErr 
         go f (pAdv s) acc (c :: litAcc) held
   go fuel st [] []
 
-def scanBracketExprF : Nat → PSt → Except SynErr (List SPart × PSt)
-  | 0, st => .error (fuelErr st)
-  | f + 1, st => do
+def scanBracketExprF (fuel : Nat) (st : PSt) (inDq : Bool := false) : Except SynErr (List SPart × PSt) :=
+  match fuel with
+  | 0 => .error (fuelErr st)
+  | f + 1 => do
   let mut cur := st
   let mut depth : Nat := 0
   let mut acc : List SPart := []
@@ -1161,6 +1515,10 @@ def scanBracketExprF : Nat → PSt → Except SynErr (List SPart × PSt)
         let (p, cur') ← scanParamBraceF f false (pAdv cur 2)
         acc := p :: acc
         cur := cur'
+      | some '\'' =>
+        let (t, cur') ← scanAnsiCRaw (pAdv cur 2)
+        acc := (if inDq then .dq [.sq t] else .sq t) :: acc
+        cur := cur'
       | some c =>
         if isIdentStart c || isSpecialParamChar c then
           let (p, cur') ← scanDollarShort (pAdv cur)
@@ -1172,6 +1530,10 @@ def scanBracketExprF : Nat → PSt → Except SynErr (List SPart × PSt)
       | none =>
         litAcc := '$' :: litAcc
         cur := pAdv cur
+    | some '\\' =>
+      acc := (pPeekAt cur 1).elim [] (fun c => if c == '\n' then [] else [.sq (String.singleton c)]) ++ flush litAcc acc
+      litAcc := []
+      cur := pAdv cur 2
     | some '\'' =>
       let (t, cur') ← scanSqRaw (pAdv cur)
       acc := .sq t :: flush litAcc acc
@@ -1202,6 +1564,7 @@ def scanParamBraceF : Nat → Bool → PSt → Except SynErr (SPart × PSt)
   let isIndirect := !isLen && pPeek st == some '!' &&
     (match pPeekAt st 1 with
      | some '}' | none => false
+     | some '-' => pPeekAt st 2 == some '}'
      | some c => isIdentStart c || isSpecialParamChar c)
   let s1 := if isLen || isIndirect then pAdv st else st
   let (name, s2) :=
@@ -1224,7 +1587,7 @@ def scanParamBraceF : Nat → Bool → PSt → Except SynErr (SPart × PSt)
     throw { pos := st.pos, msg := "bad substitution", incomplete := pEof s1 }
   let (idxOpt, s2b) ←
     if pPeek s2 == some '[' then do
-      let (idxPs, sIdx) ← scanBracketExprF f (pAdv s2)
+      let (idxPs, sIdx) ← scanBracketExprF f (pAdv s2) inDq
       pure (some idxPs, sIdx)
     else
       pure (none, s2)
@@ -1253,7 +1616,7 @@ def scanParamBraceF : Nat → Bool → PSt → Except SynErr (SPart × PSt)
   let orElse := fun (op : String) (s3 : PSt) => do
     let inDq := inDq && !op.endsWith "?"
     let (arg, s4) ← scanBraceExprF f inDq (fun _ => false) s3
-    close (whole op (if inDq then arg else expandAssignTilde false arg)) s4
+    close (whole op (if inDq then arg else expandAssignTilde.given op arg)) s4
   match pPeek s2b with
   | none => throw { pos := st.pos, msg := "unterminated ${...}", incomplete := true }
   | some '}' => return (through (whole "" []), pAdv s2b)
@@ -1261,8 +1624,8 @@ def scanParamBraceF : Nat → Bool → PSt → Except SynErr (SPart × PSt)
     match pPeekAt s2b 1 with
     | some c@'-' | some c@'=' | some c@'+' | some c@'?' => orElse (":" ++ String.singleton c) (pAdv s2b 2)
     | _ =>
-      let (spec, s3) ← scanBraceExprF f false (fun _ => false) (pAdv s2b 1)
-      close (if idxOpt.isSome then whole ":sub" spec else .substr name spec) s3
+      let (spec, s3) ← scanBraceExprF f true (fun _ => false) (pAdv s2b 1)
+      close (scanIdentEnd.sliced inDq whole spec) s3
   | some c@'-' | some c@'=' | some c@'+' | some c@'?' => orElse (String.singleton c) (pAdv s2b 1)
   | some c@'%' | some c@'#' | some c@'^' | some c@',' =>
     let op := if pPeekAt s2b 1 == some c then String.ofList [c, c] else String.singleton c
@@ -1328,7 +1691,7 @@ def scanDoubleQuotePartsF : Nat → PSt → Except SynErr (List SPart × PSt)
       | none =>
         go f (pAdv s) acc ('$' :: litAcc)
     | some '`' => do
-      let (src, s') ← scanBacktickBody (pAdv s)
+      let (src, s') ← scanBacktickBody (pAdv s) true
       go f s' (.cmdSub src :: flush litAcc acc) []
     | some c =>
       go f (pAdv s) acc (c :: litAcc)
@@ -1344,7 +1707,7 @@ def scanParamBrace (st : PSt) (inDq : Bool := false) : Except SynErr (SPart × P
 def scanDoubleQuoteParts (st : PSt) : Except SynErr (List SPart × PSt) :=
   scanDoubleQuotePartsF (nestFuel st) st
 
-def readSWord (st : PSt) (value : Bool := false) (named : Bool := true) : Except SynErr (SWord × PSt) := do
+def readSWord (st : PSt) (value : Bool := false) (named : Bool := true) (inner : Bool := false) : Except SynErr (SWord × PSt) := do
   let start := st.pos
   let mut cur := st
   let mut acc : List SPart := []
@@ -1451,7 +1814,7 @@ def readSWord (st : PSt) (value : Bool := false) (named : Bool := true) : Except
             acc := flush litAcc acc
             litAcc := []
             let (p, cur') ← scanDollarShort (pAdv cur)
-            acc := p :: acc
+            acc := grown (pPeek cur') (fun _ => st.cs.any (· == '{') start cur.pos) p :: acc
             cur := cur'
           else
             litAcc := '$' :: litAcc
@@ -1475,18 +1838,35 @@ def readSWord (st : PSt) (value : Bool := false) (named : Bool := true) : Except
     throw { pos := start, msg := "expected word", incomplete := false }
   if !st.cs.any (· == '~') start cur.pos then return (parts, cur)
   if value then return (expandAssignTilde true parts, cur)
+  if let some kept := homeAndColon (pPeek st) (pPeekAt st 1) (fun _ => pSlice st start cur.pos) parts then return (kept, cur)
   match parts with
   | .lit s :: rest =>
     match if named then splitAssignEq s else none with
     | some (k, v) =>
       let k' := (appendName k).getD k
       if isValidVarName (if k'.endsWith "]" then String.ofList (k'.toList.takeWhile (· != '[')) else k') then
-        return (match expandAssignTilde true (.lit v :: rest) with
+        return (match expandAssignTilde true (.lit v :: rest) (inner := inner) with
           | .lit t :: more => .lit (k ++ "=" ++ t) :: more
           | tail => .lit (k ++ "=") :: tail, cur)
     | none => pure ()
   | _ => pure ()
   return (expandAssignTilde false parts, cur)
+where
+  grown (next : Option Char) (braced : Unit → Bool) (p : SPart) : SPart :=
+    match p with
+    | .param name "" [] =>
+      if name.toList.head?.any isIdentStart && (next == some '{' || ((next == some ',' || next == some '}') && braced ())) then .param name "" [.lit ""] else p
+    | p => p
+  homeAndColon (first second : Option Char) (text : Unit → String) (parts : List SPart) : Option (List SPart) :=
+    if first != some '~' || second != some ':' then none else
+    let head := (text ()).toList.takeWhile (· != '/')
+    if head.any "'\"\\".toList.contains then some parts
+    else if !head.any "$`".toList.contains || head.count '{' != head.count '}' || head.count '(' != head.count ')' || parts.any (fun p => match p with | .lit t => t.contains '{' | _ => false) then none
+    else
+      let after := match parts.dropWhile fun p => match p with | .lit t => !t.contains '/' | _ => true with
+        | .lit t :: rest => .lit (String.ofList (t.toList.dropWhile (· != '/'))) :: rest
+        | rest => rest
+      some (.tilde "" :: .sq (String.ofList (head.drop 1)) :: after)
 
 def wordAsLit (w : SWord) : Option String :=
   match w with
@@ -1526,9 +1906,39 @@ def peekLeadingFd (st : PSt) : Option (Nat × PSt) :=
 
 def parseRedirAt (st : PSt) : Except SynErr (Option (SRedir × PSt)) := do
   let st := pSkipHwsComment st
+  match if pPeek st == some '{' then named st else none with
+  | none => plain st
+  | some (p, s) => return (← plain s).map fun (r, s') => ({ r with into := some p }, s')
+where
+  named (st : PSt) : Option (SPart × PSt) :=
+    if !(pPeekAt st 1).any isIdentStart then none
+    else
+      let s1 := scanIdentEnd (pAdv st 2)
+      let name := pSlice s1 (st.pos + 1) s1.pos
+      let ends := fun (p : SPart) (s : PSt) =>
+        if pPeek s == some '}' && (pPeekAt s 1 == some '<' || pPeekAt s 1 == some '>') && pPeekAt s 2 != some '(' then some (p, pAdv s) else none
+      if pPeek s1 != some '[' then ends (.param name "" []) s1
+      else match scanBracketExprF (nestFuel s1) (pAdv s1) with
+        | .ok (idx, s2) =>
+          if idx.isEmpty || idx.any (fun | .lit t => t.any (fun c => c == ' ' || c == '\t') | _ => false) then none
+          else ends (.arrElem name idx "" []) s2
+        | .error _ => none
+  @[inline] dashed (w : SWord) : Bool :=
+    match w.getLast? with
+    | some (.lit t) => t.endsWith "-"
+    | _ => false
+  @[inline] copied (known : Nat → SRedirOp) (out : Bool) (w : SWord) (dash : Bool) : SRedirOp × SWord :=
+    match dash, w.getLast?, w with
+    | true, some (.lit t), _ => (.dup out true, w.dropLast ++ (if t == "-" then [] else [.lit (t.dropEnd 1).toString]))
+    | _, _, [.lit t] =>
+      match if t.all Char.isDigit then t.toNat? else none with
+      | some n => (known n, w)
+      | none => (.dup out false, w)
+    | _, _, _ => (.dup out false, w)
+  plain (st : PSt) : Except SynErr (Option (SRedir × PSt)) := do
   let (fdOpt, s0) :=
     match peekLeadingFd st with
-    | some (n, s') => (some n, s')
+    | some (n, s') => if n > 0x7fffffff then (none, st) else (some n, s')
     | none => (none, st)
   match pPeek s0 with
   | some '<' =>
@@ -1547,14 +1957,10 @@ def parseRedirAt (st : PSt) : Except SynErr (Option (SRedir × PSt)) := do
       return some ({ fd := fdOpt.getD 0, op := .heredoc id "" expand, target := [] }, s3)
     else if pPeekAt s0 1 == some '&' then
       let s1 := pSkipHws (pAdv s0 2)
+      if pPeek s1 == some '-' then return some ({ fd := fdOpt.getD 0, op := .closeFd, target := [] }, pAdv s1)
       let (w, s2) ← readSWord s1
-      match wordAsLit w with
-      | some "-" => return some ({ fd := fdOpt.getD 0, op := .closeFd, target := [] }, s2)
-      | some nStr =>
-        match nStr.toNat? with
-        | some n => return some ({ fd := fdOpt.getD 0, op := .dupIn n, target := w }, s2)
-        | none => return some ({ fd := fdOpt.getD 0, op := .inp, target := w }, s2)
-      | none => return some ({ fd := fdOpt.getD 0, op := .inp, target := w }, s2)
+      let (op, target) := copied .dupIn false w (dashed w && pSlice s2 (s2.pos - 1) s2.pos == "-")
+      return some ({ fd := fdOpt.getD 0, op, target }, s2)
     else if pPeekAt s0 1 == some '>' then
       let s1 := pSkipHws (pAdv s0 2)
       let (w, s2) ← readSWord s1
@@ -1571,14 +1977,10 @@ def parseRedirAt (st : PSt) : Except SynErr (Option (SRedir × PSt)) := do
       return some ({ fd := fdOpt.getD 1, op := .outA, target := w }, s2)
     else if pPeekAt s0 1 == some '&' then
       let s1 := pSkipHws (pAdv s0 2)
+      if pPeek s1 == some '-' then return some ({ fd := fdOpt.getD 1, op := .closeFd, target := [] }, pAdv s1)
       let (w, s2) ← readSWord s1
-      match wordAsLit w with
-      | some "-" => return some ({ fd := fdOpt.getD 1, op := .closeFd, target := [] }, s2)
-      | some nStr =>
-        match nStr.toNat? with
-        | some n => return some ({ fd := fdOpt.getD 1, op := .dupOut n, target := w }, s2)
-        | none => return some ({ fd := fdOpt.getD 1, op := .bothT, target := w }, s2)
-      | none => return some ({ fd := fdOpt.getD 1, op := .bothT, target := w }, s2)
+      let (op, target) := copied .dupOut true w (dashed w && pSlice s2 (s2.pos - 1) s2.pos == "-")
+      return some ({ fd := fdOpt.getD 1, op, target }, s2)
     else if pPeekAt s0 1 == some '|' then
       let s1 := pSkipHws (pAdv s0 2)
       let (w, s2) ← readSWord s1
@@ -1933,7 +2335,7 @@ def scanArithSeg (st : PSt) : Except SynErr (List SPart × PSt) := do
         acc := .arith ps :: acc
         cur := cur'
       | some '{' =>
-        let (p, cur') ← scanParamBrace (pAdv cur 2)
+        let (p, cur') ← scanParamBrace (pAdv cur 2) true
         acc := p :: acc
         cur := cur'
       | some nxt =>
@@ -2069,6 +2471,8 @@ def tryParseArrSimple (fuel : Nat) (sInit : PSt) : Except SynErr (Option (SCmd �
           dcur := ds
           break
         | _ =>
+          if sawArr then
+            if let some _ ← parseRedirAt ds then break
           match peekArrAssignAhead ds with
           | some (an, isApp, sOpen) =>
             sawArr := true
@@ -2133,12 +2537,12 @@ where
     match p.marks with
     | none => 0
     | some (seen, line) => (List.range (upto - seen)).foldl (fun n i => if pPeekAt { p with pos := seen } i == some '\n' then n + 1 else n) line
-  word (s : PSt) : Except SynErr (SWord × PSt) := do
-    let (w, after) ← readSWord s
+  word (s : PSt) (inner : Bool) : Except SynErr (SWord × PSt) := do
+    let (w, after) ← readSWord s (inner := inner)
     let named := match w with
       | [.lit t] => t.startsWith "{" && t.endsWith "}" && isValidVarName ((t.drop 1).dropEnd 1).toString
       | _ => false
-    if named && (pPeek after == some '<' || pPeek after == some '>') then
+    if named && (pPeek after == some '<' || pPeek after == some '>') && pPeekAt after 1 != some '(' then
       throw { pos := s.pos, msg := "a descriptor name in braces is not supported", incomplete := false }
     pure (w, after)
   marked (p : PSt) : PSt :=
@@ -2159,6 +2563,7 @@ where
       | .forArith _ _ _ _ => .at (lineAt p p.pos) head c
       | _ => .at (lineAt p p.pos) text c
 
+set_option maxHeartbeats 400000 in
 mutual
 
 def pSeqF (fuel : Nat) (stopFn : PSt → Bool) (st : PSt) : Except SynErr (SCmd × PSt) :=
@@ -2523,6 +2928,7 @@ def pSimpleF (fuel : Nat) (st : PSt) : Except SynErr (SCmd × PSt) :=
   let mut cur := st
   let mut assigns : List (String × SWord) := []
   let mut args : List SWord := []
+  let mut declares := true
   let mut redirs : List SRedir := []
   for _ in [0:loopFuel st] do
     let s := pSkipHwsComment cur
@@ -2560,11 +2966,15 @@ def pSimpleF (fuel : Nat) (st : PSt) : Except SynErr (SCmd × PSt) :=
               cur := s
               break
           | none => pure ()
-        let (w, s') ← pPrefix.word s
+        let (w, s') ← pPrefix.word s declares
         if args.isEmpty then
           match splitAssignWord w with
           | some (k, vw) => assigns := (k, vw) :: assigns
-          | none => args := w :: args
+          | none =>
+            args := w :: args
+            declares := match w with
+              | [.lit c] => ["export", "local", "declare", "typeset", "readonly", "alias"].contains c
+              | _ => false
         else
           args := w :: args
         cur := s'
@@ -2664,6 +3074,32 @@ def pLines (st : PSt) : Except SynErr (List SCmd × PSt) := do
       break
   return ((if line.isEmpty then lines else joined line :: lines).reverse, cur)
 
+def parseBody (src : String) (line : Option Nat) : Except SynErr (SCmd × List String) := do
+  let st0 : PSt := { cs := src.toList.toArray, pos := 0, marks := line.map (0, ·) }
+  let (cmd, st1) ← pSeq isListStop st0
+  let st2 ← drainPendingHDs st1
+  let st3 := pSkipHwsComment st2
+  if !pEof st3 then
+    throw { pos := st3.pos, msg := s!"unexpected token '{pPeek st3 |>.getD ' '}'", incomplete := false }
+  return (patchHeredocs st2.bodies cmd, st3.subs)
+
+theorem parseBody_refuses (src : String) (line : Option Nat) (e : SynErr)
+    (h : pSeq isListStop { cs := src.toList.toArray, pos := 0, marks := line.map (0, ·) } = .error e) :
+    parseBody src line = .error e := by
+  simp [parseBody, h, bind, Except.bind]
+
+def checkSubs : Nat → List String → Except SynErr Unit
+  | _, [] => .ok ()
+  | 0, _ :: _ => .error { pos := 0, msg := "nesting too deep", incomplete := false }
+  | f + 1, body :: more =>
+    match parseBody body none with
+    | .ok (_, inner) => checkSubs f (inner ++ more)
+    | .error e => .error { e with incomplete := false }
+
+theorem checkSubs_refuses (f : Nat) (body : String) (more : List String) (e : SynErr)
+    (h : parseBody body none = .error e) : checkSubs f (body :: more) ≠ .ok () := by
+  cases f <;> simp [checkSubs, h]
+
 def parseLines (src : String) (line : Option Nat := none) : Except SynErr (List SCmd) := do
   let chars := src.toList
   let marks := (line <|> (if asksForPlace true chars then some 1 else none)).map (0, ·)
@@ -2672,6 +3108,7 @@ def parseLines (src : String) (line : Option Nat := none) : Except SynErr (List 
   let st3 := pSkipHwsComment st2
   if !pEof st3 then
     throw { pos := st3.pos, msg := s!"unexpected token '{pPeek st3 |>.getD ' '}'", incomplete := false }
+  checkSubs (st3.cs.size + 1) st3.subs
   return cmds.map (patchHeredocs st2.bodies)
 where
   asksForPlace : Bool → List Char → Bool
@@ -2685,13 +3122,9 @@ where
       asksForPlace (c.isWhitespace || c == ';' || c == '&' || c == '|' || c == '(' || c == '{') rest
 
 def parseScript (src : String) (line : Option Nat := none) : Except SynErr SCmd := do
-  let st0 : PSt := { cs := src.toList.toArray, pos := 0, marks := line.map (0, ·) }
-  let (cmd, st1) ← pSeq isListStop st0
-  let st2 ← drainPendingHDs st1
-  let st3 := pSkipHwsComment st2
-  if !pEof st3 then
-    throw { pos := st3.pos, msg := s!"unexpected token '{pPeek st3 |>.getD ' '}'", incomplete := false }
-  return patchHeredocs st2.bodies cmd
+  let (cmd, subs) ← parseBody src line
+  if !subs.isEmpty then checkSubs (src.length + 1) subs
+  return cmd
 
 def isIncomplete (src : String) : Bool :=
   if hasTrailingUnescapedBackslash src then true
@@ -2737,18 +3170,19 @@ theorem pPeek_empty_st : pPeek { cs := #[], pos := 0 } = none := rfl
 
 theorem pSkipHws_empty_st : (pSkipHws { cs := #[], pos := 0 }).pos = 0 := rfl
 
-theorem toggleDqHead_flip_twice (st : List Bool) :
-    toggleDqHead (toggleDqHead st) = match st with | [] => [false] | q :: rest => q :: rest := by
-  cases st with
-  | nil => rfl
-  | cons q rest => simp [toggleDqHead]
-
 theorem scanCmdSubBody_nested_quoted :
     (match scanCmdSubBody { cs := "echo \"a$(echo \"b$(echo c)\")\")".toList.toArray, pos := 0 } with
      | .ok (body, _) => some body
      | .error _ => none) =
     some "echo \"a$(echo \"b$(echo c)\")\"" := by
-  decide
+  decide +kernel
+
+theorem scanCmdSubBody_case :
+    (match scanCmdSubBody { cs := "case a in a) b;; esac) c".toList.toArray, pos := 0 } with
+     | .ok (body, _) => some body
+     | .error _ => none) =
+    some "case a in a) b;; esac" := by
+  decide +kernel
 
 theorem scanParamBrace_multidigit :
     (match scanParamBrace { cs := "10}".toList.toArray, pos := 0 } with
@@ -2774,5 +3208,36 @@ theorem decodeAnsiC_octal_esc :
 
 theorem decodeAnsiC_e_eq_octal :
     decodeAnsiC "\\e" = decodeAnsiC "\\033" := by decide
+
+theorem wordIs_exact (cs : Array Char) (w : List Char) (i : Nat) :
+    wordIs cs w i = true ↔
+      (∀ k, (h : k < w.length) → cs[i + k]? = some w[k]) ∧ cs[i + w.length]?.all isWordBreak = true := by
+  induction w generalizing i with
+  | nil => simp [wordIs]
+  | cons c rest ih =>
+    simp only [wordIs, Bool.and_eq_true, beq_iff_eq, ih, List.length_cons]
+    constructor
+    · rintro ⟨first, others, stop⟩
+      refine ⟨fun k h => ?_, by rwa [Nat.add_assoc, Nat.add_comm 1] at stop⟩
+      cases k with
+      | zero => simpa using first
+      | succ k => simpa [Nat.add_assoc, Nat.add_comm 1] using others k (by omega)
+    · rintro ⟨each, stop⟩
+      refine ⟨by simpa using each 0 (by omega), fun k h => ?_, by rwa [Nat.add_assoc, Nat.add_comm 1]⟩
+      have here := each (k + 1) (by omega)
+      rw [List.getElem_cons_succ] at here
+      simpa [Nat.add_assoc, Nat.add_comm 1] using here
+
+theorem easyEnd_ends (cs : Array Char) (f : Nat) (inDq : Bool) (i : Nat) :
+    (easyEnd cs f inDq i).all (fun j => i ≤ j && cs[j]? == some ')') = true := by
+  cases h : easyEnd cs f inDq i with
+  | none => rfl
+  | some j => simpa using easyEnd_closes cs f inDq i j h
+
+theorem easyCase_ends (cs : Array Char) (f : Nat) (place : Place) (word inDq again : Bool) (i : Nat) :
+    (easyCase cs f place word inDq again i).all (fun r => i ≤ r.1 && cs[r.1]? == some ')') = true := by
+  cases h : easyCase cs f place word inDq again i with
+  | none => rfl
+  | some r => simpa using easyCase_closes cs f place word inDq again i r.1 r.2 h
 
 end Leash.ShellParse

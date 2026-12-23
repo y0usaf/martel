@@ -695,4 +695,49 @@ theorem run_is_play {α : Type} {jobs : List Job} {perform : (c : Call) → Base
     · simp only [Prog.play, play_after]
       exact last
 
+theorem mk_then {α β : Type} {x : BaseIO α} {f : α → BaseIO β} {s m : Moment} {a : α} (h : x s = .mk a m) : (x >>= f) s = f a m := by
+  have g : x >>= f = ST.bind x f := rfl
+  rw [g]
+  simp only [ST.bind, h]
+
+def Entered (h : Hands) : List Edit → Moment → List (Job × Option Nat) → Moment → Prop
+  | [], s, [], e => e = s
+  | x :: rest, s, t :: ts, e => ∃ temp a r b, h.fresh s = .mk temp a ∧ h.enter x.folder a = .mk r b ∧ t.1.edit = x ∧ t.1.temp = temp ∧
+      (∀ home, r = .ok home → t.1.home = home ∧ t.2 = none) ∧ (∀ n, r = .error n → t.2 = some n) ∧ Entered h rest b ts e
+  | _, _, _, _ => False
+
+theorem enterAll_keeps_each_answer (h : Hands) {all : List Edit} (es : List Edit) : ∀ done s,
+    ∃ ts, (enterAll h (all := all) es done s).val.1 = done.1.reverse ++ ts ∧ Entered h es s ts (enterAll h (all := all) es done s).state := by
+  induction es with
+  | nil => exact fun done _ => ⟨[], (List.append_nil _).symm, rfl⟩
+  | cons x rest ih =>
+    intro done s
+    cases named : h.fresh s with
+    | mk temp a =>
+    cases came : h.enter x.folder a with
+    | mk r b =>
+    unfold enterAll
+    rw [mk_then named, mk_then came]
+    cases r with
+    | ok home =>
+      obtain ⟨ts, same, did⟩ := ih _ b
+      exact ⟨_ :: ts, same.trans (by simp only [List.reverse_cons, List.append_assoc]; rfl), temp, a, _, b, named, came, rfl, rfl, fun _ e => by cases e; exact ⟨rfl, rfl⟩, fun _ e => (nomatch e), did⟩
+    | error n =>
+      obtain ⟨ts, same, did⟩ := ih _ b
+      exact ⟨_ :: ts, same.trans (by simp only [List.reverse_cons, List.append_assoc]; rfl), temp, a, _, b, named, came, rfl, rfl, fun _ e => (nomatch e), fun _ e => by cases e; rfl, did⟩
+
+def SavesByHand (save : Saver) (h : Hands) (edits : List Edit) (x : BaseIO { r : List (Job × Outcome) // r.map (·.1.edit) = edits }) : Prop :=
+  ∀ s, ∃ tries a os b c, Entered h edits s tries a ∧ run h.call (save (opened tries)).1 a = .mk os b ∧ h.letGo b = .mk () c ∧
+    (x s).val.1 = together tries os ∧ (x s).state = c
+
+theorem saveBatch_reports_what_the_calls_said (save : Saver) (h : Hands) (edits : List Edit) : SavesByHand save h edits (saveBatch save h edits) := by
+  intro s
+  obtain ⟨ts, same, did⟩ := enterAll_keeps_each_answer h (all := edits) edits ⟨[], rfl⟩ s
+  have same : (enterAll h (all := edits) edits ⟨[], rfl⟩ s).val.1 = ts := same
+  subst same
+  exact ⟨_, _, _, _, _, did, rfl, rfl, by
+    show weave _ _ [] = _
+    rw [weave_together]
+    rfl, rfl⟩
+
 end Cleanker.Save

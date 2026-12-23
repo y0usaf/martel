@@ -292,15 +292,6 @@ def lexArithFuel : Nat → List Char → List Tok → List Tok
       | ',', tl => lexArithFuel f tl (.comma :: acc)
       | '(', tl => lexArithFuel f tl (.lparen :: acc)
       | ')', tl => lexArithFuel f tl (.rparen :: acc)
-      | '$', tl =>
-        match tl with
-        | d :: tl' =>
-          if isIdentStart d then
-            let (cs, tl2) := (d :: tl').span isIdentChar
-            lexArithFuel f tl2 (.ident (String.ofList cs) :: acc)
-          else
-            (.bad s!"unexpected character '$'" :: acc).reverse
-        | [] => (.bad "unexpected character '$'" :: acc).reverse
       | _, _ => (.bad s!"unexpected character '{c}' in arithmetic expression" :: acc).reverse
 
 def tagged (e : String) : Bool :=
@@ -396,9 +387,14 @@ def getVarInt (cx : Ctx) (vars : AState) (name : String) : Except Fail (Num × A
 
 def elemKey (name key : String) : String := name ++ "[" ++ key ++ "]"
 
+def bareNames : List Char → List Char
+  | '$' :: c :: rest => if isIdentStart c then c :: bareNames rest else '$' :: bareNames (c :: rest)
+  | c :: rest => c :: bareNames rest
+  | [] => []
+
 def elemRef (cx : Ctx) (vars : AState) (name sub : String) : Except Fail (String × String × AState) :=
   if cx.isAssoc name then .ok (elemKey name sub, sub, vars)
-  else match cx.nested sub vars with
+  else match cx.nested (if sub.contains '$' then String.ofList (bareNames sub.toList) else sub) vars with
     | .error (vs, e) => .error (vs, tagSubscript e)
     | .ok (i, vs) =>
       match cx.place name i with

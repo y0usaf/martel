@@ -58,6 +58,9 @@ structure Place where
   euid : Nat := 0
   host : String := ""
   exe : String := ""
+  arg0 : String := "leash"
+  subExits : List (Nat × Int) := []
+  plain : List String := []
 
 structure ShellExt where
   assocs : List (String × AssocArr) := []
@@ -79,7 +82,6 @@ structure ShellExt where
   direct : Nat := 0
   quitOff : Bool := false
   openJobs : Bool := false
-  arg0 : String := "leash"
   allexport : Bool := false
   noclobber : Bool := false
   startUmask : Nat := 18
@@ -424,9 +426,9 @@ def addJob (s : ReplState) (pid : Nat) (cmd : String) (status : JobStatus := .ru
       lastBgPid := some pid }, id)
 
 def addProcSub (s : ReplState) (pid : Nat) (drains : Bool) : ReplState :=
-  let kept := s.jobs.filter (fun j => j.id != 0 || j.pid != pid)
-  let kept := if kept.length > 1024 then kept.filter (fun j => j.id != 0 || !(j.status matches .done _)) else kept
+  let (ended, kept) := (s.jobs.filter (fun j => j.id != 0 || j.pid != pid)).partition (fun j => j.sub && j.aged && !j.foreign && (j.status matches .done _))
   { s with
+    x.place.subExits := ended.foldl (fun out j => match j.status with | .done code => (j.pid, code) :: out | _ => out) s.x.place.subExits
     jobs := kept ++ [{ id := 0, pid := pid, cmd := "", status := .running, members := [(pid, none)], sub := true, drains := drains }]
     lastBgPid := some pid }
 
@@ -453,7 +455,7 @@ def currentJob (jobs : List JobEntry) : Option JobEntry :=
   (jobs.reverse.find? (!·.aged)).or jobs.reverse.head?
 
 def detachJobs (s : ReplState) (hide : Bool) : ReplState :=
-  { s with jobs := s.jobs.map (fun j => { j with foreign := true, id := if hide then 0 else j.id }) }
+  { s with jobs := s.jobs.map (fun j => { j with foreign := true, id := if hide then 0 else j.id }), x.place.subExits := [] }
 
 def parseJobSpec (s : ReplState) (spec : String) : Option JobEntry :=
   let own := s.jobs.filter (!·.foreign)
@@ -467,7 +469,8 @@ def parseJobSpec (s : ReplState) (spec : String) : Option JobEntry :=
       | none => none
   else
     match spec.toNat? with
-    | some pid => own.reverse.find? (·.pid == pid)
+    | some pid => (own.reverse.find? (·.pid == pid)).or ((s.x.place.subExits.lookup pid).map fun code =>
+        { id := 0, pid := pid, cmd := "", status := .done code, members := [(pid, some 0)], sub := true, aged := true })
     | none => none
 
 def setLastExit (s : ReplState) (c : Int) : ReplState :=
@@ -567,11 +570,18 @@ def shiftCase (up : Bool) (c : Char) : Char :=
   else if up then
     if (0xE0 ≤ n && n ≤ 0xFE && n != 0xF7) || (0x3B1 ≤ n && n ≤ 0x3C9 && n != 0x3C2) || (0x430 ≤ n && n ≤ 0x44F) then Char.ofNat (n - 32)
     else if n == 0x3C2 then Char.ofNat 0x3A3
+    else if n == 0xFF then Char.ofNat 0x178
+    else if paired n && n % 2 == (if odd n then 0 else 1) then Char.ofNat (n - 1)
     else if 0x450 ≤ n && n ≤ 0x45F then Char.ofNat (n - 80)
     else c
   else if (0xC0 ≤ n && n ≤ 0xDE && n != 0xD7) || (0x391 ≤ n && n ≤ 0x3A9 && n != 0x3A2) || (0x410 ≤ n && n ≤ 0x42F) then Char.ofNat (n + 32)
   else if 0x400 ≤ n && n ≤ 0x40F then Char.ofNat (n + 80)
+  else if n == 0x178 then Char.ofNat 0xFF
+  else if paired n && n % 2 == (if odd n then 1 else 0) then Char.ofNat (n + 1)
   else c
+where
+  odd (n : Nat) : Bool := (0x139 ≤ n && n ≤ 0x148) || 0x179 ≤ n
+  paired (n : Nat) : Bool := 0x100 ≤ n && n ≤ 0x17E && n != 0x130 && n != 0x131 && n != 0x138 && n != 0x149 && n != 0x178
 
 def shaped (s : ReplState) (k v : String) : String :=
   match s.x.caseVars with
@@ -591,10 +601,10 @@ def getArray (s : ReplState) (name0 : String) : Option SparseArray :=
       some (sparseFromList (s.x.callNames ++ (if s.x.inputFlag.isEmpty then ["main"] else [])))
     else if name == "BASH_SOURCE" || name == "BASH_LINENO" then
       let main := s.x.inputFlag.isEmpty
-      let known := fun (file : String) => if !file.isEmpty then file else s.x.arg0
+      let known := fun (file : String) => if !file.isEmpty then file else s.x.place.arg0
       let frames := if s.x.place.on then s.x.place.calls else s.x.callNames.map (fun _ => (0, ""))
       if frames.isEmpty && !main then none
-      else some (sparseFromList (if name == "BASH_SOURCE" then frames.map (known ·.2) ++ (if main then [s.x.arg0] else [])
+      else some (sparseFromList (if name == "BASH_SOURCE" then frames.map (known ·.2) ++ (if main then [s.x.place.arg0] else [])
         else frames.map (toString ·.1) ++ (if main then ["0"] else [])))
     else if name == "BASH_VERSINFO" then some (sparseFromList ["5", "3", "20", "1", "release", "x86_64-pc-linux-gnu"])
     else none
@@ -863,7 +873,7 @@ def resetState (s : ReplState) : ReplState :=
     nullglob := false
     dotglob := false
     x := { s.x with assocs := [], localAssocs := [], namerefs := [], extglob := false, globstar := false, caseVars := [],
-                    functrace := false, errtrace := false, noclobber := false, pipeStatus := [0] } }
+                    functrace := false, errtrace := false, noclobber := false, pipeStatus := [0], place.subExits := [], place.plain := [] } }
 
 def transition {α : Type} (s : ReplState) (f : ReplState → Except String (ReplState × α)) :
     ReplState × Except String α :=

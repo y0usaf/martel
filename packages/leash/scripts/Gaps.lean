@@ -147,7 +147,6 @@ unproven Leash.Eval.evalForLoopM
 unproven Leash.Eval.evalGen
 unproven Leash.Eval.evalGrep
 unproven Leash.Eval.evalGrepFast
-unproven Leash.Eval.evalHeadFast
 unproven Leash.Eval.evalIfPosixM
 unproven Leash.Eval.evalInput
 unproven Leash.Eval.evalInputBody
@@ -484,18 +483,8 @@ unproven Leash.Render.splitAtChar
 unproven Leash.Render.splitLongLsLine
 unproven Leash.Render.statusPill
 unproven Leash.Render.stripLsClassify
-unproven Leash.ShellArith.basedLit
-unproven Leash.ShellArith.decimalIn
-unproven Leash.ShellArith.digitValue
-unproven Leash.ShellArith.digitsIn
-unproven Leash.ShellArith.endsInName
-unproven Leash.ShellArith.isLitChar
-unproven Leash.ShellArith.lexArithFuel
-unproven Leash.ShellArith.parseLit
-unproven Leash.ShellArith.startsName
 unproven Leash.ShellArith.tagSubscript
 unproven Leash.ShellArith.tagged
-unproven Leash.ShellArith.takeSubscript
 unproven Leash.ShellAst.isIdentChar
 unproven Leash.ShellAst.isIdentStart
 unproven Leash.ShellAst.isSpecialParamChar
@@ -561,7 +550,6 @@ unproven Leash.ShellParse.pPeek
 unproven Leash.ShellParse.pPeekAt
 unproven Leash.ShellParse.pPipelineF
 unproven Leash.ShellParse.pPrefix
-unproven Leash.ShellParse.pSeq
 unproven Leash.ShellParse.pSeqF
 unproven Leash.ShellParse.pSimpleF
 unproven Leash.ShellParse.pSkipComment
@@ -570,7 +558,6 @@ unproven Leash.ShellParse.pSkipHws
 unproven Leash.ShellParse.pSkipHwsComment
 unproven Leash.ShellParse.pSkipHwsF
 unproven Leash.ShellParse.pSkipNewlines
-unproven Leash.ShellParse.pSlice
 unproven Leash.ShellParse.pWhileF
 unproven Leash.ShellParse.parseArrayElems
 unproven Leash.ShellParse.parseLines
@@ -618,7 +605,6 @@ unproven Leash.ShellParse.scanSqRaw
 unproven Leash.ShellParse.splitArithTriple
 unproven Leash.ShellParse.splitAssignEq
 unproven Leash.ShellParse.splitAssignWord
-unproven Leash.ShellParse.startsWord
 unproven Leash.ShellParse.stripLeadingTabs
 unproven Leash.ShellParse.takeOctalChars
 unproven Leash.ShellParse.tryParseArrSimple

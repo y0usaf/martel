@@ -43,4 +43,11 @@ package «martel-workspace» where
   ]
 
 @[default_target]
-lean_lib Workspace
+lean_lib OutputCheck
+
+lean_exe «output-check» where
+  root := `OutputCheck.Main
+
+@[default_target]
+lean_lib Workspace where
+  roots := #[`Workspace, `WorkspaceCleanker]

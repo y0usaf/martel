@@ -1,4 +1,4 @@
-import Leash.ShellAst
+import Leash.ShellParse
 
 namespace Leash.ShellBrace
 
@@ -8,11 +8,26 @@ def maxSeqLen : Nat := 2147483647
 
 def seqLen (a b step : Int) : Nat := (b - a).natAbs / step.natAbs + 1
 
+def openBraces : List SPart → Nat
+  | [] => 0
+  | .lit s :: rest => s.toList.count '{' + openBraces rest
+  | .param _ _ arg :: rest | .through (.param _ _ arg) :: rest => openBraces arg + openBraces rest
+  | .arrElem _ idx _ arg :: rest | .through (.arrElem _ idx _ arg) :: rest => openBraces idx + openBraces arg + openBraces rest
+  | .arrLen _ idx :: rest => openBraces idx + openBraces rest
+  | .each (.arrElem _ idx _ _) _ arg rep :: rest => openBraces idx + openBraces arg + openBraces rep + openBraces rest
+  | .each _ _ arg rep :: rest => openBraces arg + openBraces rep + openBraces rest
+  | .substr _ spec :: rest => openBraces spec + openBraces rest
+  | _ :: rest => openBraces rest
+
+def isHeldOpen : SPart × Bool → Bool
+  | (.lit _, false) => true
+  | _ => false
+
 def wordToRawParts : SWord → List (SPart × Bool)
   | [] => []
   | .lit s :: rest =>
     (s.toList.map (fun c => (.lit (String.singleton c), true))) ++ wordToRawParts rest
-  | p :: rest => (p, false) :: wordToRawParts rest
+  | p :: rest => (p, false) :: (List.replicate (openBraces [p]) (.lit "", false) ++ wordToRawParts rest)
 
 def coalesceLits : SWord → SWord
   | [] => []
@@ -71,7 +86,7 @@ def expandIntSeq (aStr bStr : String) (stepOpt : Option String) : Option (List S
     | none => some (if a <= b then (1 : Int) else -1)
     | some ss =>
       match parseSignedInt ss with
-      | some 0 => none
+      | some 0 => some 1
       | some st => some st
       | none => none
   let step :=
@@ -95,7 +110,7 @@ def expandCharSeq (aStr bStr : String) (stepOpt : Option String) : Option (List 
         | none => some (if a <= b then 1 else -1)
         | some ss =>
           match parseSignedInt ss with
-          | some 0 => none
+          | some 0 => some 1
           | some st => some st
           | none => none
       match rawStep with
@@ -136,30 +151,37 @@ def isRawChar (item : SPart × Bool) (c : Char) : Bool :=
   | (.lit s, true) => s == String.singleton c
   | _ => false
 
-def scanBraceClose (depth : Nat) (curRev : List (SPart × Bool))
+def scanBraceClose (depth : Nat) (dots : Bool) (curRev : List (SPart × Bool))
     (altsRev : List (List (SPart × Bool))) (hasComma : Bool) :
     List (SPart × Bool) →
     Option (List (List (SPart × Bool)) × Bool × List (SPart × Bool))
   | [] => none
   | y :: ys =>
-    if isRawChar y '{' then
-      scanBraceClose (depth + 1) (y :: curRev) altsRev hasComma ys
+    if isRawChar y '{' || isHeldOpen y then
+      scanBraceClose (depth + 1) dots (y :: curRev) altsRev hasComma ys
     else if isRawChar y '}' then
-      if depth == 0 then
+      if depth == 0 && (hasComma || dots) then
         some ((curRev.reverse :: altsRev).reverse, hasComma, ys)
       else
-        scanBraceClose (depth - 1) (y :: curRev) altsRev hasComma ys
+        scanBraceClose (depth - 1) dots (y :: curRev) altsRev hasComma ys
     else if depth == 0 && isRawChar y ',' then
-      scanBraceClose 0 [] (curRev.reverse :: altsRev) true ys
+      scanBraceClose 0 dots [] (curRev.reverse :: altsRev) true ys
     else
-      scanBraceClose depth (y :: curRev) altsRev hasComma ys
+      let dots := dots || (depth == 0 && isRawChar y '.' && match ys with
+        | a :: b :: _ => isRawChar a '.' && !isRawChar b '}'
+        | _ => false)
+      scanBraceClose depth dots (y :: curRev) altsRev hasComma ys
 
-def scanBraceOpen (prefixRev : List (SPart × Bool)) : List (SPart × Bool) →
+def scanBraceOpen (held : Nat) (prefixRev : List (SPart × Bool)) : List (SPart × Bool) →
     Option (List (SPart × Bool) × List (List (SPart × Bool)) × Bool × List (SPart × Bool))
   | [] => none
   | x :: rest =>
-    if isRawChar x '{' then
-      match scanBraceClose 0 [] [] false rest with
+    if isHeldOpen x then
+      scanBraceOpen (held + 1) (x :: prefixRev) rest
+    else if held > 0 then
+      scanBraceOpen (if isRawChar x '{' then held + 1 else if isRawChar x '}' then held - 1 else held) (x :: prefixRev) rest
+    else if isRawChar x '{' && !(prefixRev.isEmpty && rest.head?.any (isRawChar · '}')) then
+      match scanBraceClose 0 false [] [] false rest with
       | some (alts, hasComma, after) =>
         if hasComma then
           some (prefixRev.reverse, alts, true, after)
@@ -169,20 +191,53 @@ def scanBraceOpen (prefixRev : List (SPart × Bool)) : List (SPart × Bool) →
             let sw := coalesceLits (single.map (·.1))
             match tryExpandSeq sw with
             | some _ => some (prefixRev.reverse, [single], false, after)
-            | none => scanBraceOpen (x :: prefixRev) rest
-          | _ => scanBraceOpen (x :: prefixRev) rest
-      | none => scanBraceOpen (x :: prefixRev) rest
+            | none =>
+              if looksSeq (single.flatMap fun | (.lit s, true) => s.toList | (.sq t, _) | (.dq [.lit t], _) => ' ' :: t.toList ++ [' '] | _ => [' ']) then
+                some (prefixRev.reverse, [x :: single ++ [(.lit "}", true)]], false, after)
+              else scanBraceOpen 0 (x :: prefixRev) rest
+          | _ => scanBraceOpen 0 (x :: prefixRev) rest
+      | none => scanBraceOpen 0 (x :: prefixRev) rest
     else
-      scanBraceOpen (x :: prefixRev) rest
+      scanBraceOpen 0 (x :: prefixRev) rest
+where
+  looksSeq (body : List Char) : Bool := kind body != 0 && kind body == kind (last body)
+  kind : List Char → Nat
+    | [] => 0
+    | c :: rest =>
+      if c.isDigit || ((c == '+' || c == '-') && rest.head?.any Char.isDigit) then 1
+      else if c.isAlpha && rest.headD '.' == '.' then 2 else 0
+  last : List Char → List Char
+    | '.' :: '.' :: rest => rest
+    | _ :: rest => last rest
+    | [] => []
 
 def findTopBrace (items : List (SPart × Bool)) :
     Option (List (SPart × Bool) × List (List (SPart × Bool)) × Bool × List (SPart × Bool)) :=
-  scanBraceOpen [] items
+  scanBraceOpen 0 [] items
 
 def hasUnquotedBrace : SWord → Bool
   | [] => false
   | .lit s :: rest => s.toList.contains '{' || hasUnquotedBrace rest
+  | .dq ps :: rest => ps.any (fun p => match p with
+      | .param _ _ arg | .arrElem _ _ _ arg | .each _ _ arg _ => arg.any fun q => match q with
+        | .dq qs => qs.any fun r => match r with | .lit s => s.toList.contains '{' | _ => false
+        | _ => false
+      | _ => false) || hasUnquotedBrace rest
   | _ :: rest => hasUnquotedBrace rest
+
+def eachWay (alts : SPart → List SPart) (w : SWord) : List SWord :=
+  w.foldr (fun p more => (alts p).flatMap fun q => more.map (q :: ·)) [[]]
+
+def requoted (expand : SWord → List SWord) : SWord → List SWord :=
+  let quoted := fun (inner : SWord → List SWord) (p : SPart) => match p with
+    | .dq ps => (inner ps).map .dq
+    | p => [p]
+  let arg := eachWay (quoted fun w => if w.any (fun p => match p with | .lit t => t.contains '\\' | _ => false) then [w] else expand w)
+  eachWay <| quoted <| eachWay fun p => match p with
+    | .param name op w => (arg w).map (.param name op)
+    | .arrElem name idx op w => (arg w).map (.arrElem name idx op)
+    | .each target op w rep => (arg w).map (.each target op · rep)
+    | p => [p]
 
 def expandBraceFuel (fuel : Nat) (w : SWord) : List SWord :=
   if !hasUnquotedBrace w then [w]
@@ -192,7 +247,7 @@ def expandBraceFuel (fuel : Nat) (w : SWord) : List SWord :=
     | f + 1 =>
       let items := wordToRawParts w
       match findTopBrace items with
-      | none => [w]
+      | none => requoted (expandBraceFuel f) w
       | some (pre, alts, isComma, after) =>
         let preW := coalesceLits (pre.map (·.1))
         let afterWords := expandBraceFuel f (coalesceLits (after.map (·.1)))
@@ -203,17 +258,45 @@ def expandBraceFuel (fuel : Nat) (w : SWord) : List SWord :=
             match alts with
             | [single] => (tryExpandSeq (coalesceLits (single.map (·.1)))).getD [coalesceLits (single.map (·.1))]
             | _ => []
-        bodyWords.flatMap (fun bw => afterWords.map (fun aw => coalesceLits (preW ++ bw ++ aw)))
+        (requoted (expandBraceFuel f) preW).flatMap (fun pw => bodyWords.flatMap (fun bw => afterWords.map (fun aw => coalesceLits (pw ++ bw ++ aw))))
+
+def rejoined : SWord → SWord
+  | [] => []
+  | .param name "" [.lit ""] :: .lit t :: rest =>
+    let more := t.toList.takeWhile fun c => c.isAlphanum || c == '_'
+    .param (name ++ String.ofList more) "" [] :: .lit (String.ofList (t.toList.drop more.length)) :: rejoined rest
+  | .tilde user :: rest => .lit ("~" ++ user) :: rejoined rest
+  | p :: rest => p :: rejoined rest
 
 def expandBraceWord (w : SWord) : List SWord :=
-  expandBraceFuel (w.foldl (fun n p => n + match p with | .lit s => s.length | _ => 1) 0 * 4 + 16) w
+  if !hasUnquotedBrace w then [w] else
+  let words := expandBraceFuel (w.foldl (fun n p => n + match p with | .lit s => s.length | _ => 1) 0 * 4 + 16) w
+  let plain := fun (p : SPart) => match p with
+    | .tilde _ | .param _ "" [.lit ""] => false
+    | .lit t => !t.contains '~' && !t.contains '='
+    | _ => true
+  if words.length == 1 || w.all plain then words else words.map fun w => match w with
+    | .tilde user :: rest => .tilde user :: rejoined rest
+    | w =>
+      let w := coalesceLits (rejoined w)
+      let w := match w with
+        | .lit t :: rest =>
+          if t.startsWith "~:" && !t.contains '/' &&
+            (rest.takeWhile (fun (p : SPart) => match p with | .lit t => !t.contains '/' | _ => true)).any (fun (p : SPart) => match p with
+              | .sq _ | .dq _ => true
+              | .param _ _ arg | .arrElem _ _ _ arg | .each _ _ arg _ => arg.any (· matches .sq _ | .dq _)
+              | _ => false) then w else Leash.ShellParse.expandAssignTilde false w
+        | _ => Leash.ShellParse.expandAssignTilde false w
+      match w with
+      | .lit t :: _ => if t.contains '=' then .lit "" :: w else w
+      | _ => w
 
 def expandBraceWords (ws : List SWord) : List SWord :=
   ws.flatMap expandBraceWord
 
 theorem expandBraceWord_quoted_noop (s : String) :
     expandBraceWord [.dq [.lit s]] = [[.dq [.lit s]]] := by
-  simp [expandBraceWord, expandBraceFuel, hasUnquotedBrace]
+  simp [expandBraceWord, hasUnquotedBrace]
 
 def flattenLitWords (ws : List SWord) : List String :=
   ws.map (fun w => w.foldl (fun acc p => acc ++ match p with | .lit t => t | _ => "") "")

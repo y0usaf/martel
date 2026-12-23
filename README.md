@@ -4,7 +4,7 @@
 
 - **Toolchain:** Lean `4.35.0` / Lake `5.0.0` (`lean-toolchain`), `warningAsError := true` with 28 strict linters enabled identically across all 7 `lakefile.lean`s.
 - **Codebase:** 213 `.lean` files, 71,261 LOC, **0 tracked non-Lean code files**, **0 comments** (`--`/`/-`), **0** `sorry`/`admit`/`native_decide`/`axiom`/`unsafe`/`dbg_trace`.
-- **Verification:** machine-checked declarations per package, audited with `#print axioms` (standard axioms `propext`, `Classical.choice`, `Quot.sound` only): `leash` **516**, `leanos` **120**, `lean-grep` **88**, `cleanker` **105**, `tsp` **12**, `martel` **4** audited. `martel` has 6 small theorems about ELF header sizes and offsets, and 29 behind two sanity checks of its register-assignment statement (below). **No theorem says that code compiled by `martel` behaves like its Lean source**; that rests on the tests below. The proofs in the other packages are about their Lean definitions, not about the binaries `martel` builds from them. 7/7 automated workspace gates (`lake exe leanos-check`).
+- **Verification:** machine-checked declarations per package, audited with `#print axioms` (standard axioms `propext`, `Classical.choice`, `Quot.sound` only): `leash` **522**, `leanos` **120**, `lean-grep` **88**, `cleanker` **105**, `tsp` **12**, `martel` **4** audited. `martel` has 6 small theorems about ELF header sizes and offsets, and 29 behind two sanity checks of its register-assignment statement (below). **No theorem says that code compiled by `martel` behaves like its Lean source**; that rests on the tests below. The proofs in the other packages are about their Lean definitions, not about the binaries `martel` builds from them. 7/7 automated workspace gates (`lake exe leanos-check`).
 - **License:** [Apache-2.0](LICENSE) (matching `leanprover/lean4`).
 
 ## Modular Workspace Layout
@@ -13,8 +13,8 @@ All six packages under `packages/` are **standalone Lake packages with zero cros
 
 | Package | Path | Files / LOC | Executables | Role |
 |---|---|---:|---|---|
-| **martel** | `packages/martel/` | 61 / 22,972 | `martel`, `martel-ir-export`, `martel-core-check`, `martel-x86-selftest`, `martel-semantics` | Self-hosting Lean 4 LIR1 → native static zero-libc x86-64 ELF64 compiler, register allocator, optimizer, runtime, and LIR1 exporter (`MartelExport` + `MartelKernel`). Not verified: its theorems cover only ELF header layout and two example register assignments. Zero references to sibling packages; target hooks are passed via CLI (`--override`, `--pin`, `--shell-jobctl`). |
-| **leash** | `packages/leash/` | 26 / 18,171 | `leash` | Pure-Lean POSIX + Bash 5.3 compatible shell with interactive TTY/plugins, NDJSON `--repl --json` agent protocol, sandboxed file builtins, and **516** proved theorems (0 `partial` defs). |
+| **martel** | `packages/martel/` | 123 / 40,371 | `martel`, `martel-ir-export`, `martel-core-check`, `martel-x86-selftest`, `martel-semantics` | Self-hosting Lean 4 LIR1 → native static zero-libc x86-64 ELF64 compiler, register allocator, optimizer, runtime, and LIR1 exporter (`MartelExport` + `MartelKernel`). Not verified as a whole: its function calls have the proof described below, and its other theorems cover small parts. Zero references to sibling packages; target hooks are passed via CLI (`--override`, `--pin`, `--shell-jobctl`). |
+| **leash** | `packages/leash/` | 26 / 18,171 | `leash` | Pure-Lean POSIX + Bash 5.3 compatible shell with interactive TTY/plugins, NDJSON `--repl --json` agent protocol, sandboxed file builtins, and **522** proved theorems (0 `partial` defs). |
 | **cleanker** | `packages/cleanker/` | 35 / 9,309 | `cleanker` | Multi-language comment stripper and repository hygiene linter. The functions that read a file, pick the comments and tidy the lines carry their promises in their types; see [what Cleanker promises](#what-cleanker-promises). |
 | **lean-grep** | `packages/lean-grep/` | 13 / 2,419 | `lean-grep-ref`, `lean-grep-emit`, `lean-grep-pure` | Formally verified fixed-string / SWAR / AVX-512 grep engine (**88** proved theorems). |
 | **tsp** | `packages/tsp/` | 17 / 2,722 | `tsp-demo` | Typed library for Tern surface apps: a view built only from Tern's standard kinds, props, tones and span tokens, encoded at run time, with a plain-text fallback. Chunking, APC sealing and frame credits are proved. |
@@ -85,6 +85,10 @@ packages/martel/.lake/build/bin/martel lean-build /tmp/cleanker.lir --auto-hooks
 
 Programs ignore `SIGPIPE`, as with stock Lean, so a write to a closed pipe fails with an error. With `--keep-sigpipe` a program keeps the setting it was started with, as C programs do: by default a closed pipe then ends it silently. With `--deep-stack` it runs on a 1 GiB stack that only takes memory when used; Cleanker needs it for `--strip-tests` on long string literals.
 
+`martel` stops with an error and writes no executable when the program it would emit has more than 2,097,152 functions or 67,108,864 instructions in one function; when a call, tail call, closure, thread start or signal handler gives a function fewer arguments than it takes; or when the functions that raise and lower reference counts are not the ones its lowering writes. The rules are in `packages/martel/Martel/Limits.lean`.
+
+Known limit: an object's reference count has 4 bytes. If a thread raises a count of 4,294,967,295 while other threads run, it wraps to zero and that object is never freed. An 8-byte helper would carry into the object's size field and corrupt it, so the helper stays as it is. Without threads the count wraps too, and there it can free an object that is still in use: `Array.replicate 4294967297 x`, with `x` on the heap, should leave a count of 1. That takes about 32 GiB and we read it from the code, we did not run it. Stock Lean freezes such a count instead; `martel` does not yet.
+
 ### Compare `martel` with the stock Lean compiler on random programs
 
 `DiffTest.lean` generates well-typed, terminating programs from fixed seeds, builds each with `martel` and with stock Lean's C backend, and compares stdout, stderr, exit code, crashes and memory growth. `cases` holds the smallest program for each mismatch it has found. `memory` runs a program under a small `ulimit -v` and expects `INTERNAL PANIC: out of memory` and exit status 1 for a failed heap chunk, large block and thread stack.
@@ -104,6 +108,8 @@ Known differences from stock Lean: `martel` rejects programs that use runtime ca
 ### Check register assignment against the meaning of `martel`'s instructions
 
 `Martel/Semantics/` defines what `martel`'s internal instructions do. `Martel/RegCheck.lean` checks the register assignment of every function in every build; a rejection stops the build and names the function. `AllocationPreservesBehaviour` in `Martel/Semantics/Allocation.lean` states what an accepted assignment guarantees: anything a program can do with its assigned registers and spill slots, it could also do with unlimited registers, unless the unlimited version can hit an error such as an undefined read, which is covered only up to that point. `Martel/Semantics/Preserve/` proves it, as `allocation_preserves_behaviour`. **`martel`'s register assignment step is proved, assuming its instruction definitions and clobber list are right.** This covers register assignment only, not the choices made while emitting machine code, and no other part of `martel`.
+
+**Function calls have a proof of their own.** For martel's internal programs, after lowering and optimization, we proved in Lean that the modelled call sequences keep the program's meaning up to any undefined step, and that martel emits those sequences, checked one site at a time (`calls_preserve_behaviour` in `Martel/Semantics/Calls/Proven.lean`). It covers programs that meet `Supported` in `Statement.lean` there. A build enforces that condition's size limits and counting functions, which is proven; nothing proves that it enforces the rest. Lean's kernel has checked the whole of `Supported` only on small examples; for the five real programs it was tried on, the evidence is a test tool that found they meet it. A call through a function address with too few arguments is an undefined step, so the proof says nothing about what a program does after one. Not covered: Lean-to-internal translation, two emit shortcuts (jumping to an earlier identical return, and reusing a value still in register 0), linking, ordinary instruction bytes, signal handlers, the runtime's own memory and thread routines, and anything after the first thread starts.
 
 **Threads are not covered.** `.spawnThread` counts as stuck, so the statement says nothing about a program after its first thread. That affects `lean-grep`'s search, `martel`'s own build driver, and `leash` at `Leash/Render.lean:461`.
 
@@ -155,7 +161,7 @@ Differences the random words do not reach:
 - **Text of a function and of `$BASH_COMMAND`:** Bash prints functions and commands laid out afresh, `leash` as they were written. In a `DEBUG` trap, `for ((...))` gives the whole loop instead of its three parts.
 - **`set -u`:** `${#z[@]}` after `declare -a z` is an error in Bash and 0 in `leash`.
 - **`set -e` with an `ERR` trap:** when `eval` ends the script, the trap runs twice.
-- **Programs that are missing from `PATH`:** `ls`, `cat`, `head`, `tail`, `wc`, `grep`, `find`, `stat`, `env` and `expr` still work in their built-in form, where Bash reports 127.
+- **Programs that are missing from `PATH`:** `ls`, `cat`, `tail`, `wc`, `grep`, `find`, `stat`, `env` and `expr` still work in their built-in form, where Bash reports 127.
 - **`wc` on a here-string or here-document:** the columns are narrower, as for a file.
 - **Signals ignored when the shell starts:** `leash` can still trap them, and `trap` does not list them.
 - **`set -x`:** no lines for `for`, `case`, `[[ ]]`, `(( ))`, arrays and assignments before a command, and one `+` at every depth.
@@ -203,7 +209,7 @@ What it does not promise:
 - In HTML, Python and TSX some cuts are found by other means, and nothing proves that those cuts stay out of strings. In HTML one kind does not: a CSS comment in a `<style>` written inside a JavaScript string is cut (`html_can_cut_inside_a_script_string`). A Python docstring is itself a string that is cut on purpose. Protected text that no cut touches is kept byte for byte there too.
 - In HTML, protected text inside `<script>` and `<style>` means the strings of JavaScript and CSS. Text in `<pre>` or `<textarea>`, and text between JSX tags, does not count as protected.
 - A comment on the opening line of a heredoc (`cat <<E # c`) is not removed: everything from `<<` to the end marker counts as protected text.
-- `--strip-tests`, Markdown removal and formatters are not covered. `--format` runs a formatter on the file after the save, outside the saver: the promise ends before it. A formatter that fails is named with its file and the program exits 1; a formatter that is not found is skipped.
+- `--strip-tests`, Markdown removal and formatters are not covered. `--format` runs a formatter on the file after the save, outside the saver: the promise ends before it. A formatter that fails is named with its file and the program exits 1. So is the `test` command, which checks that a formatter found on PATH can be run, when it is not on PATH itself. A formatter that is not found is skipped.
 - It is assumed that Linux and the disk do what they report, and that nobody changes the file between the last check and the rename.
 
 ### What Leash's arithmetic promises
@@ -279,6 +285,28 @@ The functions are in `Leash/Redirect.lean`: `openOne`, `openAll`, `run`, `writeA
 - `<`, `<>`, here-documents and descriptors above 2. `3> f` goes through the same functions, but the rules treat it as output.
 - The status when a target cannot be expanded, as in `> ${x?gone}` or `> $((1/0))`. It is not always 1, and `run` leaves it out by name (`excused`).
 - The status of a failed write for `command`, `complete`, `help`, `jobs`, `kill`, `popd` and `pushd` (0, as in Bash) and `env`, `expr`, `grep` and `ls` (their own numbers).
+
+### Check one exact executable
+
+`OutputCheck/` follows three small executables built by `martel` one machine instruction at a time: `true`, `line` and `rule`. For each of them this holds:
+
+> This exact file, run with these exact arguments, is proven to make exactly these system calls and exit 0, provided the processor and Linux behave as the proof assumes.
+
+The files' bytes are part of the theorems `tiny_runs`, `line_runs` and `rule_runs`. Each covers one run, with the program started under the name `p`: `rule` with the one argument `ab`, the other two with none. What the proof assumes of the processor and Linux is in `OutputCheck/Sem.lean`: the meaning of each instruction, and `World.Linux`. `OutputCheck/Refused.lean` holds small programs that the checker must refuse.
+
+```sh
+lake build OutputCheck
+lake exe output-check rule FILE
+```
+
+The second command says whether FILE has the bytes the proof is about. A plain `lake build` in the repository root builds the proofs too. `martel check` does not.
+
+Not covered:
+- Other arguments.
+- A full disk, closed output, or running out of memory.
+- A file swapped after `output-check` has read it.
+- A processor with Intel's FRED. The proof doesn't rely on the register FRED leaves alone, but nobody has run the files on one.
+- Any other program. This says nothing about `martel` itself or about the installed tools.
 
 ### Check that the code that runs carries its promises
 
