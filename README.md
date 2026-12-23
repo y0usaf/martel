@@ -87,7 +87,7 @@ Programs ignore `SIGPIPE`, as with stock Lean, so a write to a closed pipe fails
 
 `martel` stops with an error and writes no executable when the program it would emit has more than 2,097,152 functions or 67,108,864 instructions in one function; when a call, tail call, closure, thread start or signal handler gives a function fewer arguments than it takes; or when the functions that raise and lower reference counts are not the ones its lowering writes. The rules are in `packages/martel/Martel/Limits.lean`.
 
-Known limit: an object's reference count has 4 bytes. If a thread raises a count of 4,294,967,295 while other threads run, it wraps to zero and that object is never freed. An 8-byte helper would carry into the object's size field and corrupt it, so the helper stays as it is.
+Known limit: an object's reference count has 4 bytes. If a thread raises a count of 4,294,967,295 while other threads run, it wraps to zero and that object is never freed. An 8-byte helper would carry into the object's size field and corrupt it, so the helper stays as it is. Without threads the count wraps too, and there it can free an object that is still in use: `Array.replicate 4294967297 x`, with `x` on the heap, should leave a count of 1. That takes about 32 GiB and we read it from the code, we did not run it. Stock Lean freezes such a count instead; `martel` does not yet.
 
 ### Compare `martel` with the stock Lean compiler on random programs
 
