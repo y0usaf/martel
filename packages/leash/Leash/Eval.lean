@@ -995,7 +995,7 @@ def getSpecialParam (s : ReplState) (name : String) : Option String :=
     | some v => some v
     | none => some (toString s.getoptsIdx)
   | _ =>
-    if name.toList.all Char.isDigit && !name.isEmpty then
+    if name.front.isDigit && name.toList.all Char.isDigit then
       match name.toNat? with
       | some 0 => some s.x.arg0
       | some n => s.posArgs[n - 1]?
@@ -3888,7 +3888,10 @@ where
   which : SPart → String
     | .param n _ _ | .substr n _ | .each (.param n _ _) _ _ _ | .arrElem _ [.lit n] _ _ | .arrKeys _ n | .each (.arrElem _ [.lit n] _ _) _ _ _ => n
     | _ => ""
-  listed (ps : List SPart) : Bool := within (fun _ p => which p == "@") 32 false ps
+  listed (ps : List SPart) : Bool := ps.any fun p => match p with
+    | .lit _ => false
+    | .param n _ [] => n == "@"
+    | p => within (fun _ p => which p == "@") 32 false [p]
   spaced : SPart → SPart
     | .param "*" op arg => .param "@" op arg
     | .substr "*" spec => .substr "@" spec
@@ -3947,7 +3950,7 @@ where
     | '\\' :: c :: rest => ("\\", false) :: (String.singleton c, !inner) :: loose inner rest
     | c :: rest => (String.singleton c, !(if inner then ":<=>[\\~" else "'<>[\\~").contains c) :: loose inner rest
     | [] => []
-  isElse (op : String) : Bool := op == ":-" || op == "-" || op == ":+" || op == "+"
+  isElse (op : String) : Bool := !op.isEmpty && (op == ":-" || op == "-" || op == ":+" || op == "+")
   instead (name : String) (key : Option String) (op : String) : ReplState × Except String String → IO (ReplState × Except String String)
     | (s, r) =>
       if op == ":=" || op == "=" then
@@ -5450,6 +5453,7 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
       let s := if s.x.place.on && (name == "RANDOM" || name == "SRANDOM") then getSpecialParam.roll s else s
       let s ← if s.x.shared && name == "BASHPID" then ownProcess s else pure s
       let valOpt := if s.posArgs.isEmpty && (name == "@" || name == "*") then none else lookupParamVal s name
+      if op.isEmpty && (valOpt.isSome || !s.nounset) then pure (s, .ok (valOpt.getD "")) else
       let missing := if name == "*" && !assigns && s.posArgs == [""] then !paramUseVal op valOpt else if (op == ":=" || (assigns && !(name == "*" && getShellVar s "IFS" == some ""))) && (name == "@" || name == "*") && !quoted then valOpt.isNone else !paramUseVal op valOpt
       if s.nounset && valOpt.isNone && !isNounsetExempt name && !opAllowsUnset op then
         pure (s, .error s!"\x01{name}: unbound variable")
@@ -5642,8 +5646,8 @@ def expandWordFieldsFuel (fuel : Nat) (s : ReplState) (mode : WordMode) (w : SWo
       let bare := fun (which op : String) =>
         if !quoted && op.startsWith ":" && op != ":sub" && ((which == "@" && whole && !(lone && first cur == " ")) || ((which == "@" || which == "*") && !lone)) then (op.drop 1).toString else op
       let p : SPart := match p with
-        | .param name op arg => .param name (bare name op) arg
-        | .arrElem name [.lit idx] op arg => .arrElem name [.lit idx] (bare idx op) arg
+        | .param name op arg => if op.isEmpty then p else .param name (bare name op) arg
+        | .arrElem name [.lit idx] op arg => if op.isEmpty then p else .arrElem name [.lit idx] (bare idx op) arg
         | p => p
       if out.lists && !(p matches .lit _ | .sq _ | .tilde _ | .dq _) then out := { out with told := true }
       match p with
@@ -5783,8 +5787,9 @@ def expandWordsFuel (fuel : Nat) (s : ReplState) (ws : List SWord)
           let plain := match parts with
             | [(t, _)] => t
             | _ => parts.foldl (fun acc (t, _) => acc ++ t) ""
-          let pat := if parts.all (·.2) then []
-            else (parts.foldl (fun acc (t, q) => acc ++ (if q then Leash.ShellGlob.escapeLit t else t)) "").toList
+          let pat := match parts with
+            | [(t, q)] => if q then [] else t.toList
+            | _ => if parts.all (·.2) then [] else (parts.foldl (fun acc (t, q) => acc ++ (if q then Leash.ShellGlob.escapeLit t else t)) "").toList
           let pat := if Leash.ShellGlob.hasGlobMeta pat || Leash.ShellGlob.hasExtOp pat then pat else []
           (plain, pat) :: out) []))) s [] (Leash.ShellBrace.expandBraceWords ws)
 

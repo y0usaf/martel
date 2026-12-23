@@ -252,6 +252,7 @@ def rejoined : SWord → SWord
   | p :: rest => p :: rejoined rest
 
 def expandBraceWord (w : SWord) : List SWord :=
+  if !hasUnquotedBrace w then [w] else
   let words := expandBraceFuel (w.foldl (fun n p => n + match p with | .lit s => s.length | _ => 1) 0 * 4 + 16) w
   let plain := fun (p : SPart) => match p with
     | .tilde _ | .param _ "" [.lit ""] => false
@@ -278,7 +279,7 @@ def expandBraceWords (ws : List SWord) : List SWord :=
 
 theorem expandBraceWord_quoted_noop (s : String) :
     expandBraceWord [.dq [.lit s]] = [[.dq [.lit s]]] := by
-  simp [expandBraceWord, expandBraceFuel, hasUnquotedBrace]
+  simp [expandBraceWord, hasUnquotedBrace]
 
 def flattenLitWords (ws : List SWord) : List String :=
   ws.map (fun w => w.foldl (fun acc p => acc ++ match p with | .lit t => t | _ => "") "")
