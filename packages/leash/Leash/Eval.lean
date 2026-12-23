@@ -3911,6 +3911,11 @@ where
       | _ => false
   next (o : WordFields) : WordFields :=
     if o.edge matches .inside then { done := o.cur :: o.done, lists := o.lists, startsBlank := o.startsBlank, blankField := o.blankField, named := o.named } else o
+  keep (empties : Bool) (o : WordFields) (t : String) : WordFields :=
+    { o with cur := if t.isEmpty && !empties then o.cur else (t, true) :: o.cur, edge := .inside }
+  put (quoted whole apart : Bool) (st : ReplState) (o : WordFields) (t : String) : WordFields :=
+    if t.isEmpty then o else if quoted then keep (whole || apart) o t else if whole then { o with cur := (t, false) :: o.cur }
+    else splitIn ((getShellVar st "IFS").getD " \t\n") o t
   splitIn (ifs : String) (o : WordFields) (t : String) : WordFields :=
     let bare := o.done.isEmpty && o.cur.isEmpty && o.edge matches .fresh
     let o := if bare && [" ", "\t", "\n"].any (t.startsWith ·) then { o with startsBlank := true } else o
@@ -5266,7 +5271,9 @@ def expandPartsFlatFuel (fuel : Nat) (s : ReplState) (ps : List SPart)
     IO (ReplState × Except String String) :=
   match fuel with
   | 0 => do pure (← limitHit s, .error "")
-  | f + 1 => expandPartsFlatM (fun st p => expandPartFlatFuel f st p psRefOpt quoted assigns) s "" ps
+  | f + 1 => match ps with
+    | [p] => expandPartFlatFuel f s p psRefOpt quoted assigns
+    | ps => expandPartsFlatM (fun st p => expandPartFlatFuel f st p psRefOpt quoted assigns) s "" ps
 
 def expandCondPatFuel (fuel : Nat) (s : ReplState) (w : SWord) (esc : String → String)
     (psRefOpt : Option (IO.Ref (List UInt32)) := none) (firstOnly : Bool := false) :
@@ -5594,12 +5601,10 @@ def expandWordFieldsFuel (fuel : Nat) (s : ReplState) (mode : WordMode) (w : SWo
     let quoted := apart || mode matches .quoted
     let whole := mode matches .pieces
     let ifsOf := fun (st : ReplState) => (getShellVar st "IFS").getD " \t\n"
-    let keep := fun (o : WordFields) (t : String) =>
-      { o with cur := if t.isEmpty && !whole && !apart then o.cur else (t, true) :: o.cur, edge := .inside }
+    let keep := assignTarget.keep (whole || apart)
     let split := assignTarget.splitIn
     let next := assignTarget.next
-    let put := fun (st : ReplState) (o : WordFields) (t : String) =>
-      if t.isEmpty then o else if quoted then keep o t else if whole then { o with cur := (t, false) :: o.cur } else split (ifsOf st) o t
+    let put := assignTarget.put quoted whole apart
     let putPieces := fun (st : ReplState) (o : WordFields) (ps : List (String × Bool)) =>
       ps.foldl (fun o x => if x.2 then keep o x.1 else if x.1.isEmpty then o else split (ifsOf st) o x.1) o
     let first := fun (st : ReplState) => String.ofList ((ifsOf st).toList.take 1)
@@ -5785,9 +5790,10 @@ def expandWordsFuel (fuel : Nat) (s : ReplState) (ws : List SWord)
       let steady := fun (p : SPart) => p matches .lit _ | .sq _ | .tilde _ | .dq _
       !(w matches [_]) && w.any (fun p => match p with | .lit t => t.contains '$' | _ => false) && !w.all steady && (w.reverse.takeWhile steady).any (fun p => match p with | .lit t => t.contains '$' | _ => false) &&
         !assignTarget.within (fun _ p => assignTarget.which p == "@" || assignTarget.which p == "*") 32 false w
+    let special := fun (cs : List Char) => if Leash.ShellGlob.hasGlobMeta cs || Leash.ShellGlob.hasExtOp cs then cs else []
     expandWordsM (fun st w => do
+      if let [.lit t] := w then return (st, .ok (if t.isEmpty then [] else [(t, special t.toList)]))
       let (cur, r) ← match w, declared w with
-        | [.lit t], _ => pure (st, .ok (if t.isEmpty then {} else { cur := [(t, false)], edge := .inside }))
         | _, some (name, value) => do
           let (cur, r) ← expandPartsFlatFuel f st value psRefOpt false true
           pure (cur, r.map fun v => { cur := [(if name.isEmpty then v else name ++ "=" ++ v, true)], edge := .inside })
@@ -5807,8 +5813,7 @@ def expandWordsFuel (fuel : Nat) (s : ReplState) (ws : List SWord)
           let pat := match parts with
             | [(t, q)] => if q then [] else t.toList
             | _ => if parts.all (·.2) then [] else (parts.foldl (fun acc (t, q) => acc ++ (if q then Leash.ShellGlob.escapeLit t else t)) "").toList
-          let pat := if Leash.ShellGlob.hasGlobMeta pat || Leash.ShellGlob.hasExtOp pat then pat else []
-          (plain, pat) :: out) []))) s [] (Leash.ShellBrace.expandBraceWords ws)
+          (plain, special pat) :: out) []))) s [] (Leash.ShellBrace.expandBraceWords ws)
 
 def expandHeredocBodyFuel (fuel : Nat) (s : ReplState) (body : String) :
     IO (ReplState × String) :=
