@@ -4506,7 +4506,9 @@ def expandGlobPattern (expanded : IO (ReplState × Except String (List GlobField
   let (s, r) ← expanded
   match r with
   | .error e => pure (s, .error e)
-  | .ok fields => expandWordsM (fun s (plain, pat) => do
+  | .ok fields =>
+    if fields.all (·.2.isEmpty) then pure (s, .ok (fields.map (·.1))) else
+    expandWordsM (fun s (plain, pat) => do
       let pat := if s.noglob then [] else pat
       let found ← if Leash.ShellGlob.hasGlobMeta pat || (s.x.extglob && Leash.ShellGlob.hasExtOp pat) then do
           let (isAbs, rest) := match pat with
@@ -5686,6 +5688,7 @@ def expandWordsFuel (fuel : Nat) (s : ReplState) (ws : List SWord)
             | _ => parts.foldl (fun acc (t, _) => acc ++ t) ""
           let pat := if parts.all (·.2) then []
             else (parts.foldl (fun acc (t, q) => acc ++ (if q then Leash.ShellGlob.escapeLit t else t)) "").toList
+          let pat := if Leash.ShellGlob.hasGlobMeta pat || Leash.ShellGlob.hasExtOp pat then pat else []
           (plain, pat) :: out) []))) s [] (Leash.ShellBrace.expandBraceWords ws)
 
 def expandHeredocBodyFuel (fuel : Nat) (s : ReplState) (body : String) :
