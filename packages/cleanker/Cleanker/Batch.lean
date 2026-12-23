@@ -103,4 +103,25 @@ def saveAll (hands : Hands) (l : Limit) (edits : List Edit) : BaseIO { r : List 
   let cut := cutter l edits
   saveEach hands cut.1 ⟨[], cut.2.all⟩
 
+def EachBatch (h : Hands) : List (List Edit) → Moment → List (Job × Outcome) → Moment → Prop
+  | [], s, out, e => out = [] ∧ e = s
+  | b :: rest, s, out, e => ∃ r m more, saveBatch saver h b s = .mk r m ∧ out = r.1 ++ more ∧ EachBatch h rest m more e
+
+theorem saveEach_keeps_each_outcome (h : Hands) {all : List Edit} (batches : List (List Edit)) : ∀ done s,
+    ∃ more, (saveEach h (all := all) batches done s).val.1 = done.1 ++ more ∧ EachBatch h batches s more (saveEach h (all := all) batches done s).state := by
+  induction batches with
+  | nil => exact fun done _ => ⟨[], (List.append_nil _).symm, rfl, rfl⟩
+  | cons b rest ih =>
+    intro done s
+    obtain ⟨more, same, did⟩ := ih ⟨done.1 ++ (saveBatch saver h b s).val.1, by
+      rw [List.map_append, (saveBatch saver h b s).val.2, List.append_assoc]; exact done.2⟩ (saveBatch saver h b s).state
+    exact ⟨_, same.trans (List.append_assoc _ _ _), _, _, more, rfl, rfl, did⟩
+
+theorem saveAll_reports_every_batch (h : Hands) (l : Limit) (edits : List Edit) (s : Moment) :
+    EachBatch h (cutter l edits).1 s (saveAll h l edits s).val.1 (saveAll h l edits s).state := by
+  obtain ⟨more, same, did⟩ := saveEach_keeps_each_outcome h (cutter l edits).1 ⟨[], (cutter l edits).2.all⟩ s
+  have same : (saveAll h l edits s).val.1 = more := same
+  rw [same]
+  exact did
+
 end Cleanker.Save
