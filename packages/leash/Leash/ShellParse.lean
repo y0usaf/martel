@@ -1906,11 +1906,12 @@ def peekLeadingFd (st : PSt) : Option (Nat × PSt) :=
 
 def parseRedirAt (st : PSt) : Except SynErr (Option (SRedir × PSt)) := do
   let st := pSkipHwsComment st
-  if let some (p, s) := named st then return (← plain s).map fun (r, s') => ({ r with into := some p }, s')
-  plain st
+  match if pPeek st == some '{' then named st else none with
+  | none => plain st
+  | some (p, s) => return (← plain s).map fun (r, s') => ({ r with into := some p }, s')
 where
   named (st : PSt) : Option (SPart × PSt) :=
-    if pPeek st != some '{' || !(pPeekAt st 1).any isIdentStart then none
+    if !(pPeekAt st 1).any isIdentStart then none
     else
       let s1 := scanIdentEnd (pAdv st 2)
       let name := pSlice s1 (st.pos + 1) s1.pos
@@ -1922,7 +1923,11 @@ where
           if idx.isEmpty || idx.any (fun | .lit t => t.any (fun c => c == ' ' || c == '\t') | _ => false) then none
           else ends (.arrElem name idx "" []) s2
         | .error _ => none
-  copied (known : Nat → SRedirOp) (out : Bool) (w : SWord) (dash : Bool) : SRedirOp × SWord :=
+  @[inline] dashed (w : SWord) : Bool :=
+    match w.getLast? with
+    | some (.lit t) => t.endsWith "-"
+    | _ => false
+  @[inline] copied (known : Nat → SRedirOp) (out : Bool) (w : SWord) (dash : Bool) : SRedirOp × SWord :=
     match dash, w.getLast?, w with
     | true, some (.lit t), _ => (.dup out true, w.dropLast ++ (if t == "-" then [] else [.lit (t.dropEnd 1).toString]))
     | _, _, [.lit t] =>
@@ -1954,7 +1959,7 @@ where
       let s1 := pSkipHws (pAdv s0 2)
       if pPeek s1 == some '-' then return some ({ fd := fdOpt.getD 0, op := .closeFd, target := [] }, pAdv s1)
       let (w, s2) ← readSWord s1
-      let (op, target) := copied .dupIn false w (pSlice s2 (s2.pos - 1) s2.pos == "-")
+      let (op, target) := copied .dupIn false w (dashed w && pSlice s2 (s2.pos - 1) s2.pos == "-")
       return some ({ fd := fdOpt.getD 0, op, target }, s2)
     else if pPeekAt s0 1 == some '>' then
       let s1 := pSkipHws (pAdv s0 2)
@@ -1974,7 +1979,7 @@ where
       let s1 := pSkipHws (pAdv s0 2)
       if pPeek s1 == some '-' then return some ({ fd := fdOpt.getD 1, op := .closeFd, target := [] }, pAdv s1)
       let (w, s2) ← readSWord s1
-      let (op, target) := copied .dupOut true w (pSlice s2 (s2.pos - 1) s2.pos == "-")
+      let (op, target) := copied .dupOut true w (dashed w && pSlice s2 (s2.pos - 1) s2.pos == "-")
       return some ({ fd := fdOpt.getD 1, op, target }, s2)
     else if pPeekAt s0 1 == some '|' then
       let s1 := pSkipHws (pAdv s0 2)
