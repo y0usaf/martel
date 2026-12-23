@@ -979,7 +979,7 @@ def getSpecialParam (s : ReplState) (name : String) : Option String :=
   | "$" => some (toString s.pid)
   | "BASHPID" => some (toString (if s.x.jobPid == 0 then s.pid else s.x.jobPid))
   | "PPID" => some (toString s.ppid)
-  | "0" => some s.x.arg0
+  | "0" => some s.x.place.arg0
   | "-" => some (optFlagsStr s)
   | "!" => some (match s.lastBgPid with | some p => toString p | none => "")
   | "OPTIND" =>
@@ -989,7 +989,7 @@ def getSpecialParam (s : ReplState) (name : String) : Option String :=
   | _ =>
     if name.toList.all Char.isDigit && !name.isEmpty then
       match name.toNat? with
-      | some 0 => some s.x.arg0
+      | some 0 => some s.x.place.arg0
       | some n => s.posArgs[n - 1]?
       | none => none
     else
@@ -5184,7 +5184,7 @@ def applyPatOp (expandPart : ReplState → SPart → IO (ReplState × Except Str
       let last := fun (path : String) => (path.splitOn "/").getLastD ""
       let octal := ((c :: rest).take 3).takeWhile Leash.ShellParse.isOctalDigit
       let fixed := [('a', "\x07"), ('e', "\x1b"), ('n', "\n"), ('r', "\r"), ('\\', "\\"), ('"', "\""), ('[', ""), (']', ""),
-        ('!', "1"), ('#', "1"), ('v', "5.3"), ('V', "5.3"), ('s', last s.x.arg0)]
+        ('!', "1"), ('#', "1"), ('v', "5.3"), ('V', "5.3"), ('s', last s.x.place.arg0)]
       let clocks := [('d', "%a %b %d"), ('t', "%H:%M:%S"), ('T', "%I:%M:%S"), ('@', "%I:%M %p"), ('A', "%H:%M")]
       if let some text := fixed.lookup c then return text ++ (← prompt f rest)
       if let some format := clocks.lookup c then return (← time format) ++ (← prompt f rest)

@@ -58,6 +58,7 @@ structure Place where
   euid : Nat := 0
   host : String := ""
   exe : String := ""
+  arg0 : String := "leash"
 
 structure ShellExt where
   assocs : List (String × AssocArr) := []
@@ -79,7 +80,6 @@ structure ShellExt where
   direct : Nat := 0
   quitOff : Bool := false
   openJobs : Bool := false
-  arg0 : String := "leash"
   allexport : Bool := false
   noclobber : Bool := false
   startUmask : Nat := 18
@@ -591,10 +591,10 @@ def getArray (s : ReplState) (name0 : String) : Option SparseArray :=
       some (sparseFromList (s.x.callNames ++ (if s.x.inputFlag.isEmpty then ["main"] else [])))
     else if name == "BASH_SOURCE" || name == "BASH_LINENO" then
       let main := s.x.inputFlag.isEmpty
-      let known := fun (file : String) => if !file.isEmpty then file else s.x.arg0
+      let known := fun (file : String) => if !file.isEmpty then file else s.x.place.arg0
       let frames := if s.x.place.on then s.x.place.calls else s.x.callNames.map (fun _ => (0, ""))
       if frames.isEmpty && !main then none
-      else some (sparseFromList (if name == "BASH_SOURCE" then frames.map (known ·.2) ++ (if main then [s.x.arg0] else [])
+      else some (sparseFromList (if name == "BASH_SOURCE" then frames.map (known ·.2) ++ (if main then [s.x.place.arg0] else [])
         else frames.map (toString ·.1) ++ (if main then ["0"] else [])))
     else if name == "BASH_VERSINFO" then some (sparseFromList ["5", "3", "20", "1", "release", "x86_64-pc-linux-gnu"])
     else none
