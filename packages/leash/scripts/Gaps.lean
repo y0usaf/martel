@@ -147,7 +147,6 @@ unproven Leash.Eval.evalForLoopM
 unproven Leash.Eval.evalGen
 unproven Leash.Eval.evalGrep
 unproven Leash.Eval.evalGrepFast
-unproven Leash.Eval.evalHeadFast
 unproven Leash.Eval.evalIfPosixM
 unproven Leash.Eval.evalInput
 unproven Leash.Eval.evalInputBody

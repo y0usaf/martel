@@ -1,5 +1,6 @@
 import Cleanker.Proofs
 import Cleanker.Sweep
+import Cleanker.Main
 
 #print axioms Cleanker.Proofs.baseChars_path
 #print axioms Cleanker.Proofs.readme_allowed
@@ -120,3 +121,16 @@ import Cleanker.Sweep
 #print axioms Cleanker.Kernel.hands_name_each_file_apart
 #print axioms Cleanker.Kernel.hands_let_go_of_each_held_folder
 #print axioms Cleanker.Kernel.closed_touches_nothing_and_says_why
+#print axioms Cleanker.Sweep.does_answers_from_the_calls
+#print axioms Cleanker.Sweep.removeFile_says_what_happened
+#print axioms Cleanker.Sweep.a_removal_is_ok_only_if_unlinkat_was
+#print axioms Cleanker.Kernel.hands_enter_the_folder_asked
+#print axioms Cleanker.Kernel.hands_name_each_file_after_the_run
+#print axioms Cleanker.Kernel.watch_answers_from_openat
+#print axioms Cleanker.Kernel.unwatchUse_answers_from_close
+#print axioms Cleanker.Save.enterAll_keeps_each_answer
+#print axioms Cleanker.Save.saveBatch_reports_what_the_calls_said
+#print axioms Cleanker.Save.saveEach_keeps_each_outcome
+#print axioms Cleanker.Save.saveAll_reports_every_batch
+#print axioms Cleanker.Main.lookIn_believes_test
+#print axioms Cleanker.Main.tool_names_a_missing_test

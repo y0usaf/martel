@@ -155,7 +155,7 @@ Differences the random words do not reach:
 - **Text of a function and of `$BASH_COMMAND`:** Bash prints functions and commands laid out afresh, `leash` as they were written. In a `DEBUG` trap, `for ((...))` gives the whole loop instead of its three parts.
 - **`set -u`:** `${#z[@]}` after `declare -a z` is an error in Bash and 0 in `leash`.
 - **`set -e` with an `ERR` trap:** when `eval` ends the script, the trap runs twice.
-- **Programs that are missing from `PATH`:** `ls`, `cat`, `head`, `tail`, `wc`, `grep`, `find`, `stat`, `env` and `expr` still work in their built-in form, where Bash reports 127.
+- **Programs that are missing from `PATH`:** `ls`, `cat`, `tail`, `wc`, `grep`, `find`, `stat`, `env` and `expr` still work in their built-in form, where Bash reports 127.
 - **`wc` on a here-string or here-document:** the columns are narrower, as for a file.
 - **Signals ignored when the shell starts:** `leash` can still trap them, and `trap` does not list them.
 - **`set -x`:** no lines for `for`, `case`, `[[ ]]`, `(( ))`, arrays and assignments before a command, and one `+` at every depth.
@@ -203,7 +203,7 @@ What it does not promise:
 - In HTML, Python and TSX some cuts are found by other means, and nothing proves that those cuts stay out of strings. In HTML one kind does not: a CSS comment in a `<style>` written inside a JavaScript string is cut (`html_can_cut_inside_a_script_string`). A Python docstring is itself a string that is cut on purpose. Protected text that no cut touches is kept byte for byte there too.
 - In HTML, protected text inside `<script>` and `<style>` means the strings of JavaScript and CSS. Text in `<pre>` or `<textarea>`, and text between JSX tags, does not count as protected.
 - A comment on the opening line of a heredoc (`cat <<E # c`) is not removed: everything from `<<` to the end marker counts as protected text.
-- `--strip-tests`, Markdown removal and formatters are not covered. `--format` runs a formatter on the file after the save, outside the saver: the promise ends before it. A formatter that fails is named with its file and the program exits 1; a formatter that is not found is skipped.
+- `--strip-tests`, Markdown removal and formatters are not covered. `--format` runs a formatter on the file after the save, outside the saver: the promise ends before it. A formatter that fails is named with its file and the program exits 1. So is the `test` command, which checks that a formatter found on PATH can be run, when it is not on PATH itself. A formatter that is not found is skipped.
 - It is assumed that Linux and the disk do what they report, and that nobody changes the file between the last check and the rename.
 
 ### What Leash's arithmetic promises
@@ -279,6 +279,28 @@ The functions are in `Leash/Redirect.lean`: `openOne`, `openAll`, `run`, `writeA
 - `<`, `<>`, here-documents and descriptors above 2. `3> f` goes through the same functions, but the rules treat it as output.
 - The status when a target cannot be expanded, as in `> ${x?gone}` or `> $((1/0))`. It is not always 1, and `run` leaves it out by name (`excused`).
 - The status of a failed write for `command`, `complete`, `help`, `jobs`, `kill`, `popd` and `pushd` (0, as in Bash) and `env`, `expr`, `grep` and `ls` (their own numbers).
+
+### Check one exact executable
+
+`OutputCheck/` follows three small executables built by `martel` one machine instruction at a time: `true`, `line` and `rule`. For each of them this holds:
+
+> This exact file, run with these exact arguments, is proven to make exactly these system calls and exit 0, provided the processor and Linux behave as the proof assumes.
+
+The files' bytes are part of the theorems `tiny_runs`, `line_runs` and `rule_runs`. Each covers one run, with the program started under the name `p`: `rule` with the one argument `ab`, the other two with none. What the proof assumes of the processor and Linux is in `OutputCheck/Sem.lean`: the meaning of each instruction, and `World.Linux`. `OutputCheck/Refused.lean` holds small programs that the checker must refuse.
+
+```sh
+lake build OutputCheck
+lake exe output-check rule FILE
+```
+
+The second command says whether FILE has the bytes the proof is about. A plain `lake build` in the repository root builds the proofs too. `martel check` does not.
+
+Not covered:
+- Other arguments.
+- A full disk, closed output, or running out of memory.
+- A file swapped after `output-check` has read it.
+- A processor with Intel's FRED. The proof doesn't rely on the register FRED leaves alone, but nobody has run the files on one.
+- Any other program. This says nothing about `martel` itself or about the installed tools.
 
 ### Check that the code that runs carries its promises
 

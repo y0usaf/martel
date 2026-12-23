@@ -388,6 +388,39 @@ theorem bind_ok {α β : Type} {x : IO α} {f : α → IO β} {s m : Moment} {a 
   rw [g]
   simp only [EST.bind, h]
 
+theorem bind_error {α β : Type} {x : IO α} {f : α → IO β} {s m : Moment} {why : IO.Error}
+    (h : x s = .error why m) : (x >>= f) s = .error why m := by
+  have g : x >>= f = EST.bind x f := rfl
+  rw [g]
+  simp only [EST.bind, h]
+
+theorem lift_ok {α : Type} {x : BaseIO α} {s m : Moment} {a : α} (h : x s = .mk a m) : (liftM x : IO α) s = .ok a m := by
+  have g : (liftM x : IO α) = fun s => match x s with | .mk a m => EST.Out.ok a m := rfl
+  rw [g]
+  simp only [h]
+
+def WatchesTheFolder (k : Kit) (h : Home) (x : IO (Except Nat Unit)) : Prop :=
+  ∀ s no a dir b fd c, onWatch k h.drive (fun _ => pure (0 : USize)) s = .ok (.error no) a → folderOf k h a = .ok dir b → openPath k dir "." 0o2200000 b = .ok fd c →
+    (failed fd = true → x s = .ok (.error (errno fd)) c) ∧
+    (failed fd = false → ∀ e, (k.watches.modify ((h.drive, fd) :: ·) : BaseIO Unit) c = .mk () e → x s = .ok (.ok ()) e)
+
+theorem watch_answers_from_openat (k : Kit) (h : Home) : WatchesTheFolder k h (watch k h) := by
+  intro s no a dir b fd c seen folder did
+  have start : watch k h s = (if failed fd then pure (.error (errno fd)) else do
+      k.watches.modify ((h.drive, fd) :: ·)
+      pure (.ok ()) : IO (Except Nat Unit)) c := (bind_ok seen).trans ((bind_ok folder).trans (bind_ok did))
+  constructor
+  · intro bad
+    exact start.trans (by rw [ite_eq_left bad]; rfl)
+  · intro good e kept
+    exact start.trans (by rw [ite_eq_right (by simp [good])]; exact bind_ok (lift_ok kept))
+
+def ClosesTheWatch (k : Kit) (v : Nat) (fd : USize) (x : IO USize) : Prop :=
+  ∀ s a r e, (k.watches.modify (·.filter (·.1 ≠ v)) : BaseIO Unit) s = .mk () a → (Posix.syscall6 3 fd 0 0 0 0 0 : BaseIO USize) a = .mk r e → x s = .ok r e
+
+theorem unwatchUse_answers_from_close (k : Kit) (v : Nat) (fd : USize) : ClosesTheWatch k v fd (unwatchUse k v fd) :=
+  fun _ _ _ _ kept shut => (bind_ok (lift_ok kept)).trans (lift_ok shut)
+
 theorem watch_skips_a_watched_drive (k : Kit) (h : Home) (s : Moment) (m : Moment)
     (watched : onWatch k h.drive (fun _ => pure (0 : USize)) s = .ok (.ok ()) m) :
     watch k h s = .ok (.ok ()) m := by
@@ -662,11 +695,6 @@ def hands (k : Kit) : Hands where
   call := fun c => guarded k (.error 5) (perform k c)
   letGo := letGo k
 
-theorem mk_then {α β : Type} {x : BaseIO α} {f : α → BaseIO β} {s m : Moment} {a : α} (h : x s = .mk a m) : (x >>= f) s = f a m := by
-  have g : x >>= f = ST.bind x f := rfl
-  rw [g]
-  simp only [ST.bind, h]
-
 def RefusesOnceBroken (k : Kit) (h : Hands) : Prop :=
   ∀ s m, (k.broken.get : BaseIO Bool) s = .mk true m → ∀ c, h.call c s = .mk (.error 5) m
 
@@ -685,6 +713,41 @@ theorem hands_answer_from_the_kernel (k : Kit) : AnswersFromTheKernel k (hands k
   rcases ((guarded_only k (.error 5) (perform k c) s r e).1 did).2 with ⟨_, n, g, _⟩ | ⟨n, g, all⟩
   · rw [whole] at g; cases g
   · rw [whole] at g; cases g; exact all
+
+def EntersTheFolder (k : Kit) (h : Hands) : Prop :=
+  ∀ folder s last m, (k.last.get : BaseIO (String × Home)) s = .mk last m →
+    (last.1 = folder → h.enter folder s = .mk (.ok last.2) m) ∧
+    (last.1 ≠ folder → (∀ n, (k.broken.get : BaseIO Bool) m = .mk true n → h.enter folder s = .mk (.error 5) n) ∧
+      ∀ n, (k.broken.get : BaseIO Bool) m = .mk false n → (∀ r e, openFolder k folder n = .ok r e → h.enter folder s = .mk r e) ∧
+        ∀ why o e, openFolder k folder n = .error why o → (k.broken.set true : BaseIO Unit) o = .mk () e → h.enter folder s = .mk (.error 5) e)
+
+theorem guarded_ok {α : Type} {k : Kit} {no r : α} {x : IO α} {s m e : Moment} (whole : (k.broken.get : BaseIO Bool) s = .mk false m)
+    (h : x m = .ok r e) : guarded k no x s = .mk r e :=
+  (mk_then whole).trans (by
+    rw [ite_eq_right (by decide)]
+    exact mk_then (show x.toBaseIO m = .mk (.ok r) e by unfold EIO.toBaseIO; rw [h]))
+
+theorem guarded_error {α : Type} {k : Kit} {no : α} {x : IO α} {s m n e : Moment} {why : IO.Error} (whole : (k.broken.get : BaseIO Bool) s = .mk false m)
+    (h : x m = .error why n) (marked : (k.broken.set true : BaseIO Unit) n = .mk () e) : guarded k no x s = .mk no e :=
+  (mk_then whole).trans (by
+    rw [ite_eq_right (by decide)]
+    exact (mk_then (show x.toBaseIO m = .mk (.error why) n by unfold EIO.toBaseIO; rw [h])).trans (mk_then marked))
+
+theorem hands_enter_the_folder_asked (k : Kit) : EntersTheFolder k (hands k) := by
+  intro folder s last m seen
+  have start : (hands k).enter folder s = (if last.1 = folder then pure (.ok last.2) else guarded k (.error 5) (openFolder k folder) : BaseIO _) m := mk_then seen
+  constructor
+  · intro same
+    rw [start, ite_eq_left same]
+    rfl
+  · intro other
+    rw [start, ite_eq_right other]
+    exact ⟨fun _ broken => (mk_then broken).trans (by rw [ite_eq_left rfl]; rfl), fun _ whole => ⟨fun _ _ => guarded_ok whole, fun _ _ _ => guarded_error whole⟩⟩
+
+def NamesFromTheRun (k : Kit) (h : Hands) : Prop :=
+  ∀ s n e, (k.count.modifyGet fun n => (n, n + 1) : BaseIO Nat) s = .mk n e → h.fresh s = .mk (named k.run n) e
+
+theorem hands_name_each_file_after_the_run (k : Kit) : NamesFromTheRun k (hands k) := fun _ _ _ took => mk_then took
 
 def NamesApart (k : Kit) (h : Hands) : Prop :=
   ∀ s t a d e, h.fresh s = .mk a d → h.fresh t = .mk a e →
