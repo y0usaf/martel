@@ -1,5 +1,6 @@
 import Martel
-import Martel.Semantics.Allocation
+import Martel.Semantics.Calls.Runs
+import Martel.Semantics.Calls.Words
 
 namespace Martel.SemanticsRun
 
@@ -305,6 +306,46 @@ def load (lm : Martel.LeanIr.LoweredModule) (args env : List String) (stackBytes
     launch := { memory, main := lm.mainId, args := #[args.length.toUInt64, (sp + 8).toUInt64, (sp + 8 * (args.length + 2)).toUInt64], stackTop := sp }
     names := lm.names }
 
+theorem kept_emitted (funcs : Array IrFunc) (order : Array Nat) :
+    (funcs.mapIdx fun i f => if arrGetD (order.foldl (fun out i => aset out i true) (arrReplicate funcs.size false)) i false then f else {}) =
+      onlyEmitted funcs order := by
+  have step : ∀ (l : List Nat) (kept : Array Bool) (out : Array IrFunc), kept.size = funcs.size → out.size = funcs.size →
+      (∀ i, i < funcs.size → arrGetD out i {} = if arrGetD kept i false then arrGetD funcs i {} else {}) →
+      (l.foldl (fun out i => arrSet out i (arrGetD funcs i {})) out).size = funcs.size ∧ ∀ i, i < funcs.size →
+        arrGetD (l.foldl (fun out i => arrSet out i (arrGetD funcs i {})) out) i {} =
+          if arrGetD (l.foldl (fun out i => aset out i true) kept) i false then arrGetD funcs i {} else {} := by
+    intro l
+    induction l with
+    | nil => exact fun _ _ _ size same => ⟨size, same⟩
+    | cons j _ ih =>
+      intro kept out few size same
+      refine ih (aset kept j true) (arrSet out j (arrGetD funcs j {})) (by unfold aset; split <;> simp [few]) (by unfold arrSet; split <;> simp [size]) fun i hi => ?_
+      have put : ∀ {α : Type} (xs : Array α) (x d : α), arrGetD (aset xs j x) i d = if j = i ∧ j < xs.size then x else arrGetD xs i d := by
+        intro α xs x d; unfold arrGetD aset; grind
+      rw [show arrSet out j (arrGetD funcs j {}) = aset out j (arrGetD funcs j {}) from rfl, put, put, few, size]
+      by_cases e : j = i
+      · subst e; simp [hi]
+      · simp only [e, false_and, ite_false]; exact same i hi
+  obtain ⟨size, same⟩ := step order.toList (arrReplicate funcs.size false) (arrReplicate funcs.size {}) (by simp [arrReplicate])
+    (by simp [arrReplicate]) fun i hi => by simp [arrGetD, arrReplicate, hi]
+  rw [Array.foldl_toList, Array.foldl_toList] at same
+  rw [Array.foldl_toList] at size
+  refine Array.ext (by simpa [onlyEmitted] using size.symm) fun i hi hi' => ?_
+  have hi : i < funcs.size := by simpa using hi
+  have get : ∀ (xs : Array IrFunc) (h : i < xs.size), xs[i] = arrGetD xs i {} := fun xs h => (dite_eq_left h).symm
+  rw [Array.getElem_mapIdx, get _ hi', get _ hi]
+  exact (same i hi).symm
+
+theorem loaded_as_emitted {lm : Martel.LeanIr.LoweredModule} {args env : List String} {stackBytes : Nat} {l : Loaded}
+    (h : load lm args env stackBytes = .ok l) :
+    (∃ out, Martel.Emit.emitProgram lm.funcs lm.order lm.nRt lm.mainId 3 l.placement.program.rc lm.rodata lm.bssLen lm.mainStack lm.names = .ok out) ∧
+      l.placement.program.funcs = onlyEmitted lm.funcs lm.order ∧ l.placement.program.labels = l.placement.program.funcs.map labelTable := by
+  unfold load at h
+  dsimp only at h
+  cases accepted : Martel.Emit.emitProgram lm.funcs lm.order lm.nRt lm.mainId 3 (some lm.rtStubsVal) lm.rodata lm.bssLen lm.mainStack lm.names with
+  | error e => rw [accepted] at h; cases h
+  | ok out => rw [accepted] at h; cases h; exact ⟨⟨out, accepted⟩, kept_emitted lm.funcs lm.order, rfl⟩
+
 def mixWord (seed i : Nat) : Word :=
   let x : Word := (seed * 1000003 + i + 1).toUInt64 * 0x9e3779b97f4a7c15
   let x := (x ^^^ (x >>> 30)) * 0xbf58476d1ce4e5b9
@@ -394,9 +435,38 @@ def replay {R : Type} (l : Loaded) (files : RegFiles R) (choices : Array Choice)
     | _ => return describe l s
   return describe l s
 
+def tabled (p : Program) (code : Code) : Code :=
+  let entries := (Array.range p.funcs.size).map fun f => code.entry f.toUInt32
+  let sites := p.funcs.mapIdx fun f func => (Array.range func.insts.size).map fun pc => code.site f.toUInt32 pc
+  { code with entry := fun f => arrGetD entries f.toNat [], site := fun f pc => arrGetD (arrGetD sites f.toNat #[]) pc none }
+
+def runSystem {S : Type} (sys : System S) (choices : Array Choice) (kernel : Kernel) (limit : Nat) : RunResult × Option S := Id.run do
+  let nth (i : Nat) : Choice := arrGetD choices (i % choices.size) default
+  let mut k := kernel
+  let mut state := sys.start (nth 0)
+  let mut last : Option S := none
+  for i in [0:limit] do
+    match state with
+    | .next s =>
+      last := some s
+      state := sys.step (nth i) s
+    | .halt o => return ({ ending := .outcome o, kernel := k, steps := i }, last)
+    | .impossible => return ({ ending := .impossible, kernel := k, steps := i }, last)
+    | .wait request s =>
+      let (reply, k') := k.answer (sys.memory s) request
+      k := k'
+      if let some n := k.unsupported then return ({ ending := .unsupported n, kernel := k, steps := i }, last)
+      state := sys.resume (nth (i + 3)) s request reply
+  return ({ ending := .running, kernel := k, steps := limit }, last)
+
+def machineOf (l : Loaded) (code : Code) (words : ReturnWords := placeWords) : System Mach :=
+  machine l.placement.program (tabled l.placement.program code) words l.launch
+
 structure Options where
   lir : String := ""
   allocated : Bool := false
+  machine : Bool := false
+  meaning : Bool := false
   seed : Nat := 1
   limit : Nat := 2000000000
   mapLimit : Nat := 0x1000000000
@@ -410,6 +480,8 @@ structure Options where
 
 def parseOptions (o : Options) : List String → Except String Options
   | "--allocated" :: r => parseOptions { o with allocated := true } r
+  | "--machine" :: r => parseOptions { o with machine := true } r
+  | "--meaning" :: r => parseOptions { o with meaning := true } r
   | "--auto-hooks" :: r => parseOptions { o with hooks := true } r
   | "--no-opt" :: r => parseOptions { o with optimize := false } r
   | "--no-avx512" :: r => parseOptions { o with avx512 := false } r
@@ -446,7 +518,14 @@ def execute (o : Options) : IO UInt32 := do
   let go {R : Type} (files : RegFiles R) : RunResult × (Unit → String) :=
     let r := runWith l files choices kernel o.limit
     (r, fun _ => replay l files choices kernel r.steps)
-  let (r, place) := if o.allocated then go (locatedFiles l.placement) else go (virtualFiles l.placement.program)
+  let (r, place) := if o.machine then
+      let (r, last) := runSystem (machineOf l (assemble l.placement.program l.placement.allocations entryOps (siteOps l.placement.program.rc)))
+        choices kernel o.limit
+      (r, fun _ => s!"{repr (last.map (·.place))}")
+    else if o.meaning then
+      let (r, last) := runSystem (meaning 8 l.placement.program l.launch) choices kernel o.limit
+      (r, fun _ => ((last.map (describe l)).getD "at launch"))
+    else if o.allocated then go (locatedFiles l.placement) else go (virtualFiles l.placement.program)
   (← IO.getStdout).write r.kernel.stdout
   (← IO.getStdout).flush
   (← IO.getStderr).write r.kernel.stderr
@@ -769,14 +848,644 @@ def selfTest (dir : String) (lirs : List String) : IO UInt32 := do
   IO.println (if ok then "semantics self-test passed" else "SEMANTICS SELF-TEST FAILED")
   return if ok then 0 else 1
 
+structure Bytes where
+  code : Array UInt8
+  fixups : Array (Nat × Nat × UInt32 × Nat)
+  labels : Array (Option Nat)
+  deriving BEq
+
+def kindNumber : Martel.X86.FixKind → Nat
+  | .rt => 0
+  | .func => 1
+  | .ro => 2
+  | .bss => 3
+
+def bytesOf {α : Type} (m : Martel.X86.AsmM α) : Except String (α × Bytes) :=
+  match m.run (Martel.X86.Asm.new Martel.Emit.rtLabelCount 1) with
+  | .ok x a => .ok (x, { code := a.code.data, fixups := a.fixups.map fun f => (f.pos, kindNumber f.kind, f.val, f.trail), labels := a.rtLabels })
+  | .error e _ => .error e
+
+def opBytes (ops : List Op) : Except String Bytes := (bytesOf (emitOps ops)).map (·.2)
+
+structure EmitTally where
+  functions : Nat := 0
+  sites : Nat := 0
+  asStated : Nat := 0
+  sharedReturn : Nat := 0
+  heldInRegister : Nat := 0
+  biggestFrame : Nat := 0
+  wrong : Array String := #[]
+
+def checkEmitted (p : Program) (t : EmitTally) (name : String) (func : IrFunc) : EmitTally := Id.run do
+  let a := allocate p.rc func
+  let needsFp := a.needsFp func
+  let fail (t : EmitTally) (what : String) : EmitTally := { t with wrong := t.wrong.push s!"{name}: {what}" }
+  let mut t := { t with functions := t.functions + 1, biggestFrame := max t.biggestFrame a.frameBytes }
+  if !callable func then return fail t "not callable"
+  if a.frameBytes + 8 * a.usedCalleeGprs.size + 240 > func.stackBytes.toNat + 128 * func.nVRegs + 400 then t := fail t "frame exceeds its room"
+  let places := paramPlaces func a
+  let entry := opBytes (entryOps func a)
+  match entry, bytesOf (Martel.Emit.emitFuncPass { func with insts := #[] } a p.rc needsFp places.registers places.stack 0) with
+  | .ok want, .ok (_, got) => if want != got then t := fail t "entry differs"
+  | _, _ => t := fail t "entry not emitted"
+  match entry, bytesOf (Martel.Emit.emitIrFunc 0 name func p.rc 0) with
+  | .ok want, .ok (_, got) => if got.code.extract 0 want.code.size != want.code then t := fail t "entry differs in the whole function"
+  | _, _ => t := fail t "function not emitted"
+  let mut pc := 0
+  let mut held := Martel.Emit.noSpill
+  let mut shared : Option (Nat × Nat) := none
+  for _ in [0:func.insts.size] do
+    if pc < func.insts.size then
+      let emitted (held : Int) (shared : Option (Nat × Nat)) :=
+        bytesOf (Martel.Emit.emitOneInst func a p.rc needsFp pc held shared 0)
+      if let some (ops, next) := siteOps p.rc func a pc then
+        t := { t with sites := t.sites + 1 }
+        match opBytes ops, emitted Martel.Emit.noSpill none, emitted held none, emitted held shared with
+        | .ok want, .ok ((alone, _), got), .ok (_, inPlace), .ok (_, real) =>
+          if want != got || alone != next then t := fail t s!"site {pc} differs"
+          else if inPlace != want then t := { t with heldInRegister := t.heldInRegister + 1 }
+          else if real != want then t := { t with sharedReturn := t.sharedReturn + 1 }
+          else t := { t with asStated := t.asStated + 1 }
+        | _, _, _, _ => t := fail t s!"site {pc} not emitted"
+      match emitted held shared with
+      | .ok ((next, held', shared', _), _) =>
+        pc := next
+        held := held'
+        if shared.isNone then shared := shared'
+      | .error e => return fail t e
+  return t
+
+def EmitTally.describe (t : EmitTally) : String :=
+  s!"{t.functions} functions, {t.sites} call, return and constant sites; {t.asStated} emitted as stated, {t.heldInRegister} reuse register 0, {t.sharedReturn} jump to a shared return, {t.wrong.size} wrong; largest frame {t.biggestFrame}"
+
+structure ArgumentTally where
+  direct : Nat := 0
+  directShort : Nat := 0
+  indirect : Nat := 0
+  closures : Nat := 0
+  closuresShort : Nat := 0
+  otherAddresses : Nat := 0
+  widestAddressed : Nat := 0
+
+def closureArity (func : IrFunc) (address : VReg) : Option Nat :=
+  (func.insts.findSome? fun
+    | .store .i64 addr v => if v == address && addr.index.isNone && addr.disp == 8 then some addr.base else none
+    | _ => none).bind fun closure =>
+  func.insts.findSome? fun
+    | .storeImm .u8 base index _ disp arity => if base == closure && index.isNone && disp == 6 then some arity.bits.toNat else none
+    | _ => none
+
+def countArguments (p : Program) : ArgumentTally :=
+  let params (f : FnId) := (p.func f).params.size
+  p.funcs.foldl (fun t func => func.insts.foldl (fun t inst => match inst with
+    | .call _ _ target _ len =>
+      let given := (unpackCtorArgs p.rc target (arrReplicate (len.toNat + if isRcCall p.rc inst then 1 else 0) 0)).size
+      { t with direct := t.direct + 1, directShort := t.directShort + if given < params target then 1 else 0 }
+    | .tailCall target _ len =>
+      { t with direct := t.direct + 1, directShort := t.directShort + if len.toNat < params target then 1 else 0 }
+    | .indirectCall .. => { t with indirect := t.indirect + 1 }
+    | .leaFunc address target =>
+      let t := { t with widestAddressed := max t.widestAddressed (params target) }
+      match closureArity func address with
+      | some arity => { t with closures := t.closures + 1, closuresShort := t.closuresShort + if arity < params target then 1 else 0 }
+      | none => { t with otherAddresses := t.otherAddresses + 1 }
+    | _ => t) t) {}
+
+theorem accepted_none_short {p : Program} (enough : EnoughArguments p.funcs p.rc) : (countArguments p).directShort = 0 := by
+  unfold countArguments
+  refine Array.foldl_induction (motive := fun _ (t : ArgumentTally) => t.directShort = 0) rfl fun i t h => ?_
+  refine Array.foldl_induction (motive := fun _ (t : ArgumentTally) => t.directShort = 0) h fun pc t h => ?_
+  have given := enough i i.2 pc pc.2
+  unfold argumentCounts at given
+  rw [show arrGetD p.funcs[i.1].insts pc.1 .fence = p.funcs[i].insts[pc] by simp [arrGetD]] at given
+  generalize p.funcs[i].insts[pc] = inst at *
+  dsimp only
+  split
+  · have full : (p.func _).params.size ≤ _ := given _ _ rfl _ (List.mem_singleton_self _)
+    dsimp only
+    rw [h, ite_eq_right]; rw [unpacked_size]
+    refine Nat.not_lt.mpr (Nat.le_trans full ?_)
+    split <;> simp_all [arrReplicate]
+    rename_i counting
+    unfold isRcCall at counting
+    split at counting
+    · rename_i e; cases e; simp [packedArguments, *]
+    · cases counting
+  · have full : (p.func _).params.size ≤ _ := given _ _ rfl _ (List.mem_singleton_self _)
+    dsimp only
+    rw [h, ite_eq_right (Nat.not_lt.mpr full)]
+  · exact h
+  · split <;> exact h
+  · exact h
+
+def ArgumentTally.describe (t : ArgumentTally) : String :=
+  s!"{t.direct} direct and tail calls, {t.directShort} short of arguments; {t.indirect} indirect calls; {t.closures} closures made, {t.closuresShort} with an arity below the function's; {t.otherAddresses} other function addresses; most parameters behind an address {t.widestAddressed}"
+
+def supported (p : Program) : Bool := p.small && p.funcs.all callable && checkProgram p (martelAllocations p) && p.countsAsUsual
+
+theorem supported_iff (p : Program) : supported p = true ↔ Supported p := by
+  simp only [supported, Bool.and_eq_true]
+  exact ⟨fun ⟨⟨⟨a, b⟩, c⟩, d⟩ => ⟨a, b, c, d⟩, fun ⟨a, b, c, d⟩ => ⟨⟨⟨a, b⟩, c⟩, d⟩⟩
+
+def sameHelpers (stubs : RtStubs) (used : UInt64) : Bool :=
+  match bytesOf (Martel.Emit.emitRtStubs stubs used), bytesOf (emitBlocks (helperBlocks (martelHelpers (some stubs)) used)) with
+  | .ok (_, real), .ok (_, listed) => real == listed
+  | _, _ => false
+
+def goodStack (l : Launch) (h : 0 < l.memory.regions.size) : Bool :=
+  let r := l.memory.regions[0]
+  decide (r.base = l.memory.stackLow) && decide (r.size = l.memory.stackHigh - l.memory.stackLow) && r.writable &&
+    decide (r.size ≤ r.pages.size * pageBytes) && r.pages.all (fun page => decide (page.size = 0 ∨ page.size = pageBytes)) &&
+    (List.range l.memory.regions.size).all fun j => if h : j < l.memory.regions.size ∧ j ≠ 0 then
+      !l.memory.regions[j].overlaps l.memory.stackLow (l.memory.stackHigh - l.memory.stackLow) else true
+
+def goodLaunch (l : Launch) : Bool :=
+  decide (l.args.size ≤ 6) && decide (l.memory.stackLow % 4096 = 0 ∧ 0 < l.memory.stackLow) &&
+    decide (l.stackTop % 16 = 0 ∧ l.memory.stackLow ≤ l.stackTop ∧ l.stackTop ≤ l.memory.stackHigh ∧ l.memory.stackHigh < 2 ^ 64) &&
+    l.memory.frames.all (fun frame => decide (l.stackTop ≤ frame.1 ∧ frame.2 ≤ l.memory.stackHigh)) &&
+    l.wholePages && l.separateRegions && if h : 0 < l.memory.regions.size then goodStack l h else false
+
+theorem goodLaunch_sound {l : Launch} (h : goodLaunch l = true) : GoodLaunch l := by
+  simp only [goodLaunch, Bool.and_eq_true] at h
+  obtain ⟨⟨⟨⟨⟨⟨arguments, low⟩, top⟩, frames⟩, pages⟩, regions⟩, stack⟩ := h
+  refine ⟨of_decide_eq_true arguments, of_decide_eq_true low, of_decide_eq_true top,
+    fun frame mem => of_decide_eq_true (List.all_eq_true.mp frames frame mem),
+    wholePages_iff.mp pages, separateRegions_iff.mp regions, ?_⟩
+  split at stack
+  case isFalse => cases stack
+  case isTrue some =>
+    simp only [goodStack, Bool.and_eq_true] at stack
+    obtain ⟨⟨⟨⟨⟨base, size⟩, writable⟩, pages⟩, whole⟩, others⟩ := stack
+    refine ⟨0, some, of_decide_eq_true base, of_decide_eq_true size, writable, of_decide_eq_true pages,
+      fun page mem => of_decide_eq_true (Array.all_eq_true_iff_forall_mem.mp whole page mem), fun j lt other => ?_⟩
+    have one := List.all_eq_true.mp others j (List.mem_range.mpr lt)
+    rw [dite_eq_left ⟨lt, other⟩, Bool.not_eq_true'] at one
+    exact one
+
+def codeOf (p : Program) : Code := assemble p (martelAllocations p) entryOps (siteOps p.rc)
+
+def returnsHeld (words : ReturnWords) (p : Program) (main : FnId) : Bool :=
+  (entryOps {} default).all (!·.returns) && allHeld words p (codeOf p) main
+
+theorem returnsHeld_sound {words : ReturnWords} {p : Program} {main : FnId} (h : returnsHeld words p main = true) :
+    martelCalls p = some (codeOf p) ∧ words.Distinct (codeOf p) main := by
+  simp only [returnsHeld, Bool.and_eq_true] at h
+  exact ⟨rfl, bent_distinct (entry := entryOps) (site := id) (helpers := martelHelpers) (congrFun martelCalls_bent p)
+    (martelHelpers_one_call p.rc) h.1 h.2⟩
+
+def usedHelpers (p : Program) (code : Code) : UInt64 := Id.run do
+  let mut used : UInt64 := 0
+  for f in [0:p.funcs.size] do
+    for pc in [0:(p.func f.toUInt32).insts.size] do
+      for op in code.ops 0 (.site f.toUInt32 pc) do
+        match op with
+        | .callRc _ dec r => used := used ||| ((1 : UInt64) <<< ((if dec then 16 else 0) + r.toUInt64))
+        | .callCtor => used := used ||| ((1 : UInt64) <<< 32)
+        | _ => pure ()
+  return used
+
+def wordAt (code : Array UInt8) (at_ : Nat) : Nat :=
+  (List.range 4).foldr (fun i n => n * 256 + (code.getD (at_ + i) 0).toNat) 0
+
+def jumpsTo (code : Array UInt8) (at_ : Nat) : Int :=
+  let distance := wordAt code at_
+  (at_ : Int) + 4 + if distance < 0x80000000 then (distance : Int) else (distance : Int) - 0x100000000
+
+structure Linked where
+  code : Array UInt8
+  codeBase : Nat
+  bssBase : Nat
+  starts : Array (Option (Nat × Nat))
+  helpersAt : Nat
+  helperLabels : Array (Option Nat)
+
+def Linked.start (k : Linked) (f : FnId) : Option Int := ((arrGetD k.starts f.toNat none).map (·.1 : Nat × Nat → Int))
+def Linked.helper (k : Linked) (label : Nat) : Option Int := (arrGetD k.helperLabels label none).map fun at_ => ((k.helpersAt + at_ : Nat) : Int)
+
+def Linked.helpersMatch (k : Linked) (want : Bytes) : Bool :=
+  let covered := want.fixups.foldl (fun out (pos, _) => (List.range 4).foldl (fun out i => aset out (pos + i) true) out)
+    (arrReplicate want.code.size false)
+  (List.range want.code.size).all (fun i => arrGetD covered i false || k.code.getD (k.helpersAt + i) 0 == arrGetD want.code i 0) &&
+    want.fixups.all fun (pos, kind, val, trail) =>
+      let target := jumpsTo k.code (k.helpersAt + pos) + trail
+      match kind with
+      | 0 => k.helper val.toNat == some target
+      | 1 => k.start val == some target
+      | 3 => target + k.codeBase == k.bssBase + val.toNat
+      | _ => false
+
+def Linked.callEnds (k : Linked) (op : Op) (at_ : Nat) : Option Nat :=
+  let toLabel (target : Option Int) := if k.code.getD at_ 0 == 0xe8 && some (jumpsTo k.code (at_ + 1)) == target then some (at_ + 5) else none
+  match op with
+  | .call f => toLabel (k.start f)
+  | .callRc _ dec r => toLabel (k.helper (Martel.Emit.rtRc + (if dec then 16 else 0) + r.toNat))
+  | .callCtor => toLabel (k.helper Martel.Emit.rtActor)
+  | .callAt _ => match opBytes [op] with
+    | .ok bytes => if k.code.extract at_ (at_ + bytes.code.size) == bytes.code then some (at_ + bytes.code.size) else none
+    | .error _ => none
+  | _ => none
+
+def Linked.findCallGo (k : Linked) (op : Op) (at_ : Nat) : Nat → Option Nat
+  | 0 => none
+  | n + 1 => k.callEnds op at_ <|> k.findCallGo op (at_ + 1) n
+
+def Linked.findCall (k : Linked) (op : Op) (at_ stop : Nat) : Option Nat := k.findCallGo op at_ (stop - at_)
+
+def knownCalls (k : Linked) (starts : HMap Nat Nat) (at_ stop : Nat) : Nat :=
+  (List.range (stop - at_)).foldl (fun n i =>
+    if k.code.getD (at_ + i) 0 == 0xe8 then
+      let target := jumpsTo k.code (at_ + i + 1)
+      let inHelpers := (List.range 32).any (fun h => k.helper (Martel.Emit.rtRc + h) == some target) || k.helper Martel.Emit.rtActor == some target
+      if inHelpers || (0 ≤ target && (starts.get? target.toNat).isSome) then n + 1 else n
+    else n) 0
+
+def placesOf (code : Code) (p : Program) (f : FnId) : Array (CodePlace × Op) := Id.run do
+  let mut out := #[]
+  let mut pc := 0
+  for _ in [0:(p.func f).insts.size] do
+    match code.site f pc with
+    | some (ops, next) =>
+      for (op, i) in ops.zipIdx do
+        if op.returns then out := out.push (⟨.site f pc, i + 1⟩, op)
+      pc := next
+    | none => pc := pc + 1
+  return out
+
+def Linked.returnAddresses (k : Linked) (p : Program) (code : Code) (main : FnId) (order : Array Nat) :
+    Except String (Array (CodePlace × Nat)) := do
+  let starts := k.starts.zipIdx.foldl (fun (t : HMap Nat Nat) (s, f) => match s with | some (at_, _) => t.insert at_ f | none => t) {}
+  let mut out := #[]
+  let mut last := 0
+  for f in order do
+    let some (start, size) := arrGetD k.starts f none | throw s!"function {f} has no address"
+    let mut at_ := start
+    let places := placesOf code p f.toUInt32
+    for (place, op) in places do
+      let some back := k.findCall op at_ (start + size) | throw s!"{repr place}: no such call in the linked file"
+      out := out.push (place, back)
+      at_ := back
+    let direct := (places.filter fun (_, op) => !(op matches .callAt _)).size
+    let there := knownCalls k starts start (start + size)
+    if there != direct then throw s!"function {f}: {there} calls in the linked file, {direct} in the model"
+    last := max last (start + size)
+  let some back := k.findCall (.call main) last k.helpersAt | throw "no call of main"
+  out := out.push (⟨.start, 1⟩, back)
+  match p.rc, k.helper (Martel.Emit.rtRcSlow + 1) with
+  | some stubs, some slow =>
+    let some at_ := (slowOps stubs).findIdx? Op.returns | throw "the slow path has no call"
+    let some back := k.findCall (.call stubs.dec) slow.toNat k.code.size | throw "no call in the slow path"
+    return out.push (⟨.slow, at_ + 1⟩, back)
+  | _, _ => throw "no slow path"
+
+def wordsFrom (base : Nat) (found : Array (CodePlace × Nat)) : ReturnWords :=
+  let key (place : CodePlace) := (placeWords.word place).toNat
+  let there := found.foldl (fun (t : HMap Nat Nat) (place, at_) => t.insert (key place) (base + at_)) {}
+  let back := found.foldl (fun (t : HMap Nat CodePlace) (place, at_) => t.insert (base + at_) place) {}
+  { word := fun place => ((there.get? (key place)).getD 0).toUInt64, place := fun w => back.get? w.toNat }
+
+def MeetsEveryAssumption (p : Program) (l : Launch) (words : ReturnWords) : Prop :=
+  Supported p ∧ GoodLaunch l ∧ ∃ code, martelCalls p = some code ∧ words.Distinct code l.main
+
+def Ending.describe : Ending → String
+  | .outcome o => s!"{repr o}"
+  | .impossible => "an impossible reply"
+  | .unsupported n => s!"unsupported system call {n}"
+  | .running => "still running"
+
+def runsAtRealAddresses (l : Loaded) (words : ReturnWords) : IO Bool := do
+  let choices := (Array.range 8).map fun i => choiceFor l.placement l.launch.memory.stackLow i
+  let real := (runSystem (machineOf l (codeOf l.placement.program) words) choices {} 4000000).1
+  let means := (runSystem (meaning 8 l.placement.program l.launch) choices {} 4000000).1
+  let same := real.ending.describe == means.ending.describe && real.kernel.stdout.data == means.kernel.stdout.data &&
+    real.kernel.stderr.data == means.kernel.stderr.data
+  IO.println s!"  {if same then "" else "FAIL "}run with those addresses: {real.ending.describe} after {real.steps} machine steps; its meaning: {means.ending.describe} after {means.steps} steps; {real.kernel.stdout.size + real.kernel.stderr.size} bytes written"
+  return same
+
+def checkLinked (lm : Martel.LeanIr.LoweredModule) (l : Loaded) (path : String) :
+    IO { ok : Bool // ok = true → ∃ words, MeetsEveryAssumption l.placement.program l.launch words } := do
+  let p := l.placement.program
+  let refuse (why : String) : IO { ok : Bool // ok = true → ∃ words, MeetsEveryAssumption p l.launch words } := do
+    IO.println s!"  FAIL {path}: {why}"
+    return ⟨false, nofun⟩
+  let file ← IO.FS.readBinFile path
+  match Martel.Emit.emitProgram lm.funcs lm.order lm.nRt lm.mainId 3 (some lm.rtStubsVal) lm.rodata lm.bssLen lm.mainStack lm.names with
+  | .error e => refuse e
+  | .ok (emitted, _, stats) =>
+    let offset := Martel.Elf.codeOffset (Martel.Elf.phnum lm.bssLen)
+    let code := (file.extract offset (offset + emitted.size)).data
+    if code != emitted.data then return ← refuse "the linked file is not what this martel writes from this input"
+    let model := codeOf p
+    let used := usedHelpers p model
+    match bytesOf (emitBlocks (helperBlocks (martelHelpers p.rc) used)) with
+    | .error e => refuse e
+    | .ok (_, helpers) =>
+      let at_ (pad : Nat) : Linked :=
+        { code, codeBase := Martel.Elf.codeVaddr lm.bssLen, bssBase := Martel.Elf.bssVaddr code.size lm.rodata.size
+          starts := stats.foldl (fun out s => aset out s.fidx (some (s.start, s.size))) (arrReplicate p.funcs.size none)
+          helpersAt := code.size - pad - helpers.code.size, helperLabels := helpers.labels }
+      let some k := ((List.range 16).map at_).find? (·.helpersMatch helpers) | refuse "the helpers in the linked file are not the modelled ones"
+      match k.returnAddresses p model l.launch.main lm.order with
+      | .error e => refuse e
+      | .ok found =>
+        let words := wordsFrom k.codeBase found
+        let slow := (found.back?.map (·.2)).getD 0 + k.codeBase
+        let started := (found.back?.bind fun _ => found[found.size - 2]?.map (·.2)).getD 0 + k.codeBase
+        let registers := ((List.range 16).filter fun r => used &&& ((1 : UInt64) <<< (16 + r).toUInt64) != 0).length
+        if h : returnsHeld words p l.launch.main = true ∧ goodLaunch l.launch = true ∧ supported p = true then
+          IO.println s!"  linked file {path}: every assumption holds; {found.size} return addresses, all different; {registers} registers share the freeing call at {slow}; main returns to {started}"
+          let runs ← runsAtRealAddresses l words
+          return ⟨runs, fun _ => ⟨words, (supported_iff p).mp h.2.2, goodLaunch_sound h.2.1, _, returnsHeld_sound h.1⟩⟩
+        else refuse s!"return addresses {returnsHeld words p l.launch.main}, launch {goodLaunch l.launch}, supported {supported p}"
+
+def checkEmittedFile (path : String) : IO Bool := do
+  match ← lowerFile { lir := path, hooks := true } with
+  | .error e => IO.println s!"FAIL {path}: {e}"; return false
+  | .ok lm =>
+    match load lm ["x"] [] 65536 with
+    | .error e => IO.println s!"FAIL {path}: {e}"; return false
+    | .ok l =>
+      let p := l.placement.program
+      let t := lm.order.foldl (fun t i => checkEmitted p t (arrGetD lm.names i "") (arrGetD p.funcs i {})) {}
+      IO.println s!"{if t.wrong.isEmpty then "ok" else "FAIL"} {(path.splitOn "/").getLast?.getD path}: {t.describe}"
+      for w in t.wrong.toList.take 10 do IO.println s!"  {w}"
+      let counts := countArguments p
+      let accepted := supported p
+      IO.println s!"  supported {accepted}: {p.funcs.size} functions, longest {p.funcs.foldl (fun n f => max n f.insts.size) 0} instructions, main takes {(p.func l.launch.main).params.size}"
+      IO.println s!"  {counts.describe}"
+      let linked ← checkLinked lm l ((path.replace "/gen/" "/bin/").replace ".lir" "")
+      return t.wrong.isEmpty && accepted && linked.val && counts.directShort == 0 && counts.closuresShort == 0
+
+abbrev Gen := StateM Nat
+
+def roll (n : Nat) : Gen Nat := modifyGet fun s =>
+  let s := (s * 6364136223846793005 + 1442695040888963407) % 2 ^ 64
+  ((s >>> 33) % n, s)
+
+def rollFrom (vs : Array VReg) : Gen VReg := do return arrGetD vs (← roll vs.size) VReg.none
+
+structure Shape where
+  params : Nat
+  loops : Bool
+
+def countFlag : UInt32 := 392
+
+def countFunction (registers : Nat) (insts : Array Inst) (callArgs : CallArgs) : IrFunc :=
+  { params := #[(⟨0⟩, .i64), (⟨1⟩, .i64)], vregClasses := .replicate registers .gpr, vregTys := .replicate registers .i64
+    loopDepths := .replicate insts.size 0, insts, callArgs }
+
+def refInc : IrFunc := countFunction 7 (Martel.Semantics.incFunction countFlag) #[]
+
+def refDec : IrFunc := countFunction 15 (Martel.Semantics.decFunctionStart countFlag ++ #[
+  .label 3, .constI64 ⟨7⟩ 0, .ibin ⟨8⟩ .sub ⟨7⟩ ⟨1⟩, .atomicAdd { base := ⟨0⟩ } ⟨8⟩, .constI64 ⟨9⟩ 0xffffffff,
+  .ibin ⟨10⟩ .and ⟨8⟩ ⟨9⟩, .branchICmp .ugt ⟨10⟩ ⟨1⟩ 1,
+  .label 2, .constI64 ⟨11⟩ 1, .ibin ⟨12⟩ .sub ⟨3⟩ ⟨11⟩, .call ⟨13⟩ .gpr 3 0 3, .store .u32 { base := ⟨0⟩, disp := 4 } ⟨13⟩,
+  .label 1, .ret none]) #[(⟨0⟩, .gpr), (⟨3⟩, .gpr), (⟨12⟩, .gpr)]
+
+def ctorLike : IrFunc :=
+  let b : Builder := {}
+  let (x, b) := b.param .i64
+  let (y, b) := b.param .i64
+  let (z, b) := b.param .i64
+  let (y, b) := b.ibinImm .mul y 1000
+  let (z, b) := b.ibinImm .mul z 1000000
+  let (s, b) := b.ibin .add x y
+  let (s, b) := b.ibin .add s z
+  (b.ret s).finish .i64
+
+def mixer : IrFunc :=
+  let b : Builder := {}
+  let (_, b) := b.param .i64
+  let (x, b) := b.param .i64
+  let (y, b) := b.param .i64
+  let (s, b) := b.ibinImm .mul x 77
+  let (s, b) := b.ibin .add s y
+  (b.ret s).finish .i64
+
+def randomFunc (shapes : Array Shape) (self : Nat) : Gen IrFunc := do
+  let shape := arrGetD shapes self ⟨3, false⟩
+  let mut b : Builder := {}
+  let mut vs : Array VReg := #[]
+  for _ in [0:shape.params] do
+    let (v, b') := b.param .i64
+    b := b'
+    if self != 0 || vs.isEmpty then vs := vs.push v
+  let fuel := arrGetD vs 0 VReg.none
+  if shape.loops then
+    let (go, b') := b.newLabel
+    b := b'.emit (.branchICmpImm .ne fuel 0 go)
+    let v ← rollFrom vs
+    b := (b.ret v).emit (.label go)
+  let (cell, b') := b.alloc .i64
+  b := b'.emit (.stackAddr cell 0)
+  if self == 0 && (← roll 2) == 0 then
+    let (flag, b1) := b.alloc .i64
+    b := (b1.emit (.leaBss flag countFlag)).emit (.storeImm .i64 flag VReg.none 1 0 1)
+  let (seven, b') := b.constI64 7
+  let (count, b1) := b'.constI64 (Martel.I64.ofNat (1 + (← roll 3)))
+  b := b1.emit (.store .i64 { base := cell } count)
+  let mut values := vs
+  let pressure ← roll 14
+  for _ in [0:pressure] do
+    let v ← rollFrom (values.push seven)
+    let (x, b') := b.ibinImm .mul v (Martel.I32.ofNat (3 + (← roll 1000)))
+    b := b'
+    values := values.push x
+  values := values.push seven
+  let callees := (List.range shapes.size).filter fun k => k > self && k ≥ 5
+  for _ in [0:2 + (← roll 5)] do
+    match ← roll 8 with
+    | 0 =>
+      let (x, b') := b.ibin (if (← roll 2) == 0 then .xor else .shl) (← rollFrom values) (← rollFrom values)
+      b := b'; values := values.push x
+    | 1 =>
+      let (x, b') := b.constI64 (Martel.I64.ofNat (← roll 1000000007))
+      b := b'; values := values.push x
+    | 2 =>
+      let target : FnId := if (← roll 2) == 0 then 1 else 2
+      match ← roll 6 with
+      | 0 =>
+        let (nothing, b') := b.constI64 0
+        b := b'.callVoid target #[nothing]
+      | 1 =>
+        let (small, b') := b.constI64 (Martel.I64.ofNat (2 * (← roll 1000) + 1))
+        let (st, b1) := b'.pushArgs #[small]
+        b := b1.emit (.call VReg.none .vec target st 1)
+      | 2 =>
+        let (st, b') := b.pushArgs #[cell]
+        b := b'.emit (.call VReg.none .vec target st 1)
+      | _ => b := b.callVoid target #[cell]
+    | 3 =>
+      let (x, b') := b.call 4 #[← rollFrom values]
+      b := b'; values := values.push x
+    | k =>
+      if !callees.isEmpty then
+        let target := callees.getD (← roll callees.length) 0
+        let callee := arrGetD shapes target ⟨0, false⟩
+        let mut args : Array VReg := #[]
+        for i in [0:callee.params] do
+          if i == 0 && callee.loops then
+            let (n, b') := b.constI64 (Martel.I64.ofNat (← roll 4))
+            b := b'; args := args.push n
+          else args := args.push (← rollFrom values)
+        if k ≤ 5 then
+          let (x, b') := b.call target.toUInt32 args
+          b := b'; values := values.push x
+        else
+          let (f, b1) := b.alloc .i64
+          let (st, b2) := (b1.emit (.leaFunc f target.toUInt32)).pushArgs args
+          let (x, b3) := b2.alloc .i64
+          b := b3.emit (.indirectCall x .gpr f st args.size.toUInt8); values := values.push x
+  if shape.loops then
+    let (less, b') := b.ibinImm .sub fuel 1
+    let mut args := #[less]
+    for _ in [1:shape.params] do args := args.push (← rollFrom values)
+    if shape.params ≤ 6 && (← roll 3) == 0 then
+      let (st, b1) := b'.pushArgs args
+      return { (b1.emit (.tailCall self.toUInt32 st args.size.toUInt8)).finish .i64 with stackBytes := 8 }
+    let (x, b1) := b'.call self.toUInt32 args
+    b := b1; values := values.push x
+  let (held, b') := b.load .i64 cell 0
+  b := b'
+  let mut sum := held
+  for v in values do
+    let (t, b1) := b.ibinImm .mul sum 31
+    let (t, b2) := b1.ibin .add t v
+    b := b2; sum := t
+  if self != 0 then return { (b.ret sum).finish .i64 with stackBytes := 8 }
+  b := b.emit (.store .i64 { base := cell } sum)
+  let (one, b1) := b.constI64 1
+  let (eight, b2) := b1.constI64 8
+  let (_, b3) := b2.syscall 1 #[one, cell, eight]
+  return { (b3.ret sum).finish .i64 with stackBytes := 8 }
+
+def randomProgram (seed : Nat) : Martel.LeanIr.LoweredModule := Id.run do
+  let go : Gen (Array IrFunc) := do
+    let mut shapes : Array Shape := #[⟨3, false⟩, ⟨2, false⟩, ⟨2, false⟩, ⟨3, false⟩, ⟨3, false⟩]
+    for _ in [0:2 + (← roll 3)] do
+      let loops := (← roll 3) == 0
+      let count ← roll (if loops then 9 else 11)
+      shapes := shapes.push ⟨if loops then count + 1 else count, loops⟩
+    let mut funcs : Array IrFunc := #[]
+    for k in [0:shapes.size] do
+      funcs := funcs.push (← match k with
+        | 1 => pure refInc
+        | 2 => pure refDec
+        | 3 => pure mixer
+        | 4 => pure ctorLike
+        | _ => randomFunc shapes k)
+    return funcs
+  let (funcs, _) := go.run (seed * 7919 + 13)
+  return { moduleOf funcs with bssLen := 448, rtStubsVal := { inc := 1, dec := 2, allocCtor := 4, mtBss := countFlag } }
+
+def runNative (path : String) : IO (UInt32 × ByteArray) := do
+  let child ← IO.Process.spawn { cmd := "timeout", args := #["5", path], stdout := .piped, stdin := .null, stderr := .null }
+  let out ← child.stdout.readBinToEnd
+  return (← child.wait, out)
+
+def ended (r : RunResult) : Option (UInt32 × ByteArray) :=
+  match r.ending with
+  | .outcome (.returned (some w)) => some (w.toUInt8.toUInt32, r.kernel.stdout)
+  | _ => none
+
+structure CallsTally where
+  emitted : EmitTally := {}
+  kinds : Array Nat := arrReplicate 7 0
+  agreed : Nat := 0
+  longest : Nat := 0
+  failed : Array String := #[]
+
+def callKind (rc : Option RtStubs) (inst : Inst) : Nat :=
+  match inst with
+  | .call _ _ _ _ len => if isRcCall rc inst then 2 else if len > 6 then 1 else 0
+  | .indirectCall .. => 3
+  | .tailCall .. => 4
+  | .constI64 .. => 5
+  | _ => 6
+
+def showRun (r : RunResult) : String := s!"{endingCode r.ending} {r.kernel.stdout}"
+
+def choicesFor (l : Loaded) (seed : Nat) : Array Choice :=
+  (Array.range 8).map fun i => choiceFor l.placement l.launch.memory.stackLow (seed * 8 + i)
+
+def meant (l : Loaded) (seed : Nat) : RunResult := (runSystem (meaning 8 l.placement.program l.launch) (choicesFor l seed) {} 1000000).1
+
+def ran (l : Loaded) (seed : Nat) : RunResult :=
+  (runSystem (machineOf l (assemble l.placement.program l.placement.allocations entryOps (siteOps l.placement.program.rc)))
+    (choicesFor l seed) {} 4000000).1
+
+def Agrees (seed : Nat) : Prop :=
+  ∃ l, load (randomProgram seed) ["calls"] [] 1048576 = .ok l ∧ Supported l.placement.program ∧
+    ∃ processor : UInt32 × ByteArray, ended (meant l seed) = some processor ∧ ended (ran l seed) = some processor
+
+def compareRuns (dir : String) (seed : Nat) (l : Loaded) :
+    IO (Nat × { failed : Option String // failed = none → Supported l.placement.program ∧
+      ∃ processor : UInt32 × ByteArray, ended (meant l seed) = some processor ∧ ended (ran l seed) = some processor }) := do
+  let lm := randomProgram seed
+  match Martel.Emit.emitProgram lm.funcs lm.order lm.nRt lm.mainId 3 (some lm.rtStubsVal) lm.rodata lm.bssLen lm.mainStack lm.names with
+  | .error e => return (0, ⟨some e, nofun⟩)
+  | .ok (bytes, entry, _) =>
+    let path := s!"{dir}/calls"
+    Martel.Elf.writeElf64 path bytes entry lm.rodata lm.bssLen
+    let native ← runNative path
+    let steps := (ran l seed).steps
+    if h : supported l.placement.program = true ∧ ended (meant l seed) = some native ∧ ended (ran l seed) = some native ∧ native.2.size = 8 then
+      return (steps, ⟨none, fun _ => ⟨(supported_iff _).mp h.1, native, h.2.1, h.2.2.1⟩⟩)
+    else return (steps, ⟨some s!"supported {supported l.placement.program}, meaning {showRun (meant l seed)}, machine {showRun (ran l seed)}, processor {native.1} {native.2}", nofun⟩)
+
+def callsRun (dir : String) (seed : Nat) (t : CallsTally) :
+    IO { u : CallsTally // u.failed = #[] → t.failed = #[] ∧ Agrees seed } := do
+  let lm := randomProgram seed
+  match loaded : load lm ["calls"] [] 1048576 with
+  | .error e => return ⟨{ t with failed := t.failed.push s!"{seed}: {e}" }, fun h => absurd h (Array.push_ne_empty)⟩
+  | .ok l =>
+    let p := l.placement.program
+    let emitted := lm.order.foldl (fun t i => checkEmitted p t s!"{seed}:{i}" (arrGetD p.funcs i {})) t.emitted
+    let kinds := p.funcs.foldl (fun ks func => func.insts.foldl (fun ks inst => amod ks (callKind p.rc inst) (· + 1)) ks) t.kinds
+    let (steps, verdict) ← compareRuns dir seed l
+    let longest := max t.longest steps
+    match verdict with
+    | ⟨none, sound⟩ => return ⟨{ t with emitted, kinds, longest, agreed := t.agreed + 1 }, fun h => ⟨h, l, loaded, sound rfl⟩⟩
+    | ⟨some e, _⟩ => return ⟨{ t with emitted, kinds, longest, failed := t.failed.push s!"{seed}: {e}" }, fun h => absurd h (Array.push_ne_empty)⟩
+
+def callsRuns (dir : String) : (count : Nat) → IO { t : CallsTally // t.failed = #[] → ∀ seed, seed < count → Agrees seed }
+  | 0 => return ⟨{}, fun _ _ h => absurd h (Nat.not_lt_zero _)⟩
+  | n + 1 => do
+    let ⟨t, before⟩ ← callsRuns dir n
+    let ⟨u, sound⟩ ← callsRun dir n t
+    return ⟨u, fun h seed lt => (Nat.lt_succ_iff_lt_or_eq.mp lt).elim (before (sound h).1 seed) fun e => e ▸ (sound h).2⟩
+
+def helpersTest : IO Bool := do
+  let stubs : RtStubs := { inc := 0, dec := 0, allocCtor := 0, mtBss := countFlag }
+  let one := (Array.range 33).map fun k => (1 : UInt64) <<< k.toUInt64
+  let some_ := (Array.range 2000).map fun k => mixWord 7 k >>> 31
+  let wrong := (#[0, 0x1ffffffff] ++ one ++ some_).filter fun used => !sameHelpers stubs used
+  IO.println s!"helpers: {2035 - wrong.size}/2035 sets of used registers give the bytes, references and labels of the listed operations"
+  return wrong.isEmpty
+
+def callsTest (dir : String) (count : Nat) (lirs : List String) :
+    IO { code : UInt32 // code = 0 → ∀ seed, seed < count → Agrees seed } := do
+  IO.FS.createDirAll dir
+  let mut files ← helpersTest
+  for path in lirs do
+    let one ← checkEmittedFile path
+    files := one && files
+  let ⟨t, sound⟩ ← callsRuns dir count
+  IO.println s!"random programs: {t.agreed}/{count} give the same 8 bytes and exit code on the processor, the machine model and the meaning; longest {t.longest} machine steps"
+  IO.println s!"  calls with up to 6 arguments, more than 6, reference counts, closures, tail calls, constants, others: {t.kinds}"
+  IO.println s!"  {t.emitted.describe}"
+  for w in (t.failed ++ t.emitted.wrong).toList.take 10 do IO.println s!"  FAIL {w}"
+  if h : t.failed = #[] ∧ files = true ∧ t.emitted.wrong.isEmpty = true then return ⟨0, fun _ => sound h.1⟩
+  else return ⟨1, fun e => absurd e (by decide)⟩
+
 end Martel.SemanticsRun
 
 def main (args : List String) : IO UInt32 := do
   if let "selftest" :: dir :: lirs := args then return ← Martel.SemanticsRun.selfTest dir lirs
+  if let "calls" :: dir :: count :: lirs := args then return (← Martel.SemanticsRun.callsTest dir (count.toNat?.getD 0) lirs).val
   match Martel.SemanticsRun.parseOptions {} args with
   | .ok o =>
     if o.lir.isEmpty then
-      IO.eprintln "usage: martel-semantics <in.lir> [--allocated] [--auto-hooks] [--seed N] [--steps N] [--memory BYTES] [--stack BYTES] [--env K=V] [--verbose] [-- args...]\n       martel-semantics selftest DIR [in.lir...]"
+      IO.eprintln "usage: martel-semantics <in.lir> [--allocated | --machine | --meaning] [--auto-hooks] [--seed N] [--steps N] [--memory BYTES] [--stack BYTES] [--env K=V] [--verbose] [-- args...]\n       martel-semantics selftest DIR [in.lir...]\n       martel-semantics calls DIR COUNT [in.lir...]"
       return 2
     Martel.SemanticsRun.execute o
   | .error e =>
