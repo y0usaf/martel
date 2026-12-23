@@ -3903,8 +3903,7 @@ where
           | .error (next, e) => pure (next, .error e)
       else
         let shown := match key with | some k => s!"{name}[{k}]" | none => name
-        pure (s, r >>= fun m =>
-          .error s!"\x01{shown}: {if !m.isEmpty then m else if op == "?" then "parameter not set" else "parameter null or not set"}")
+        pure (s, r >>= fun m => .error s!"\x01{shown}: {m}")
 
 def appendVar (s : ReplState) (k v : String) : Except Failed ReplState := do
   let target := refName s k
@@ -5303,10 +5302,18 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
     let choose := fun (s : ReplState) (name : String) (key : Option String) (op : String) (arg : List SPart) (valOpt : Option String) (missing : Bool) =>
       let v := valOpt.getD ""
       let useVal := !missing
-      let expArg := expandPartsFlatFuel f s arg psRefOpt quoted assigns
+      let expArg := expandPartsFlatFuel f s arg psRefOpt quoted (assigns || op.endsWith "=")
       match op with
       | ":-" | "-" => if useVal then pure (s, .ok v) else expArg
-      | ":=" | "=" | ":?" | "?" => if useVal then pure (s, .ok v) else do assignTarget.instead name key op (← expArg)
+      | ":=" | "=" => if useVal then pure (s, .ok v) else do assignTarget.instead name key op (← expArg)
+      | ":?" | "?" =>
+        if useVal then pure (s, .ok v)
+        else if arg.isEmpty then assignTarget.instead name key op (s, .ok (if op == "?" then "parameter not set" else "parameter null or not set"))
+        else if assigns && getShellVar s "IFS" == some "" then do assignTarget.instead name key op (← expandPartsFlatFuel f s arg psRefOpt)
+        else do
+          let (s, r) ← expandWordFieldsFuel f s .plain arg {} psRefOpt
+          assignTarget.instead name key op (s, r.map fun o =>
+            " ".intercalate ((if o.edge matches .inside then o.cur :: o.done else o.done).reverse.map fun ts => String.join (ts.reverse.map (·.1))))
       | ":+" | "+" => if useVal then expArg else pure (s, .ok "")
       | _ => pure (s, .ok v)
     match p with
