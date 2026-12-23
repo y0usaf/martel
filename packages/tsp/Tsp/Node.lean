@@ -66,6 +66,7 @@ private def slot (name : String) (child : Option Node) (n : Node) : Node :=
       mk kind key props (refs ++ [(name, name)]) (children ++ [c.key name])
 
 def role (name : String) (n : Node) : Node := n.add [("role", .str name)]
+def anchored (to : Json) (n : Node) : Node := n.add [("anchor", to)]
 def took (ms : Option Nat) (n : Node) : Node := n.add (opt "took" ms)
 def startedAt (ms : Nat) (n : Node) : Node := n.add [("at", enc ms)]
 def preview (lines : Nat) (n : Node) : Node := n.add [("preview", .obj [("lines", enc lines)])]
@@ -427,9 +428,12 @@ structure Scope where
   label : String
   mark : Option Mark := none
   count : Option Nat := none
+  icon : Option Icon := none
+  group : Option String := none
 
 instance : Enc Scope where
-  enc s := .obj ([("id", .str s.id), ("label", .str s.label)] ++ opt "mark" s.mark ++ opt "count" s.count)
+  enc s := .obj ([("id", .str s.id), ("label", .str s.label)] ++ opt "icon" s.icon ++ opt "mark" s.mark ++
+    opt "group" s.group ++ opt "count" s.count)
 
 structure FactColumn where
   id : String
@@ -450,13 +454,14 @@ structure Entry where
   badges : List (String × Tone) := []
   title : Option String := none
   detail : Option Text := none
+  icon : Option Icon := none
 
 instance : Enc Entry where
   enc e := .obj ([("id", .str e.id), ("label", .str e.label)] ++ opt "mark" e.mark ++ flag "mono" e.mono ++
     (if e.facts.isEmpty then [] else [("facts", .obj e.facts)]) ++
     (if e.badges.isEmpty then [] else
       [("badges", .arr (e.badges.map fun (t, tone) => .obj [("text", .str t), ("tone", enc tone)]))]) ++
-    opt "title" e.title ++ opt "detail" e.detail)
+    opt "title" e.title ++ opt "detail" e.detail ++ opt "icon" e.icon)
 
 structure EntryGroup where
   id : String
@@ -504,19 +509,29 @@ structure Picker where
   current : List String := []
   level : Option Level := none
   actions : List PickerAction := []
+  title : Option String := none
+  side : List Node := []
+  rail : Bool := true
+  modal : Bool := true
+  flowUp : Bool := false
+  completion : Option String := none
+  snug : Bool := true
 
 def picker (p : Picker) : Node :=
   make "picker" ([("noun", .str p.noun), ("size", enc p.size), ("layout", enc p.layout),
-    ("density", .str "snug"), ("preview", .str "none"), ("query", .str p.query.text),
+    ("preview", .str (if p.side.isEmpty then "none" else "side")), ("query", .str p.query.text),
     ("cursor", enc p.query.offset), ("items", enc p.entries),
     ("order", .arr (p.groups.flatMap EntryGroup.order)), ("total", enc p.entries.length)] ++
     opt "icon" p.icon ++ opt "placeholder" p.placeholder ++ opt "empty" p.empty ++ opt "search" p.search ++
     (if p.overComposer then [("anchor", .str "composer")] else []) ++
-    (if p.scopes.isEmpty then [] else [("scopes", enc p.scopes), ("scopeStyle", .str "rail")]) ++
+    (if p.modal then [] else [("modal", .bool false)]) ++
+    (if p.snug then [("density", .str "snug")] else []) ++
+    (if p.flowUp then [("flow", .str "up")] else []) ++ opt "completion" p.completion ++
+    (if p.scopes.isEmpty then [] else ("scopes", enc p.scopes) :: (if p.rail then [("scopeStyle", .str "rail")] else [])) ++
     opt "scope" p.scope ++ some1 "columns" p.columns ++ opt "selected" p.selected ++
     some1 "current" p.current ++ opt "level" (p.level.map fun l => Json.obj ([("label", .str l.label), ("value", .str l.value),
       ("steps", .arr (l.steps.map fun s => .obj [("id", .str s.1), ("label", .str s.2)]))] ++
-      opt "detail" l.detail ++ opt "icon" l.icon)) ++ some1 "actions" p.actions)
+      opt "detail" l.detail ++ opt "icon" l.icon)) ++ some1 "actions" p.actions ++ opt "title" p.title) p.side
 
 def empty (title : Text) (detail : Option Text := none) (icon : Option Icon := none)
     (variant : Option EmptyVariant := none) (children : List Node := []) : Node :=

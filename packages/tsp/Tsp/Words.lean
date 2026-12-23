@@ -93,7 +93,7 @@ vocabulary Icon where
   | search "search" | swap "swap" | list "list" | listChecks "list-checks" | pin "pin"
   | keyboard "keyboard" | user "user" | users "users" | brain "brain" | sparkle "sparkle"
   | lightbulb "lightbulb" | bolt "bolt" | flame "flame" | logIn "log-in" | logOut "log-out"
-  | edit "edit" | branch "branch" | cpu "cpu"
+  | edit "edit" | branch "branch" | cpu "cpu" | model "model"
 
 vocabulary Frame where
   | inline "inline" | card "card"
@@ -105,7 +105,7 @@ vocabulary PickerLayout where
   | rows "rows" | cards "cards" | timeline "timeline" | tree "tree"
 
 vocabulary PickerSearch where
-  | head "head" | list "list"
+  | head "head" | list "list" | bar "bar"
 
 vocabulary FactFormat where
   | text "text" | num "num" | price "price" | bar "bar" | time "time" | elapsed "elapsed" | dim "dim"
