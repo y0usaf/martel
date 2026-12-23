@@ -3151,4 +3151,35 @@ theorem decodeAnsiC_octal_esc :
 theorem decodeAnsiC_e_eq_octal :
     decodeAnsiC "\\e" = decodeAnsiC "\\033" := by decide
 
+theorem wordIs_exact (cs : Array Char) (w : List Char) (i : Nat) :
+    wordIs cs w i = true ↔
+      (∀ k, (h : k < w.length) → cs[i + k]? = some w[k]) ∧ cs[i + w.length]?.all isWordBreak = true := by
+  induction w generalizing i with
+  | nil => simp [wordIs]
+  | cons c rest ih =>
+    simp only [wordIs, Bool.and_eq_true, beq_iff_eq, ih, List.length_cons]
+    constructor
+    · rintro ⟨first, others, stop⟩
+      refine ⟨fun k h => ?_, by rwa [Nat.add_assoc, Nat.add_comm 1] at stop⟩
+      cases k with
+      | zero => simpa using first
+      | succ k => simpa [Nat.add_assoc, Nat.add_comm 1] using others k (by omega)
+    · rintro ⟨each, stop⟩
+      refine ⟨by simpa using each 0 (by omega), fun k h => ?_, by rwa [Nat.add_assoc, Nat.add_comm 1]⟩
+      have here := each (k + 1) (by omega)
+      rw [List.getElem_cons_succ] at here
+      simpa [Nat.add_assoc, Nat.add_comm 1] using here
+
+theorem easyEnd_ends (cs : Array Char) (f : Nat) (inDq : Bool) (i : Nat) :
+    (easyEnd cs f inDq i).all (fun j => i ≤ j && cs[j]? == some ')') = true := by
+  cases h : easyEnd cs f inDq i with
+  | none => rfl
+  | some j => simpa using easyEnd_closes cs f inDq i j h
+
+theorem easyCase_ends (cs : Array Char) (f : Nat) (place : Place) (word inDq again : Bool) (i : Nat) :
+    (easyCase cs f place word inDq again i).all (fun r => i ≤ r.1 && cs[r.1]? == some ')') = true := by
+  cases h : easyCase cs f place word inDq again i with
+  | none => rfl
+  | some r => simpa using easyCase_closes cs f place word inDq again i r.1 r.2 h
+
 end Leash.ShellParse
