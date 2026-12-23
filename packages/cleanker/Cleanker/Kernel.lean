@@ -577,22 +577,84 @@ def named (run : Name) (n : Nat) : Name := ⟨run.1 ++ ("-" ++ n.repr), by
         have : 48 ≤ c.toNat := this.1
         omega⟩
 
-def letGo (k : Kit) : BaseIO Unit := do
-  let fs ← k.folders.get
-  k.folders.set []
-  k.recent.set (⟨0, 0⟩, 0)
-  k.last.set ("", ⟨0, 0⟩)
-  for x in fs do
-    let _ ← Posix.syscall6 3 x.2 0 0 0 0 0
+theorem named_apart {run : Name} {a b : Nat} (h : named run a = named run b) : a = b := by
+  have h : run.1 ++ ("-" ++ a.repr) = run.1 ++ ("-" ++ b.repr) := congrArg Subtype.val h
+  have h := congrArg String.toList h
+  simp only [String.toList_append] at h
+  have h := List.append_cancel_left (List.append_cancel_left h)
+  rw [Nat.toList_repr, Nat.toList_repr] at h
+  have h := congrArg (Nat.ofDigitChars 10 · 0) h
+  simpa only [Nat.ofDigitChars_toDigits (by decide : 1 < 10) (by decide)] using h
 
-theorem letGo_empties_the_folder_list (k : Kit) (s : Moment) (e : Moment) (h : letGo k s = .mk () e) :
-    ∃ fs m n, (k.folders.get : BaseIO (List (Home × USize))) s = .mk fs m ∧
-      (k.folders.set [] : BaseIO Unit) m = .mk () n := by
-  unfold letGo at h
-  obtain ⟨fs, m, g, did⟩ := mk_bind h
-  obtain ⟨u, n, g2, _⟩ := mk_bind did
-  cases u
-  exact ⟨fs, m, n, g, g2⟩
+structure Drawer (m : Type → Type) where
+  held : m (List (Home × USize))
+  forget : m Unit
+  close : USize → m Unit
+
+def closeEach {m : Type → Type} [Monad m] (d : Drawer m) : List (Home × USize) → m Unit
+  | [] => pure ()
+  | x :: rest => do
+    d.close x.2
+    closeEach d rest
+
+def release {m : Type → Type} [Monad m] (d : Drawer m) : m Unit := do
+  let all ← d.held
+  d.forget
+  closeEach d all
+
+structure Paper where
+  folders : List (Home × USize)
+  closed : List USize
+
+def onPaper : Drawer (StateM Paper) where
+  held := return (← getThe Paper).folders
+  forget := modify fun p => { p with folders := [] }
+  close fd := modify fun p => { p with closed := fd :: p.closed }
+
+def ClosesEachHeldOnce (x : StateM Paper Unit) : Prop :=
+  ∀ p : Paper, (x.run p).2.folders = [] ∧ ∀ fd, (x.run p).2.closed.count fd = p.closed.count fd + (p.folders.map (·.2)).count fd
+
+theorem closeEach_on_paper (all : List (Home × USize)) : ∀ p : Paper,
+    ((closeEach onPaper all).run p).2 = ⟨p.folders, (all.map (·.2)).reverse ++ p.closed⟩ := by
+  induction all with
+  | nil => intro p; rfl
+  | cons x rest ih =>
+    intro p
+    refine (ih ⟨p.folders, x.2 :: p.closed⟩).trans ?_
+    simp
+
+theorem release_closes_each_held_folder_once : ClosesEachHeldOnce (release onPaper) := by
+  intro p
+  have all : ((release onPaper).run p).2 = ⟨[], (p.folders.map (·.2)).reverse ++ p.closed⟩ := closeEach_on_paper p.folders ⟨[], p.closed⟩
+  rw [all]
+  exact ⟨rfl, fun fd => by rw [List.count_append, List.count_reverse, Nat.add_comm]⟩
+
+def drawer (k : Kit) : Drawer BaseIO where
+  held := k.folders.get
+  forget := do
+    k.folders.set []
+    k.recent.set (⟨0, 0⟩, 0)
+    k.last.set ("", ⟨0, 0⟩)
+  close fd := do let _ ← Posix.syscall6 3 fd 0 0 0 0 0
+
+def letGo (k : Kit) : BaseIO Unit := release (drawer k)
+
+def Closes : List USize → Moment → Moment → Prop
+  | [], s, e => e = s
+  | fd :: rest, s, e => ∃ r m, (Posix.syscall6 3 fd 0 0 0 0 0 : BaseIO USize) s = .mk r m ∧ Closes rest m e
+
+def LetsGo (k : Kit) (x : BaseIO Unit) : Prop :=
+  ∀ s, ∃ held m a b c, (k.folders.get : BaseIO (List (Home × USize))) s = .mk held m ∧
+    (k.folders.set [] : BaseIO Unit) m = .mk () a ∧ (k.recent.set (⟨0, 0⟩, 0) : BaseIO Unit) a = .mk () b ∧
+    (k.last.set ("", ⟨0, 0⟩) : BaseIO Unit) b = .mk () c ∧ Closes (held.map (·.2)) c (x s).state
+
+theorem closeEach_closes (k : Kit) (all : List (Home × USize)) : ∀ s, Closes (all.map (·.2)) s (closeEach (drawer k) all s).state := by
+  induction all with
+  | nil => intro s; rfl
+  | cons x rest ih => intro s; exact ⟨_, _, rfl, ih _⟩
+
+theorem letGo_closes_each_held_folder_once (k : Kit) : LetsGo k (letGo k) :=
+  fun _ => ⟨_, _, _, _, _, rfl, rfl, rfl, rfl, closeEach_closes k _ _⟩
 
 def hands (k : Kit) : Hands where
   enter := enter k
@@ -600,22 +662,91 @@ def hands (k : Kit) : Hands where
   call := fun c => guarded k (.error 5) (perform k c)
   letGo := letGo k
 
+theorem mk_then {α β : Type} {x : BaseIO α} {f : α → BaseIO β} {s m : Moment} {a : α} (h : x s = .mk a m) : (x >>= f) s = f a m := by
+  have g : x >>= f = ST.bind x f := rfl
+  rw [g]
+  simp only [ST.bind, h]
+
+def RefusesOnceBroken (k : Kit) (h : Hands) : Prop :=
+  ∀ s m, (k.broken.get : BaseIO Bool) s = .mk true m → ∀ c, h.call c s = .mk (.error 5) m
+
+theorem hands_refuse_once_broken (k : Kit) : RefusesOnceBroken k (hands k) := by
+  intro s m broken c
+  change guarded k (.error 5) (perform k c) s = _
+  exact (mk_then broken).trans (by rw [ite_eq_left rfl]; rfl)
+
+def AnswersFromTheKernel (k : Kit) (h : Hands) : Prop :=
+  ∀ s m, (k.broken.get : BaseIO Bool) s = .mk false m → ∀ c r e, h.call c s = .mk r e →
+    perform k c m = .ok r e ∨ r = .error 5 ∧ ∃ why n, perform k c m = .error why n ∧ (k.broken.set true : BaseIO Unit) n = .mk () e
+
+theorem hands_answer_from_the_kernel (k : Kit) : AnswersFromTheKernel k (hands k) := by
+  intro s m whole c r e did
+  change guarded k (.error 5) (perform k c) s = _ at did
+  rcases ((guarded_only k (.error 5) (perform k c) s r e).1 did).2 with ⟨_, n, g, _⟩ | ⟨n, g, all⟩
+  · rw [whole] at g; cases g
+  · rw [whole] at g; cases g; exact all
+
+def NamesApart (k : Kit) (h : Hands) : Prop :=
+  ∀ s t a d e, h.fresh s = .mk a d → h.fresh t = .mk a e →
+    ∃ n, (k.count.modifyGet fun n => (n, n + 1) : BaseIO Nat) s = .mk n d ∧ (k.count.modifyGet fun n => (n, n + 1) : BaseIO Nat) t = .mk n e
+
+theorem hands_name_each_file_apart (k : Kit) : NamesApart k (hands k) := by
+  intro s t a d e one two
+  obtain ⟨n, m, g, h⟩ := mk_bind one
+  obtain ⟨n', m', g', h'⟩ := mk_bind two
+  rw [pure_base] at h h'
+  cases h
+  injection h' with p q
+  cases q
+  cases named_apart p
+  exact ⟨_, g, g'⟩
+
+theorem hands_let_go_of_each_held_folder (k : Kit) : LetsGo k (hands k).letGo := letGo_closes_each_held_folder_once k
+
 def closed (code : Nat) : Hands where
   enter _ := pure (.error code)
   fresh := pure ⟨".cleanker", by decide⟩
   call _ := pure (.error code)
   letGo := pure ()
 
-theorem hands_are_the_kernel_calls (k : Kit) :
-    (hands k).enter = enter k ∧ (hands k).call = (fun c => guarded k (.error 5) (perform k c)) ∧
-      (hands k).letGo = letGo k := by
-  exact ⟨rfl, rfl, rfl⟩
+def TouchesNothingAndSaysWhy (code : Nat) (h : Hands) : Prop :=
+  ∀ (save : Saver) (edits : List Edit) (s : Moment), (saveBatch save h edits s).state = s ∧
+    ∀ x ∈ (saveBatch save h edits s).val.1, x.2 = .failed (.system code) false
 
+theorem closed_enters_nothing (code : Nat) {all : List Edit} (s : Moment) (es : List Edit) : ∀ done, (∀ x ∈ done.1, x.2 = some code) →
+    (enterAll (closed code) (all := all) es done s).state = s ∧ ∀ x ∈ (enterAll (closed code) (all := all) es done s).val.1, x.2 = some code := by
+  induction es with
+  | nil => intro done h; exact ⟨rfl, fun x hx => h x (List.mem_reverse.1 hx)⟩
+  | cons e es ih =>
+    intro done h
+    refine ih _ fun x hx => ?_
+    rcases List.mem_cons.1 hx with rfl | hx
+    · rfl
+    · exact h x hx
 
-theorem closed_refuses_every_call (code : Nat) :
-    (∀ folder, (closed code).enter folder = pure (Except.error code)) ∧
-      (∀ c, (closed code).call c = pure (Except.error code)) ∧ (closed code).letGo = pure () := by
-  exact ⟨fun _ => rfl, fun _ => rfl, rfl⟩
+theorem closed_runs_nothing {α : Type} (code : Nat) (p : Prog α) : ∀ s, (run (closed code).call p s).state = s := by
+  induction p with
+  | done a => intro s; rfl
+  | ask _ _ ih => intro s; exact ih (.error code) s
+
+theorem weave_all_shut (code : Nat) (tries : List (Job × Option Nat)) (os : List Outcome) (h : ∀ x ∈ tries, x.2 = some code) :
+    ∀ x ∈ weave tries os [], x.2 = .failed (.system code) false := by
+  rw [weave_together]
+  induction tries with
+  | nil => intro x hx; simp [together] at hx
+  | cons t rest ih =>
+    obtain ⟨j, n⟩ := t
+    cases h (j, n) (by simp)
+    intro x hx
+    simp only [together, List.reverse_nil, List.nil_append, List.mem_cons] at hx
+    rcases hx with rfl | hx
+    · rfl
+    · exact ih (fun y hy => h y (List.mem_cons_of_mem _ hy)) x (by simpa using hx)
+
+theorem closed_touches_nothing_and_says_why (code : Nat) : TouchesNothingAndSaysWhy code (closed code) := by
+  intro save edits s
+  obtain ⟨still, shut⟩ := closed_enters_nothing code (all := edits) s edits ⟨[], rfl⟩ (by simp)
+  exact ⟨(closed_runs_nothing code (save (opened (enterAll (closed code) (all := edits) edits ⟨[], rfl⟩ s).val.1)).1 _).trans still, weave_all_shut code _ _ shut⟩
 
 def openDesk : BaseIO Desk := do
   let opened ← EIO.toBaseIO do

@@ -306,6 +306,10 @@ def catching {α : Type} (no : α) (x : IO α) : BaseIO α := do
   | .ok a => return a
   | .error _ => return no
 
+def unlessBroken {α : Type} (k : Kit) (no : α) (x : IO α) : BaseIO α := do
+  if ← k.broken.get then return no
+  catching no x
+
 def listFolder : IO String := do
   let home := Sys.joinPath (← Sys.home) ".local/state"
   let state := (← IO.getEnv "XDG_STATE_HOME").getD ""
@@ -313,36 +317,32 @@ def listFolder : IO String := do
 
 def does (k : Kit) : (c : Ask) → BaseIO (Reply c)
   | .runs => catching [] do return (← listAt (← listFolder)).toList.map (·.fileName)
-  | .open run => catching (.error 5) do
+  | .open run => unlessBroken k (.error 5) do
     let fd ← openPath k (0 - 100) (Sys.joinPath (← listFolder) run) 0o2400002
     return if failed fd then .error (errno fd) else .ok fd
   | .lock fd => catching false (lockRun fd)
-  | .read fd => catching (.error 5) (readRest k fd .empty 65536)
+  | .read fd => unlessBroken k (.error 5) (readRest k fd .empty 65536)
   | .uid => whoAmI
-  | .enter folder => catching (.error 5) (openFolder k folder)
-  | .list h => catching (.error 5) do return .ok ((← listAt s!"/proc/self/fd/{← folderOf k h}").toList.map (·.fileName))
-  | .peek p => catching (.error 5) (peek k p)
-  | .remove p => catching (.error 5) (perform k (.remove p))
+  | .enter folder => unlessBroken k (.error 5) (openFolder k folder)
+  | .list h => unlessBroken k (.error 5) do return .ok ((← listAt s!"/proc/self/fd/{← folderOf k h}").toList.map (·.fileName))
+  | .peek p => unlessBroken k (.error 5) (peek k p)
+  | .remove p => unlessBroken k (.error 5) (perform k (.remove p))
   | .letGo => letGo k
   | .forget run => catching false do Sys.removeFile (Sys.joinPath (← listFolder) run)
   | .close fd => do let _ ← Posix.syscall6 3 fd 0 0 0 0 0
 
-theorem does_asks_the_call_it_names (k : Kit) :
-    (∀ fd, does k (.lock fd) = catching false (lockRun fd)) ∧
-    (∀ fd, does k (.read fd) = catching (.error 5) (readRest k fd .empty 65536)) ∧
-    does k .uid = whoAmI ∧
-    (∀ folder, does k (.enter folder) = catching (.error 5) (openFolder k folder)) ∧
-    (∀ p, does k (.peek p) = catching (.error 5) (peek k p)) ∧
-    (∀ p, does k (.remove p) = catching (.error 5) (perform k (.remove p))) ∧
-    does k .letGo = letGo k ∧
-    (∀ run, does k (.forget run) = catching false do Sys.removeFile (Sys.joinPath (← listFolder) run)) ∧
-    (∀ fd, does k (.close fd) = do let _ ← Posix.syscall6 3 fd 0 0 0 0 0) ∧
-    (∀ run, does k (.open run) = catching (.error 5) do
-      let fd ← openPath k (0 - 100) (Sys.joinPath (← listFolder) run) 0o2400002
-      return if failed fd then .error (errno fd) else .ok fd) ∧
-    (∀ h, does k (.list h) = catching (.error 5) do return .ok ((← listAt s!"/proc/self/fd/{← folderOf k h}").toList.map (·.fileName))) ∧
-    does k .runs = catching [] do return (← listAt (← listFolder)).toList.map (·.fileName) :=
-  ⟨fun _ => rfl, fun _ => rfl, rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl, rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl, rfl⟩
+theorem unlessBroken_refuses {α : Type} {k : Kit} {s m : Moment} (broken : (k.broken.get : BaseIO Bool) s = .mk true m) (no : α) (x : IO α) :
+    unlessBroken k no x s = .mk no m :=
+  (mk_then broken).trans (by rw [ite_eq_left rfl]; rfl)
+
+def StopsOnceBroken (k : Kit) (does : (c : Ask) → BaseIO (Reply c)) : Prop :=
+  ∀ s m, (k.broken.get : BaseIO Bool) s = .mk true m →
+    (∀ p, does (.remove p) s = .mk (.error 5) m) ∧ (∀ p, does (.peek p) s = .mk (.error 5) m) ∧ (∀ h, does (.list h) s = .mk (.error 5) m) ∧
+    (∀ f, does (.enter f) s = .mk (.error 5) m) ∧ (∀ fd, does (.read fd) s = .mk (.error 5) m) ∧ ∀ run, does (.open run) s = .mk (.error 5) m
+
+theorem does_nothing_once_broken (k : Kit) : StopsOnceBroken k (does k) := fun _ _ broken =>
+  ⟨fun _ => unlessBroken_refuses broken _ _, fun _ => unlessBroken_refuses broken _ _, fun _ => unlessBroken_refuses broken _ _,
+    fun _ => unlessBroken_refuses broken _ _, fun _ => unlessBroken_refuses broken _ _, fun _ => unlessBroken_refuses broken _ _⟩
 
 def go {α : Type} (does : (c : Ask) → BaseIO (Reply c)) : Plan α → BaseIO α
   | .done a => pure a
@@ -476,20 +476,25 @@ theorem listFd_is_kept_or_locked (k : Kit) (s : Moment) :
           exact .inr ⟨_, _, l⟩
 
 def noteFolders (k : Kit) (edits : List Edit) : IO Unit := do
+  if ← k.broken.get then throw (.userError "the pipe broke")
   let fd ← listFd k
   let text := folderText (edits.map (·.folder))
   match ← writeFrom k fd text 0 (text.size / 65536 + 1) with
   | .ok n => if n = text.size then return else throw (.userError "the list of folders cannot be written")
   | .error _ => throw (.userError "the list of folders cannot be written")
 
-theorem noteFolders_writes_every_folder (k : Kit) (edits : List Edit) (s : Moment) :
+theorem noteFolders_writes_every_folder_on_a_whole_pipe (k : Kit) (edits : List Edit) (s : Moment) :
     match noteFolders k edits s with
-    | .ok _ e => ∃ fd m, listFd k s = .ok fd m ∧ writeFrom k fd (folderText (edits.map (·.folder))) 0
+    | .ok _ e => ∃ n fd m, (k.broken.get : BaseIO Bool) s = .mk false n ∧ listFd k n = .ok fd m ∧ writeFrom k fd (folderText (edits.map (·.folder))) 0
         ((folderText (edits.map (·.folder))).size / 65536 + 1) m = .ok (.ok (folderText (edits.map (·.folder))).size) e
     | .error _ _ => True := by
   cases did : noteFolders k edits s with
   | error _ _ => trivial
   | ok _ e =>
+    obtain ⟨b, o, g, did⟩ := ok_bind did
+    cases b with
+    | true => cases did
+    | false =>
     obtain ⟨fd, m, l, did⟩ := ok_bind did
     obtain ⟨r, n, w, did⟩ := ok_bind did
     cases r with
@@ -500,7 +505,7 @@ theorem noteFolders_writes_every_folder (k : Kit) (edits : List Edit) (s : Momen
       · next same =>
         rw [pure_ok] at did
         cases did
-        exact ⟨fd, m, l, by rw [same] at w; exact w⟩
+        exact ⟨o, fd, m, ok_lift g, l, by rw [same] at w; exact w⟩
       · cases did
 
 def clean (k : Kit) : BaseIO Bool := return (← k.list.get).isSome && !(← k.left.get)
