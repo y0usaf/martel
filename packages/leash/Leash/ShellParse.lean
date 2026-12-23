@@ -929,8 +929,8 @@ def Level.plain : Level := { place := .plain }
 def charBefore (start : Nat) (s : PSt) : Char :=
   if s.pos ≤ start then ' ' else s.cs[s.pos - 1]?.getD ' '
 
-def isPlainChar (c : Char) : Bool :=
-  c.isAlphanum || c == '/' || c == '-' || c == '.' || c == '_'
+@[inline] def isPlainChar (c : Char) : Bool :=
+  (c >= 'a' && c <= 'z') || (c >= '-' && c <= '9') || (c >= 'A' && c <= 'Z') || c == '_'
 
 def plainEnd (cs : Array Char) (blanks : Bool) : Nat → Nat → Nat
   | 0, i => i
