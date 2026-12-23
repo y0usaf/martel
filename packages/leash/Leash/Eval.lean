@@ -5997,6 +5997,7 @@ def applyRedirsFuel (fuel : Nat) (s : ReplState) (redirs : List SRedir)
   match fuel with
   | 0 => do pure (← limitHit s, .error "")
   | f + 1 => do
+    if redirs.isEmpty then return (s, .ok ())
     let s ← if s.x.shared && redirs.any (fun r => r.fd > 9 || r.into.isSome || r.op matches .dup _ true) then ownProcess s else pure s
     let land := fun (st : ReplState) (p : SPart) (text : String) => do
       let (st, name, key) ← match p with
