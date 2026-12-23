@@ -5529,7 +5529,7 @@ def expandWordFieldsFuel (fuel : Nat) (s : ReplState) (mode : WordMode) (w : SWo
         put st o t
     let flat := fun (st : ReplState) (o : WordFields) =>
       let pieces := o.cur.reverse.filter fun x => x.2 || !x.1.isEmpty
-      if !o.lists || pieces.isEmpty then pieces else
+      if !o.lists || pieces.isEmpty || (first st == " " && !o.quotedLists) then pieces else
       let o' := pieces.foldl (fun o x => if x.2 then { o with cur := x :: o.cur, edge := .inside } else split (ifsOf st) o x.1) (opened {} (pieces.head?.filter (!·.2) |>.elim "" (·.1)))
       let fields := (if o'.edge matches .inside then o'.cur :: o'.done else o'.done).reverse.map fun field =>
         match field.reverse.filter (!·.1.isEmpty) with
