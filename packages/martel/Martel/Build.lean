@@ -358,77 +358,12 @@ def synthesizeUintComplement (fnName xorName : String) (ty : Martel.Lir.IrType) 
     .ret (.var vRes)))
   .fdecl fnName #[p0] ty body
 
-mutual
-def scanUsizeCtorsAlt (acc : Array (UInt16 × UInt16)) : Martel.Lir.Alt → Array (UInt16 × UInt16)
-  | .ctor _ b => scanUsizeCtorsBody acc b
-  | .dflt b => scanUsizeCtorsBody acc b
-  termination_by a => sizeOf a
-
-def scanUsizeCtorsBody (acc : Array (UInt16 × UInt16)) : Martel.Lir.FnBody → Array (UInt16 × UInt16)
-  | .vdecl _ _ e r =>
-    let acc1 := match e with
-      | .ctor info _ => if info.usizeCnt > 0 then acc.push (info.size, info.ssize) else acc
-      | .reuse _ info _ _ => if info.usizeCnt > 0 then acc.push (info.size, info.ssize) else acc
-      | _ => acc
-    scanUsizeCtorsBody acc1 r
-  | .jdecl _ _ v r => scanUsizeCtorsBody (scanUsizeCtorsBody acc v) r
-  | .set _ _ _ r | .setTag _ _ r | .uset _ _ _ r | .sset _ _ _ _ _ r
-  | .inc _ _ _ _ r | .dec _ _ _ _ r | .del _ r => scanUsizeCtorsBody acc r
-  | .case _ _ _ alts => alts.foldl scanUsizeCtorsAlt acc
-  | _ => acc
-  termination_by b => sizeOf b
-end
-
-mutual
-def adjustUsizeAlt (sub : UInt16) : Martel.Lir.Alt → Martel.Lir.Alt
-  | .ctor info b => .ctor info (adjustUsizeBody sub b)
-  | .dflt b => .dflt (adjustUsizeBody sub b)
-  termination_by a => sizeOf a
-
-def adjustUsizeBody (sub : UInt16) : Martel.Lir.FnBody → Martel.Lir.FnBody
-  | .vdecl v ty e r =>
-    let e' := match e with
-      | .uproj idx x => .uproj (if idx ≥ sub then (idx.toNat - sub.toNat).toUInt16 else idx) x
-      | other => other
-    .vdecl v ty e' (adjustUsizeBody sub r)
-  | .jdecl jp ps v r => .jdecl jp ps (adjustUsizeBody sub v) (adjustUsizeBody sub r)
-  | .set v idx a r => .set v idx a (adjustUsizeBody sub r)
-  | .setTag v c r => .setTag v c (adjustUsizeBody sub r)
-  | .uset v idx y r => .uset v (if idx ≥ sub then (idx.toNat - sub.toNat).toUInt16 else idx) y (adjustUsizeBody sub r)
-  | .sset v n off y ty r => .sset v n off y ty (adjustUsizeBody sub r)
-  | .inc v n c p r => .inc v n c p (adjustUsizeBody sub r)
-  | .dec v n c p r => .dec v n c p (adjustUsizeBody sub r)
-  | .del v r => .del v (adjustUsizeBody sub r)
-  | .case tid v ty alts => .case tid v ty (alts.map (adjustUsizeAlt sub))
-  | other => other
-  termination_by b => sizeOf b
-end
-
-def uniqueUsizeScalarObjCount (decls : Array Martel.Lir.Decl) : Option UInt16 := Id.run do
-  let mut infos : Array (UInt16 × UInt16) := #[]
-  for d in decls do
-    match d with
-    | .fdecl _ _ _ b => infos := scanUsizeCtorsBody infos b
-    | _ => pure ()
-  if infos.isEmpty then return none
-  let mut objCnt : Option UInt16 := none
-  let mut hasScalar : Bool := false
-  for (sz, ssz) in infos do
-    if ssz > 0 then hasScalar := true
-    match objCnt with
-    | none => objCnt := some sz
-    | some prev => if prev != sz then return none
-  match objCnt with
-  | some sz => if hasScalar && sz > 0 then some sz else none
-  | none => none
-
 def patchLirExterns (m : Martel.Lir.Module) : Martel.Lir.Module := Id.run do
   let mut existing : HSet String := {}
   let mut needExtra : Array Martel.Lir.Decl := #[]
   let mut changed := false
   for d in m.decls do
     existing := existing.insert d.name
-  let usizeAdj := uniqueUsizeScalarObjCount m.decls
   let mut newDecls : Array Martel.Lir.Decl := Array.mkEmpty (m.decls.size + 10)
   for d in m.decls do
     match d with
@@ -459,13 +394,6 @@ def patchLirExterns (m : Martel.Lir.Module) : Martel.Lir.Module := Id.run do
       changed := true
       newDecls := newDecls.push (synthesizeUintComplement "UInt8.complement" "UInt8.xor" .uint8 0xff ps)
       needExtra := needExtra.push (.extern "UInt8.xor" #[{ var := 1, borrow := false, ty := .uint8 }, { var := 2, borrow := false, ty := .uint8 }] .uint8)
-    | .fdecl fn ps rt b =>
-      match usizeAdj with
-      | some sub =>
-        changed := true
-        newDecls := newDecls.push (.fdecl fn ps rt (adjustUsizeBody sub b))
-      | none =>
-        newDecls := newDecls.push d
     | _ =>
       newDecls := newDecls.push d
   if !changed then return m
