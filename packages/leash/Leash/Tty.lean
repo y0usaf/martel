@@ -571,9 +571,9 @@ def histAt (history : List String) (i : Nat) : List Char :=
 def physRows (s : String) (w : Nat) : Nat :=
   if s.isEmpty then 0 else (s.splitOn "\n").foldl (fun acc l => acc + max 1 ((visibleLen l + w - 1) / max 1 w)) 0
 
-def redrawTop (hk : EditHooks) (oldW newW : Nat) (extra : String) (oldHead newHead : String := "") : IO Unit := do
+def redrawTop (hk : EditHooks) (oldW newW laidW : Nat) (extra : String) (oldHead newHead : String := "") : IO Unit := do
   let t0 := hk.top oldW
-  let rows := physRows t0 newW + physRows oldHead newW
+  let rows := physRows t0 laidW + physRows oldHead laidW
   let up := if rows == 0 then "" else esc ++ toString rows ++ "A"
   let t1 := hk.top newW
   let body := if t1.isEmpty then "" else String.join (t1.splitOn "\n" |>.map (· ++ "\r\n"))
@@ -638,13 +638,15 @@ def editLoop (t : Theme) (p2 : String) (env : List (String × String))
     if let .winch := k then
       let _ ← nativePollWinch
       let w ← termWidth
-      putOut (goUp (place (max w 2) drawn.pre drawn.rest).val.1).val
+      let kept := envVal env "TERM_PROGRAM" == some "tern" && (p2.splitOn "\x1b]133;").length > 1
+      let laidW := if kept then width else w
+      putOut (goUp (if kept then drawn.back else (place (max w 2) drawn.pre drawn.rest).val.1)).val
       drawn := {}
       if head.isEmpty then
-        redrawTop hk width w ""
+        redrawTop hk width w laidW ""
       else
         let nh ← hk.reHead w
-        redrawTop hk width w "" head nh
+        redrawTop hk width w laidW "" head nh
         head := nh
       width := w
       continue
@@ -656,7 +658,7 @@ def editLoop (t : Theme) (p2 : String) (env : List (String × String))
         putOut (goUp drawn.back).val
         drawn := {}
         let o := String.join ((wout.splitOn "\n").intersperse "\r\n")
-        redrawTop hk width width (o ++ (if wout.endsWith "\n" then "" else "\r\n"))
+        redrawTop hk width width width (o ++ (if wout.endsWith "\n" then "" else "\r\n"))
       continue
     if st.searching then
       match k with
