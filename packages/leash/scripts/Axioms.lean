@@ -451,6 +451,7 @@ import Leash.FastScan
 #print axioms Leash.ShellParse.keywordAt_quote
 #print axioms Leash.ShellParse.pushChars_exact
 #print axioms Leash.ShellParse.pSlice_exact
+#print axioms Leash.ShellParse.Level.inText_exact
 #print axioms Leash.ShellParse.Level.new_outside_text
 #print axioms Leash.ShellParse.Level.begin_once
 #print axioms Leash.ShellParse.charBefore_start

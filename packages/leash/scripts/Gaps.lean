@@ -568,7 +568,6 @@ unproven Leash.ShellParse.pSkipHws
 unproven Leash.ShellParse.pSkipHwsComment
 unproven Leash.ShellParse.pSkipHwsF
 unproven Leash.ShellParse.pSkipNewlines
-unproven Leash.ShellParse.pSlice
 unproven Leash.ShellParse.pWhileF
 unproven Leash.ShellParse.parseArrayElems
 unproven Leash.ShellParse.parseLines

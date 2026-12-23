@@ -937,6 +937,10 @@ def Level.inText (l : Level) : Bool :=
     | .brace => true
     | _ => false
 
+theorem Level.inText_exact (l : Level) : l.inText = true ↔ l.quoted = true ∨ l.place = .brace := by
+  unfold Level.inText
+  cases l.place <;> simp
+
 def Level.fresh : Level := {}
 
 def Level.plain : Level := { place := .plain }
