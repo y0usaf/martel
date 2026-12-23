@@ -5725,9 +5725,9 @@ def callFunctionFuel (fuel : Nat) (s : ReplState) (name bodySrc : String) (args 
   | 0 => do pure (abortEval 1 (← limitHit s))
   | f + 1 => do
     let home := if s.x.place.on then some ((s.x.place.bodies.lookup name).getD (1, "")) else none
-    match parseScript bodySrc (home.map (·.1)) with
+    match ShellParse.parseBody bodySrc (home.map (·.1)) with
     | .error e => pure (setLastExit s 2, errRes s!"parse error in function: {e.msg}" 2)
-    | .ok body =>
+    | .ok (body, _) =>
       let savedPos := s.posArgs
       let hidden := fun (k : String) => ((k == "RETURN" || k == "DEBUG") && !s.x.functrace) || (k == "ERR" && !s.x.errtrace)
       let saved := s.traps.filter (hidden ·.1)
