@@ -300,42 +300,73 @@ def code (source : String) (lang : Option String := none) (wrap : Bool := false)
 def ansi (output : String) (follow : Bool := false) : Node :=
   make "ansi" ([("text", .str output)] ++ flag "follow" follow)
 
+structure ShellRun where
+  node : String
+  state : String
+  active : Bool := false
+  endedNs : Option Nat := none
+  steps : Option Nat := none
+
+instance : Enc ShellRun where
+  enc r := .obj ([("active", .bool r.active), ("state", .str r.state)] ++ opt "executedAtNs" r.endedNs ++
+    opt "executionSeq" r.steps)
+
 structure ShellPart where
   text : String
-  start : Nat
-  stop : Nat
-  node : Nat
-  style : Option String := none
+  style : String := ""
+  node : String := ""
+  range : Nat × Nat := (0, 0)
+  run : Option ShellRun := none
+  language : Option String := none
+  expanded : Option String := none
+  tip : Option String := none
 
-structure Ran where
-  parts : List ShellPart
-  bytes : Nat
-  node : Nat
-  state : String
-  output : String
-  detail : String
+structure ShellEffect where
+  kind : String
+  glyph : String
   label : String
-  endedNs : Nat
-  totalNs : Nat
-  steps : Nat
+  why : String
 
-def shell (r : Ran) : Node :=
-  let id := fun (n : Nat) => Json.str s!"0:0:{n}"
-  let shared : Props := [("active", .bool false), ("state", .str r.state), ("executedAtNs", enc r.endedNs),
-    ("executionSeq", enc r.steps)]
-  let part := fun (p : ShellPart) => Json.obj (shared ++ [("text", .str p.text), ("node", id p.node),
-    ("executionNode", id r.node), ("range", enc [p.start, p.stop])] ++ opt "style" p.style)
-  let row := Json.obj (shared ++ [("id", .str s!"row-0:0:{r.node}-0"), ("depth", enc 0), ("node", id r.node),
-    ("range", enc [0, r.bytes]), ("role", .str "stmt"), ("segments", .arr (r.parts.map part)),
-    ("effects", .arr []), ("meta", .str r.label), ("detail", .str r.detail)])
+structure ShellRow where
+  id : String
+  depth : Nat
+  node : String := ""
+  range : Nat × Nat
+  role : String
+  parts : List ShellPart
+  run : Option ShellRun := none
+  effects : List ShellEffect := []
+  label : Option String := none
+  detail : Option String := none
+
+private def runProps (r : Option ShellRun) : Props :=
+  match r.map enc with | some (.obj ps) => ps | _ => []
+
+private def named (key value : String) : Props := if value == "" then [] else [(key, .str value)]
+
+instance : Enc ShellPart where
+  enc p := .obj ([("text", .str p.text), ("range", enc [p.range.1, p.range.2])] ++ runProps p.run ++
+    named "style" p.style ++ named "node" p.node ++ named "executionNode" ((p.run.map (·.node)).getD "") ++
+    opt "language" p.language ++ opt "expanded" p.expanded ++ opt "tip" p.tip)
+
+instance : Enc ShellEffect where
+  enc e := .obj [("kind", .str e.kind), ("glyph", .str e.glyph), ("label", .str e.label), ("why", .str e.why)]
+
+instance : Enc ShellRow where
+  enc r := .obj ([("id", .str r.id), ("depth", enc r.depth), ("range", enc [r.range.1, r.range.2]),
+    ("role", .str r.role), ("segments", enc r.parts), ("effects", enc r.effects)] ++ named "node" r.node ++
+    runProps r.run ++ opt "meta" r.label ++ opt "detail" r.detail)
+
+def shell (rows : List ShellRow) (output : String) (elapsedNs : Nat := 0) (steps : Nat := 0)
+    (running : Bool := false) : Node :=
   let layers := ["color", "inline", "idioms", "effects", "unwrap"].map fun l => (l, Json.bool true)
   let preferences := Json.obj [("view", .str "pseudo"), ("layers", .obj layers), ("split", .bool false),
     ("playing", .bool false), ("speed", enc 1), ("expandedNodes", .arr [])]
-  let timeline := Json.obj [("length", enc r.steps), ("cursor", enc r.steps), ("elapsedNs", enc r.totalNs),
-    ("durationNs", enc r.totalNs)]
+  let timeline := Json.obj [("length", enc steps), ("cursor", enc steps), ("elapsedNs", enc elapsedNs),
+    ("durationNs", enc elapsedNs)]
   make "shell" [("lang", .str "bash"), ("replayEpoch", enc 0), ("liveOrigin", .bool true), ("steps", .bool true),
-    ("focus", .arr []), ("presentation", .obj [("preferences", preferences), ("rows", .arr [row]),
-      ("original", .arr []), ("output", .str r.output), ("running", .bool false), ("executing", .bool false),
+    ("focus", .arr []), ("presentation", .obj [("preferences", preferences), ("rows", enc rows),
+      ("original", .arr []), ("output", .str output), ("running", .bool running), ("executing", .bool running),
       ("watches", .arr []), ("timeline", timeline)])]
 
 structure Hunk where
