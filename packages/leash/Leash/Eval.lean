@@ -3222,9 +3222,11 @@ def applyRedirsLoop
       match ← resolveWritePath s p with
       | .error _ => pure .missing
       | .ok full => try pure (if (← System.FilePath.metadata full).type matches .file then .regular else .other) catch _ => pure .missing
-    opens := fun r o => do
-      let done ← redirOpen saved r.into.isSome s o.1.path (FileRules.modeFor o.1) o.1.mode (if o.1.which = .both then [1, 2] else [UInt32.ofNat r.fd])
-      if r.into.isNone then return done else return lateResult done (← undo.get)
+    opens := fun r o =>
+      if r.into.isNone then redirOpen saved false s o.1.path (FileRules.modeFor o.1) o.1.mode (if o.1.which = .both then [1, 2] else [UInt32.ofNat r.fd])
+      else do
+        let done ← redirOpen saved true s o.1.path (FileRules.modeFor o.1) o.1.mode (if o.1.which = .both then [1, 2] else [UInt32.ofNat r.fd])
+        return lateResult done (← undo.get)
     again := fun r w => do
       let fd := match w with | .both => 1 | _ => UInt32.ofNat r.fd
       try pure (if (← System.FilePath.metadata (fdPath fd)).type matches .file then .regular else .other) catch _ => pure .regular
