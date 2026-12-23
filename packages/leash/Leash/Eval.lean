@@ -3920,6 +3920,14 @@ where
     | .param name op arg => if isElse op then (.param name op [.lit "\x00"], some arg) else (p, none)
     | .arrElem name idx op arg => if isElse op then (.arrElem name idx op [.lit "\x00"], some arg) else (p, none)
     | _ => (p, none)
+  plain (s : ReplState) : SPart → Option String
+    | .param name "" _ =>
+      if (s.x.place.on && (name == "RANDOM" || name == "SRANDOM")) || (s.x.shared && name == "BASHPID") || (s.posArgs.isEmpty && (name == "@" || name == "*")) then none
+      else lookupParamVal s name
+    | .arrElem name [.lit "@"] "" _ => match arrayVals s name with
+      | [] => none
+      | elems => some (" ".intercalate elems)
+    | _ => none
   counted : Nat → List SPart → List SPart
     | 0, ps => ps
     | n + 1, ps => ps.map fun p => match p with
@@ -5320,6 +5328,7 @@ def expandPartsFlatFuel (fuel : Nat) (s : ReplState) (ps : List SPart)
   match fuel with
   | 0 => do pure (← limitHit s, .error "")
   | f + 1 => match ps with
+    | [.lit t] => pure (s, .ok t)
     | [p] => expandPartFlatFuel f s p psRefOpt quoted assigns
     | ps => expandPartsFlatM (fun st p => expandPartFlatFuel f st p psRefOpt quoted assigns) s "" ps
 
@@ -5462,7 +5471,8 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
     IO (ReplState × Except String String) :=
   match fuel with
   | 0 => do pure (← limitHit s, .error "")
-  | f + 1 => do
+  | f + 1 =>
+    if let some t := assignTarget.plain s p then pure (s, .ok t) else do
     let apart := fun (st : ReplState) =>
       match ((getShellVar st "IFS").getD " ").toList with | c :: _ => String.singleton c | [] => " "
     let choose := fun (s : ReplState) (name : String) (key : Option String) (op : String) (arg : List SPart) (valOpt : Option String) (missing : Bool) (idx : List SPart) =>
