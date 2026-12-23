@@ -582,6 +582,24 @@ def pushChars (cs : Array Char) : Nat → Nat → String → String
 def pSlice (st : PSt) (start stop : Nat) : String :=
   pushChars st.cs (min stop st.cs.size - start) start ""
 
+theorem pushChars_exact (cs : Array Char) (n i : Nat) (acc : String) :
+    (pushChars cs n i acc).toList = acc.toList ++ (cs.toList.drop i).take n := by
+  induction n generalizing i acc with
+  | zero => simp [pushChars]
+  | succ n ih =>
+    unfold pushChars
+    by_cases h : i < cs.size
+    · have at_i : cs.toList.drop i = cs[i] :: cs.toList.drop (i + 1) := by
+        rw [List.drop_eq_getElem_cons (by simpa using h)]
+        simp
+      simp [h, ih, at_i]
+    · have past : cs.toList.drop i = [] := List.drop_eq_nil_of_le (by simpa using h)
+      simp [h, past]
+
+theorem pSlice_exact (st : PSt) (start stop : Nat) :
+    (pSlice st start stop).toList = (st.cs.toList.drop start).take (min stop st.cs.size - start) := by
+  simp [pSlice, pushChars_exact]
+
 def isWordBreak (c : Char) : Bool :=
   c == ' ' || c == '\t' || c == '\r' || c == '\n' ||
   c == '|' || c == '&' || c == ';' || c == '(' || c == ')' ||
@@ -923,14 +941,27 @@ def Level.fresh : Level := {}
 
 def Level.plain : Level := { place := .plain }
 
+theorem Level.new_outside_text : Level.fresh.inText = false ∧ Level.plain.inText = false := by
+  decide
+
 @[inline] def Level.begin (l : Level) (s : PSt) : Level :=
   if l.inText || l.word then l else l.enter s
+
+theorem Level.begin_once (l : Level) (s : PSt) (h : l.word = true) : l.begin s = l := by
+  simp [Level.begin, h]
 
 def charBefore (start : Nat) (s : PSt) : Char :=
   if s.pos ≤ start then ' ' else s.cs[s.pos - 1]?.getD ' '
 
+theorem charBefore_start (s : PSt) : charBefore s.pos s = ' ' := by
+  simp [charBefore]
+
 @[inline] def isPlainChar (c : Char) : Bool :=
   (c >= 'a' && c <= 'z') || (c >= '-' && c <= '9') || (c >= 'A' && c <= 'Z') || c == '_'
+
+theorem isPlainChar_special (c : Char) (h : c ∈ "\n\\'\"#<>$()};&| \t\r`".toList) : isPlainChar c = false := by
+  simp at h
+  rcases h with h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h <;> subst h <;> decide
 
 def plainEnd (cs : Array Char) (blanks : Bool) : Nat → Nat → Nat
   | 0, i => i
@@ -941,8 +972,45 @@ def plainEnd (cs : Array Char) (blanks : Bool) : Nat → Nat → Nat
       if isPlainChar c || (blanks && c == ' ' && cs[i + 1]?.any isPlainChar) then plainEnd cs blanks f (i + 1)
       else i
 
+theorem plainEnd_forward (cs : Array Char) (blanks : Bool) (f i : Nat) : i ≤ plainEnd cs blanks f i := by
+  induction f generalizing i with
+  | zero => simp [plainEnd]
+  | succ f ih =>
+    unfold plainEnd
+    split
+    · exact Nat.le_refl i
+    · split
+      · exact Nat.le_trans (Nat.le_succ i) (ih (i + 1))
+      · exact Nat.le_refl i
+
+theorem plainEnd_only_plain (cs : Array Char) (blanks : Bool) (f i j : Nat) (from_i : i ≤ j)
+    (before : j < plainEnd cs blanks f i) :
+    ∃ c, cs[j]? = some c ∧ (isPlainChar c = true ∨ (blanks = true ∧ c = ' ')) := by
+  induction f generalizing i with
+  | zero => simp [plainEnd] at before; omega
+  | succ f ih =>
+    unfold plainEnd at before
+    split at before
+    · omega
+    · rename_i c here
+      split at before
+      · rename_i plain
+        by_cases same : j = i
+        · subst same
+          refine ⟨c, here, ?_⟩
+          simp at plain
+          rcases plain with plain | plain
+          · exact .inl plain
+          · exact .inr plain.1
+        · exact ih (i + 1) (by omega) before
+      · omega
+
 def skipPlain (f : Nat) (blanks : Bool) (st : PSt) : PSt :=
   { st with pos := plainEnd st.cs blanks f (st.pos + 1) }
+
+theorem skipPlain_moves (f : Nat) (blanks : Bool) (st : PSt) :
+    st.pos < (skipPlain f blanks st).pos ∧ (skipPlain f blanks st).cs = st.cs :=
+  ⟨plainEnd_forward st.cs blanks f (st.pos + 1), rfl⟩
 
 def scanCmdSubBody (st : PSt) : Except SynErr (String × PSt) :=
   let start := st.pos
