@@ -2546,6 +2546,11 @@ def enforceAbort (r : ReplState × EvalResult) : ReplState × EvalResult :=
 
 @[noinline] def setExt (s : ReplState) (f : ShellExt → ShellExt) : ReplState := { s with x := f s.x }
 
+theorem setExt_undone (s : ReplState) (f g : ShellExt → ShellExt) (h : g (f s.x) = s.x) :
+    setExt (setExt s f) g = s := by
+  show { s with x := g (f s.x) } = s
+  rw [h]
+
 def fault (s : ReplState) (e : String) (status : Int := 1) : ReplState × EvalResult :=
   if s.x.abort.isSome then enforceAbort (s, errRes e)
   else
