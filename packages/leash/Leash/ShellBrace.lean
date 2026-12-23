@@ -258,8 +258,9 @@ def expandBraceWord (w : SWord) : List SWord :=
     | w =>
       let w := coalesceLits (rejoined w)
       let w := match w with
-        | .lit t :: .sq _ :: _ | .lit t :: .dq _ :: _ =>
-          if t.startsWith "~:" && !t.contains '/' then w else Leash.ShellParse.expandAssignTilde false w
+        | .lit t :: rest =>
+          if t.startsWith "~:" && !t.contains '/' &&
+            (rest.takeWhile (fun p => match p with | .lit t => !t.contains '/' | _ => true)).any (· matches .sq _ | .dq _) then w else Leash.ShellParse.expandAssignTilde false w
         | _ => Leash.ShellParse.expandAssignTilde false w
       match w with
       | .lit t :: _ => if t.contains '=' then .lit "" :: w else w
