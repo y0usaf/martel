@@ -976,15 +976,15 @@ def usedHelpers (p : Program) (code : Code) : UInt64 := Id.run do
         | _ => pure ()
   return used
 
-def wordAt (code : ByteArray) (at_ : Nat) : Nat :=
-  (List.range 4).foldr (fun i n => n * 256 + (code.data.getD (at_ + i) 0).toNat) 0
+def wordAt (code : Array UInt8) (at_ : Nat) : Nat :=
+  (List.range 4).foldr (fun i n => n * 256 + (code.getD (at_ + i) 0).toNat) 0
 
-def jumpsTo (code : ByteArray) (at_ : Nat) : Int :=
+def jumpsTo (code : Array UInt8) (at_ : Nat) : Int :=
   let distance := wordAt code at_
   (at_ : Int) + 4 + if distance < 0x80000000 then (distance : Int) else (distance : Int) - 0x100000000
 
 structure Linked where
-  code : ByteArray
+  code : Array UInt8
   codeBase : Nat
   bssBase : Nat
   starts : Array (Option (Nat × Nat))
@@ -997,7 +997,7 @@ def Linked.helper (k : Linked) (label : Nat) : Option Int := (arrGetD k.helperLa
 def Linked.helpersMatch (k : Linked) (want : Bytes) : Bool :=
   let covered := want.fixups.foldl (fun out (pos, _) => (List.range 4).foldl (fun out i => aset out (pos + i) true) out)
     (arrReplicate want.code.size false)
-  (List.range want.code.size).all (fun i => arrGetD covered i false || k.code.data.getD (k.helpersAt + i) 0 == arrGetD want.code i 0) &&
+  (List.range want.code.size).all (fun i => arrGetD covered i false || k.code.getD (k.helpersAt + i) 0 == arrGetD want.code i 0) &&
     want.fixups.all fun (pos, kind, val, trail) =>
       let target := jumpsTo k.code (k.helpersAt + pos) + trail
       match kind with
@@ -1007,13 +1007,13 @@ def Linked.helpersMatch (k : Linked) (want : Bytes) : Bool :=
       | _ => false
 
 def Linked.callEnds (k : Linked) (op : Op) (at_ : Nat) : Option Nat :=
-  let toLabel (target : Option Int) := if k.code.data.getD at_ 0 == 0xe8 && some (jumpsTo k.code (at_ + 1)) == target then some (at_ + 5) else none
+  let toLabel (target : Option Int) := if k.code.getD at_ 0 == 0xe8 && some (jumpsTo k.code (at_ + 1)) == target then some (at_ + 5) else none
   match op with
   | .call f => toLabel (k.start f)
   | .callRc _ dec r => toLabel (k.helper (Martel.Emit.rtRc + (if dec then 16 else 0) + r.toNat))
   | .callCtor => toLabel (k.helper Martel.Emit.rtActor)
   | .callAt _ => match opBytes [op] with
-    | .ok bytes => if (k.code.extract at_ (at_ + bytes.code.size)).data == bytes.code then some (at_ + bytes.code.size) else none
+    | .ok bytes => if k.code.extract at_ (at_ + bytes.code.size) == bytes.code then some (at_ + bytes.code.size) else none
     | .error _ => none
   | _ => none
 
@@ -1025,7 +1025,7 @@ def Linked.findCall (k : Linked) (op : Op) (at_ stop : Nat) : Option Nat := k.fi
 
 def knownCalls (k : Linked) (starts : HMap Nat Nat) (at_ stop : Nat) : Nat :=
   (List.range (stop - at_)).foldl (fun n i =>
-    if k.code.data.getD (at_ + i) 0 == 0xe8 then
+    if k.code.getD (at_ + i) 0 == 0xe8 then
       let target := jumpsTo k.code (at_ + i + 1)
       let inHelpers := (List.range 32).any (fun h => k.helper (Martel.Emit.rtRc + h) == some target) || k.helper Martel.Emit.rtActor == some target
       if inHelpers || (0 ≤ target && (starts.get? target.toNat).isSome) then n + 1 else n
@@ -1087,7 +1087,7 @@ def Ending.describe : Ending → String
 def runsAtRealAddresses (l : Loaded) (words : ReturnWords) : IO Bool := do
   let choices := (Array.range 8).map fun i => choiceFor l.placement l.launch.memory.stackLow i
   let real := (runSystem (machineOf l (codeOf l.placement.program) words) choices {} 4000000).1
-  let means := (runSystem (meaning 8 l.placement.program l.launch) choices {} 1000000).1
+  let means := (runSystem (meaning 8 l.placement.program l.launch) choices {} 4000000).1
   let same := real.ending.describe == means.ending.describe && real.kernel.stdout.data == means.kernel.stdout.data &&
     real.kernel.stderr.data == means.kernel.stderr.data
   IO.println s!"  {if same then "" else "FAIL "}run with those addresses: {real.ending.describe} after {real.steps} machine steps; its meaning: {means.ending.describe} after {means.steps} steps; {real.kernel.stdout.size + real.kernel.stderr.size} bytes written"
@@ -1104,8 +1104,8 @@ def checkLinked (lm : Martel.LeanIr.LoweredModule) (l : Loaded) (path : String) 
   | .error e => refuse e
   | .ok (emitted, _, stats) =>
     let offset := Martel.Elf.codeOffset (Martel.Elf.phnum lm.bssLen)
-    let code := file.extract offset (offset + emitted.size)
-    if code.data != emitted.data then return ← refuse "the linked file is not what this martel writes from this input"
+    let code := (file.extract offset (offset + emitted.size)).data
+    if code != emitted.data then return ← refuse "the linked file is not what this martel writes from this input"
     let model := codeOf p
     let used := usedHelpers p model
     match bytesOf (emitBlocks (helperBlocks (martelHelpers p.rc) used)) with
