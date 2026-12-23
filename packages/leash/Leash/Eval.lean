@@ -5651,7 +5651,7 @@ def expandWordFieldsFuel (fuel : Nat) (s : ReplState) (mode : WordMode) (w : SWo
         | .error e, _ => return (cur, .error e)
         | .ok "\x00", some arg =>
           let base := { out with noItems := false, hadNull := false }
-          let special := whole || (!quoted && !(first cur).isEmpty && first cur != " ")
+          let special := whole || (!quoted && !(first cur).isEmpty && (first cur != " " || arg.any (fun p => match p with | .dq ps => assignTarget.within (fun _ p => which p == "@") 32 false ps | _ => false)))
           let (inner, base) := if special then (.pieces, {}) else if apart then (.apartDefault, {}) else (if quoted then .quoted else .instead, { base with lists := false })
           let (cur', r) ← expandWordFieldsFuel f cur inner arg base psRefOpt
           cur := cur'
