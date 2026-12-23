@@ -4,70 +4,6 @@ namespace Martel.Semantics
 
 open Martel.Ir
 
-def heldAt (words : ReturnWords) (block : Spot) (ops : List Op) : Bool :=
-  (List.range ops.length).all fun i =>
-    !((ops[i]?.map Op.returns).getD false) || decide (words.place (words.word ⟨block, i + 1⟩) = some ⟨block, i + 1⟩)
-
-theorem heldAt_get {words : ReturnWords} {block : Spot} {ops : List Op} (h : heldAt words block ops = true) {i : Nat} {op : Op} (e : ops[i]? = some op)
-    (returns : op.returns = true) : words.place (words.word ⟨block, i + 1⟩) = some ⟨block, i + 1⟩ := by
-  have lt : i < ops.length := (List.getElem?_eq_some_iff.mp e).1
-  have one := List.all_eq_true.mp h i (List.mem_range.mpr lt)
-  simp only [e, Option.map_some, Option.getD_some, returns, Bool.not_true, Bool.false_or, decide_eq_true_eq] at one
-  exact one
-
-def allHeld (words : ReturnWords) (p : Program) (code : Code) (main : FnId) : Bool :=
-  heldAt words .start [.call main] && heldAt words .slow code.helpers.slow && (List.range p.funcs.size).all fun f =>
-    heldAt words (.entry f.toUInt32) (code.entry f.toUInt32) && (List.range (p.func f.toUInt32).insts.size).all fun pc =>
-      heldAt words (.site f.toUInt32 pc) (code.ops main (.site f.toUInt32 pc))
-
-def bent (entry : IrFunc → Allocation → List Op) (site : List Op → List Op)
-    (helpers : Option RtStubs → Helpers := martelHelpers) (p : Program) : Option Code :=
-  some (assemble p (martelAllocations p) entry (fun func a pc => (siteOps p.rc func a pc).map fun (ops, next) => (site ops, next)) helpers)
-
-theorem siteOps_past (rc : Option RtStubs) (func : IrFunc) (a : Allocation) {pc : Nat} (h : func.insts.size ≤ pc) :
-    siteOps rc func a pc = none := by
-  unfold siteOps arrGetD
-  rw [dite_eq_right (Nat.not_lt.mpr h)]
-
-theorem bent_distinct {words : ReturnWords} {p : Program} {main : FnId} {entry : IrFunc → Allocation → List Op}
-    {site : List Op → List Op} {helpers : Option RtStubs → Helpers} {code : Code}
-    (e : bent entry site helpers p = some code) (one : (helpers p.rc).OneCall) (outside : (entry {} default).all (!·.returns) = true)
-    (held : allHeld words p code main = true) : words.Distinct code main := by
-  cases e
-  simp only [allHeld, Bool.and_eq_true] at held
-  intro block i op at_ returns
-  cases block with
-  | start => exact heldAt_get held.1.1 at_ returns
-  | slow => exact heldAt_get held.1.2 at_ returns
-  | rc dec r => exact absurd ((one.rc dec r).below 0 i op at_ returns) (Nat.not_lt_zero _)
-  | ctor => exact absurd (one.ctor.below 0 i op at_ returns) (Nat.not_lt_zero _)
-  | entry f =>
-    by_cases known : f.toNat < p.funcs.size
-    · have one := (Bool.and_eq_true _ _ ▸ List.all_eq_true.mp held.2 f.toNat (List.mem_range.mpr known)).1
-      rw [show f.toNat.toUInt32 = f from UInt32.ofNat_toNat] at one
-      exact heldAt_get one at_ returns
-    · have empty : p.func f = {} := by unfold Program.func arrGetD; rw [dite_eq_right known]
-      have none' : arrGetD (martelAllocations p) f.toNat default = default := by
-        unfold arrGetD martelAllocations; rw [dite_eq_right (by simpa using known)]
-      have here : (entry {} default)[i]? = some op := by
-        have at_ : (entry (p.func f) (arrGetD (martelAllocations p) f.toNat default))[i]? = some op := at_
-        rwa [empty, none'] at at_
-      have one := List.all_eq_true.mp outside op (List.mem_of_getElem? here)
-      rw [returns] at one; cases one
-  | site f pc =>
-    by_cases inside : pc < (p.func f).insts.size
-    · have known : f.toNat < p.funcs.size := by
-        apply Classical.byContradiction; intro no
-        unfold Program.func arrGetD at inside
-        rw [dite_eq_right no] at inside
-        exact Nat.not_lt_zero _ inside
-      have one := (Bool.and_eq_true _ _ ▸ List.all_eq_true.mp held.2 f.toNat (List.mem_range.mpr known)).2
-      rw [show f.toNat.toUInt32 = f from UInt32.ofNat_toNat] at one
-      exact heldAt_get (List.all_eq_true.mp one pc (List.mem_range.mpr inside)) at_ returns
-    · have none' : siteOps p.rc (p.func f) (arrGetD (martelAllocations p) f.toNat default) pc = none :=
-        siteOps_past _ _ _ (Nat.not_lt.mp inside)
-      simp [Code.ops, assemble, none'] at at_
-
 theorem shows_exactly {b : Behaviour} {w : Word} (h : b.Shows (.stops [] (.returned (some w)))) : b = .stops [] (.returned (some w)) := by
   cases b with
   | runs _ => exact h.elim
@@ -498,12 +434,6 @@ def misalignReturn : Op → Op
 theorem misaligned_stack_refused : ¬ CallsPreserved 8 (bent misalignFrame (everyOp misalignReturn)) :=
   refutes lowBits8_supported (allocations := lowBitsAllocations) (by decide +kernel)
     (stackLowBits_means (mask := 7) (fun _ h => low_bits_zero (k := 3) h (by decide)) (by decide +kernel)) (by decide +kernel)
-
-theorem martelCalls_bent : bent entryOps id = martelCalls := by
-  funext p
-  show some (assemble _ _ _ (fun func a pc => (siteOps p.rc func a pc).map fun (ops, next) => (id ops, next)) _) = _
-  simp only [id_eq, Option.map_id']
-  rfl
 
 theorem martel_refused_at_sixteen : ¬ CallsPreserved 16 martelCalls :=
   martelCalls_bent ▸ refutes lowBits16_supported (allocations := lowBitsAllocations) (by decide +kernel)

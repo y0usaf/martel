@@ -285,4 +285,70 @@ theorem lost_page_is_refused : ¬ GoodLaunch withoutPages := by
   cases Nat.lt_one_iff.mp inside
   exact absurd enough (by decide : ¬ 41 * 4096 ≤ 0 * pageBytes)
 
+theorem foldl_grows {α : Type} {g : Nat → α → Nat} (grows : ∀ n x, n ≤ g n x) : ∀ (xs : List α) (n : Nat), n ≤ xs.foldl g n
+  | [], n => Nat.le_refl n
+  | x :: xs, n => Nat.le_trans (grows n x) (foldl_grows grows xs (g n x))
+
+theorem foldl_reaches {α : Type} {g : Nat → α → Nat} (grows : ∀ n x, n ≤ g n x) {k : Nat} {x : α} (reaches : ∀ n, k ≤ g n x) :
+    ∀ {xs : List α}, x ∈ xs → ∀ n, k ≤ xs.foldl g n
+  | y :: xs, mem, n => by
+    rcases List.mem_cons.mp mem with rfl | mem
+    · exact Nat.le_trans (reaches n) (foldl_grows grows xs _)
+    · exact foldl_reaches grows reaches mem (g n y)
+
+theorem mostArguments_covers {p : Program} {func : IrFunc} {inst : Inst} {len : UInt8} (known : func ∈ p.funcs) (here : inst ∈ func.insts)
+    (call : (∃ d c t s, inst = .call d c t s len) ∨ ∃ d c t s, inst = .indirectCall d c t s len) : len.toNat ≤ mostArguments p := by
+  unfold mostArguments
+  have grows : ∀ (n : Nat) (inst : Inst), n ≤ (match inst with
+      | .call _ _ _ _ len | .indirectCall _ _ _ _ len => max n len.toNat
+      | _ => n) := fun n inst => by split <;> omega
+  rw [← Array.foldl_toList]
+  refine foldl_reaches (fun n func => ?_) (fun n => ?_) (Array.mem_toList_iff.mpr known) 0
+  · rw [← Array.foldl_toList]
+    exact foldl_grows grows _ _
+  · rw [← Array.foldl_toList]
+    refine foldl_reaches grows (fun n => ?_) (Array.mem_toList_iff.mpr here) n
+    rcases call with ⟨_, _, _, _, rfl⟩ | ⟨_, _, _, _, rfl⟩ <;> exact Nat.le_max_right _ _
+
+theorem frameRoom_covers_calls {p : Program} {f : FnId} {inst : Inst} {len : UInt8} (known : f.toNat < p.funcs.size)
+    (here : inst ∈ (p.func f).insts) (call : (∃ d c t s, inst = .call d c t s len) ∨ ∃ d c t s, inst = .indirectCall d c t s len) :
+    outgoingBytes len.toNat + (p.func f).stackBytes.toNat + 128 * (p.func f).nVRegs + 400 ≤ frameRoom p f := by
+  have same : p.func f = p.funcs[f.toNat] := dite_eq_left known
+  have most := mostArguments_covers (p := p) (same ▸ Array.getElem_mem known) here call
+  unfold frameRoom outgoingBytes
+  omega
+
+def kernelLaunch (pages : Nat) (rest : Array Region) (args : Array Word) (low top : Nat) (frames : List (Nat × Nat)) : Launch where
+  memory := { regions := #[⟨low, pages * 4096, true, .replicate pages ByteArray.empty⟩] ++ rest, stackLow := low, stackHigh := low + pages * 4096, frames }
+  main := 0
+  args
+  stackTop := top
+
+theorem kernel_launch_good {pages low top : Nat} {rest : Array Region} {args : Array Word} {frames : List (Nat × Nat)}
+    (few : args.size ≤ 6) (page : low % 4096 = 0) (positive : 0 < low) (aligned : top % 16 = 0) (above : low ≤ top)
+    (below : top ≤ low + pages * 4096) (small : low + pages * 4096 < 2 ^ 64)
+    (live : ∀ frame ∈ frames, top ≤ frame.1 ∧ frame.2 ≤ low + pages * 4096)
+    (elsewhere : ∀ r ∈ rest, r.overlaps low (pages * 4096) = false) : GoodLaunch (kernelLaunch pages rest args low top frames) where
+  arguments := few
+  low := ⟨page, positive⟩
+  top := ⟨aligned, above, below, small⟩
+  frames := live
+  stack := by
+    refine ⟨0, by simp [kernelLaunch]; omega, ?_⟩
+    simp only [kernelLaunch]
+    refine ⟨by simp, by simp, by simp, by simp [pageBytes], ?_, ?_⟩
+    · intro page mem
+      simp only [Array.getElem_append_left (show 0 < #[(⟨low, pages * 4096, true, .replicate pages ByteArray.empty⟩ : Region)].size from Nat.one_pos)] at mem
+      simp at mem
+      exact .inl (by rw [mem.2]; rfl)
+    · intro j h ne
+      have big : 1 ≤ j := Nat.one_le_iff_ne_zero.mpr ne
+      rw [Array.getElem_append_right (by simpa using big)]
+      simpa using elsewhere _ (Array.getElem_mem _)
+
+theorem ordinary_launch_good : GoodLaunch (kernelLaunch 2048
+    #[⟨0x400000, 5000, true, .replicate 2 ByteArray.empty⟩, ⟨0x500000, 9000, false, .replicate 3 ByteArray.empty⟩]
+    #[1, 0x7ffffffde008, 0x7ffffffde018] 0x7fffff7ff000 0x7ffffffde000 [(0x7ffffffde000, 0x7ffffffff000)]) :=
+  kernel_launch_good (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide +kernel)
+
 end Martel.Semantics
