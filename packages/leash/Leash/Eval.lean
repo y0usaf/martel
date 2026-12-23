@@ -989,7 +989,7 @@ def getSpecialParam (s : ReplState) (name : String) : Option String :=
   | "PPID" => some (toString s.ppid)
   | "0" => some s.x.arg0
   | "-" => some (optFlagsStr s)
-  | "!" => some (match s.lastBgPid with | some p => toString p | none => "")
+  | "!" => s.lastBgPid.map toString
   | "OPTIND" =>
     match getShellVar s "OPTIND" with
     | some v => some v
@@ -1089,6 +1089,10 @@ def expandHome (s : ReplState) (user : String) : IO String := do
   if user == "-" then return (getShellVar s "OLDPWD").getD "~-"
   if user.isEmpty then
     if let some h := getShellVar s "HOME" then return h
+  let place := if user.startsWith "+" || user.startsWith "-" then (user.drop 1).toString else user
+  if let some n := if place.toList.all Char.isDigit then place.toNat? else none then
+    let dirs := s.cwd :: s.x.dirStack
+    if let some dir := (if user.startsWith "-" then dirs.reverse else dirs)[n]? then return dir
   try
     let status ← if user.isEmpty then IO.FS.readFile "/proc/self/status" else pure ""
     let uid := ((status.splitOn "\n").find? (·.startsWith "Uid:")).map fun l => (l.splitOn "\t").getD 2 ""
@@ -1726,7 +1730,7 @@ def pipeExitCode (pipefail : Bool) (codes : List Int) (lastCode : Int) : Int :=
 
 def isNounsetExempt (name : String) : Bool :=
   match name with
-  | "?" | "#" | "@" | "*" | "$" | "!" | "-" | "0" | "PPID" | "OPTIND" => true
+  | "?" | "#" | "@" | "*" | "$" | "-" | "0" | "PPID" | "OPTIND" => true
   | _ => false
 
 def opAllowsUnset (op : String) : Bool :=
@@ -2220,7 +2224,7 @@ def waitForJob (s : ReplState) (j : JobEntry) : IO (ReplState × Int × String �
     if s.x.sigMask != 0 then
       st ← settleJobs st
       if let some sig ← trappedSignal st then return (st, Int.ofNat (128 + sig), "", "")
-    let some cur := st.jobs.reverse.find? (·.pid == j.pid) | break
+    let some cur := st.jobs.reverse.find? (·.pid == j.pid) | match j.status with | .done ec => return (st, ec, "", "") | _ => break
     match cur.status, pendingMembers cur with
     | .done ec, _ =>
       return ({ st with jobs := st.jobs.map (fun k => if k.pid == j.pid then { k with id := 0, aged := k.aged || k.sub } else k) }, ec, "", "")
@@ -2277,7 +2281,7 @@ def evalWait (s : ReplState) (args : List String) : IO (ReplState × EvalResult)
     let mut st := s
     for j in s.jobs do
       if !j.sub || s.lastBgPid == some j.pid then st := (← waitForJob st j).1
-    st := { st with jobs := st.jobs.filter (fun j => !(j.sub && j.status.isDone)) }
+    st := { st with jobs := st.jobs.filter (fun j => !(j.sub && j.status.isDone)), x.subExits := [] }
     return done st (((← trappedSignal st).map (fun sig => Int.ofNat (128 + sig))).getD 0) none
   let mut st := s
   let mut last : Int := 0
@@ -3720,24 +3724,41 @@ def varIsSet (s : ReplState) (arg : String) : Except Failed (ReplState × Bool) 
     else if let some a := getArray s arg then .ok (s, (lookupSparseElem 0 a).isSome)
     else .ok (s, Leash.ShellParse.isValidVarName arg && (getSpecialParam s arg).isSome)
 
-def splitSubstrSpec : Nat → Nat → List Char → List Char → List Char × Option (List Char)
-  | _, _, acc, [] => (acc.reverse, none)
-  | 0, 0, acc, ':' :: rest => (acc.reverse, some rest)
-  | d, q + 1, acc, ':' :: rest => splitSubstrSpec d q (':' :: acc) rest
-  | d, q, acc, c :: rest =>
-    if c == '(' || c == '[' then splitSubstrSpec (d + 1) q (c :: acc) rest
-    else if c == ')' || c == ']' then splitSubstrSpec (d - 1) q (c :: acc) rest
-    else splitSubstrSpec d (if c == '?' then q + 1 else q) (c :: acc) rest
+def splitSubstrSpec (depth asked : Nat) (before : List SPart) : List SPart → List SPart × Option (List SPart)
+  | [] => (before.reverse, none)
+  | .lit t :: rest =>
+    match colon depth asked 0 t.toList with
+    | .inl (depth, asked) => splitSubstrSpec depth asked (.lit t :: before) rest
+    | .inr n => ((.lit (String.ofList (t.toList.take n)) :: before).reverse, some (.lit (String.ofList (t.toList.drop (n + 1))) :: rest))
+  | p :: rest => splitSubstrSpec depth asked (p :: before) rest
+where
+  colon : Nat → Nat → Nat → List Char → (Nat × Nat) ⊕ Nat
+    | d, q, _, [] => .inl (d, q)
+    | d, q, n, '\\' :: _ :: rest => colon d q (n + 2) rest
+    | d, q, n, c :: rest =>
+      if c == '(' then colon (d + 1) q (n + 1) rest
+      else if d > 0 then colon (if c == ')' then d - 1 else d) q (n + 1) rest
+      else if c == ':' then (if q == 0 then .inr n else colon d (q - 1) (n + 1) rest)
+      else colon d (if c == '?' then q + 1 else q) (n + 1) rest
 
-def evalSubstrRange (s : ReplState) (spec : String) (reads : Int → Bool) : Except Failed (ReplState × Int × Option Int) := do
-  let (off, len) := splitSubstrSpec 0 0 [] spec.toList
-  let (s1, o) ← evalArithInt s (String.ofList off)
-  if !reads o then return (s1, o, some 0)
-  match len with
-  | none => .ok (s1, o, none)
-  | some l =>
-    let (s2, n) ← evalArithInt s1 (String.ofList l)
-    .ok (s2, o, some n)
+def evalSubstrRange (expand : ReplState → List SPart → IO (ReplState × Except String String)) (s : ReplState) (spec : List SPart)
+    (reads : ReplState → Int → Bool) : IO (ReplState × Except String (Option (Int × Option Int))) := do
+  let (off, len) := splitSubstrSpec 0 0 [] spec
+  let number : ReplState → List SPart → IO (ReplState × Except String Int) := fun s ps => do
+    let (s, r) ← expand s ps
+    pure (match r with
+      | .error e => (s, .error e)
+      | .ok text => match evalArithInt s text with
+        | .error (s, e) => (s, .error e)
+        | .ok (s, n) => (s, .ok n))
+  let (s, r) ← number s off
+  match r, len with
+  | .error e, _ => pure (s, .error e)
+  | .ok o, len =>
+    if !reads s o then return (s, .ok none)
+    let some len := len | return (s, .ok (some (o, none)))
+    let (s, r) ← number s len
+    pure (s, r.map fun n => some (o, some n))
 
 def substrOf (off : Int) (lenOpt : Option Int) (v : String) : Except String String :=
   let cs := v.toList
@@ -3763,33 +3784,44 @@ def sliceIndexed (off : Int) (lenOpt : Option Int) (top : Nat) (xs : List (Nat �
     | none => .ok tail
     | some l => if l < 0 then .error s!"{l}: substring expression < 0" else .ok (tail.take l.toNat)
 
-def substrVal (s : ReplState) (spec v : String) : Except Failed (ReplState × String) := do
-  let (s1, off, len) ← evalSubstrRange s spec (fun o => o ≤ v.length && 0 ≤ o + v.length)
-  .ok (s1, ← (substrOf off len v).mapError (s1, ·))
+def substrVal (expand : ReplState → List SPart → IO (ReplState × Except String String)) (s : ReplState) (spec : List SPart) (v : String) :
+    IO (ReplState × Except String (Option String)) := do
+  let (s1, r) ← evalSubstrRange expand s spec (fun _ o => o ≤ v.length && 0 ≤ o + v.length)
+  pure (s1, r >>= fun range => match range with
+    | none => .ok none
+    | some (off, len) => some <$> substrOf off len v)
 
-def sliceArray (s : ReplState) (spec name : String) : Except Failed (ReplState × List String) := do
+def sliceArray (expand : ReplState → List SPart → IO (ReplState × Except String String)) (s : ReplState) (spec : List SPart) (name : String) :
+    IO (ReplState × Except String (List String)) := do
   let vals := arrayVals s name
-  match getArray s name with
-  | some arr =>
-    let top := (sparseMaxIdx arr).elim 0 (· + 1)
-    let (s1, off, len) ← evalSubstrRange s spec (fun o => o < top && 0 ≤ o + top)
-    .ok (s1, ← (sliceIndexed off len top ((getArray s1 name).getD [])).mapError (s1, ·))
-  | none =>
-    if isAssocName s name then
-      let (s1, off, len) ← evalSubstrRange s spec (fun o => o ≤ vals.length && 0 ≤ o + vals.length + 1)
-      let from_ := if off < 0 then off + vals.length + 1 else off
-      if from_ < 0 || off > vals.length then .ok (s1, [])
-      else match len with
+  if (getArray s name).isSome then
+    let top := fun (st : ReplState) => ((getArray st name).bind sparseMaxIdx).elim 0 (· + 1)
+    let (s1, r) ← evalSubstrRange expand s spec (fun st o => o < top st && 0 ≤ o + top st)
+    pure (s1, r >>= fun range => match range with
+      | none => .ok []
+      | some (off, len) => sliceIndexed off len (top s1) ((getArray s1 name).getD []))
+  else if isAssocName s name then
+    let (s1, r) ← evalSubstrRange expand s spec (fun _ o => o ≤ vals.length && 0 ≤ o + vals.length + 1)
+    pure (s1, r >>= fun range => match range with
+      | none => .ok []
+      | some (off, len) =>
+        let start := max 0 ((if off < 0 then off + vals.length + 1 else off) - 1)
+        match len with
         | some l =>
-          if l < 0 then .error (s1, s!"{l}: substring expression < 0")
-          else .ok (s1, sliceList (max 0 (from_ - 1)) (some (max 1 l)) (arrayVals s1 name))
-        | none => .ok (s1, sliceList (max 0 (from_ - 1)) none (arrayVals s1 name))
-    else (substrVal s spec (vals.headD "")).map fun (s1, t) => (s1, [t])
+          if l < 0 then .error s!"{l}: substring expression < 0"
+          else .ok (sliceList start (some (max 1 l)) (arrayVals s1 name))
+        | none => .ok (sliceList start none (arrayVals s1 name)))
+  else
+    let (s1, r) ← substrVal expand s spec (vals.headD "")
+    pure (s1, r.map Option.toList)
 
-def sliceParams (s : ReplState) (spec : String) : Except Failed (ReplState × List String) := do
-  let (s1, off, len) ← evalSubstrRange s spec (fun o => o ≤ s.posArgs.length + 1 && 0 ≤ o + s.posArgs.length + 1)
+def sliceParams (expand : ReplState → List SPart → IO (ReplState × Except String String)) (s : ReplState) (spec : List SPart) :
+    IO (ReplState × Except String (List String)) := do
+  let (s1, r) ← evalSubstrRange expand s spec (fun st o => o ≤ st.posArgs.length + 1 && 0 ≤ o + st.posArgs.length + 1)
   let xs := (lookupParamVal s1 "0").getD "" :: s1.posArgs
-  .ok (s1, ← (sliceIndexed off len xs.length ((List.range xs.length).zip xs)).mapError (s1, ·))
+  pure (s1, r >>= fun range => match range with
+    | none => .ok []
+    | some (off, len) => sliceIndexed off len xs.length ((List.range xs.length).zip xs))
 
 def splitTarget (name : String) : Option (String × Option String) :=
   let base := String.ofList (name.toList.takeWhile (· != '['))
@@ -3888,6 +3920,18 @@ where
     | .param name op arg => if isElse op then (.param name op [.lit "\x00"], some arg) else (p, none)
     | .arrElem name idx op arg => if isElse op then (.arrElem name idx op [.lit "\x00"], some arg) else (p, none)
     | _ => (p, none)
+  counted : Nat → List SPart → List SPart
+    | 0, ps => ps
+    | n + 1, ps => ps.map fun p => match p with
+      | .tilde user => .lit ("~" ++ user)
+      | .sq t => .lit ("'" ++ t ++ "'")
+      | .param name op arg => if arg.isEmpty then p else .param name op (counted n arg)
+      | .arrElem name idx op arg => if arg.isEmpty then p else .arrElem name idx op (counted n arg)
+      | p => p
+  subscript (s : ReplState) (name : String) (idx : List SPart) : List SPart := match idx with
+    | [.param _ "" _] => idx
+    | [.lit t] => if t.startsWith "~" && isAssocName s name then Leash.ShellParse.expandAssignTilde false idx else idx
+    | _ => if isAssocName s name then Leash.ShellParse.expandAssignTilde false idx else counted 32 idx
   stripsUnsplit (s : ReplState) (op : String) : Bool :=
     (op.startsWith "#" || op.startsWith "%") && getShellVar s "IFS" == some ""
   which : SPart → String
@@ -4632,6 +4676,9 @@ def assignArrayElems
     match er with
     | .error e => return (s1, .error e)
     | .ok vals => return ((if append then appendArrayList s1 name vals else setArrayList s1 name vals), .ok ())
+  let elems := elems.map fun w => match w with
+    | [.keyed idx val app] => [.keyed (if assoc then Leash.ShellParse.expandAssignTilde false idx else assignTarget.counted 32 idx) val app]
+    | w => w
   let (cur, er) ← collectArrOps expandIdx expandWs s [] elems
   let (cur, er) ← match er with
     | .error e => pure (cur, .error e)
@@ -5149,6 +5196,7 @@ def applyPatOp (expandPart : ReplState → SPart → IO (ReplState × Except Str
     (expandText : ReplState → String → IO (ReplState × String)) (s : ReplState) (p : SPart) (quoted : Bool) (apart : Bool := false) :
     IO (ReplState × Except String (Bool × List String)) := do
   let .each target op patPs repPs := p | return (s, .ok (false, []))
+  if op == ":" then return (s, .error "\x03bad substitution")
   let (name, idx, isElem) := match target with
     | .param n _ _ => (n, n, false)
     | .arrElem n [.lit i] _ _ => (n, i, true)
@@ -5464,6 +5512,7 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
       catch e =>
         pure (s, .error s!"process substitution: {e}")
     | .arith ps =>
+      let ps := if ps.all (fun p => p matches .lit _ | .param _ "" _) then ps else assignTarget.counted 32 ps
       let (cur, res) ← expandPartsFlatFuel f s ps psRefOpt true
       match res with
       | .error e => pure (cur, .error e)
@@ -5484,26 +5533,23 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
       else
       if op == "#len" then pure (s, .ok (toString (valOpt.getD "").length)) else choose s name none op arg valOpt missing []
     | .arrElem name idxPs op arg =>
+      let all := idxPs matches [.lit "@"] | [.lit "*"]
+      let idxPs := if all then idxPs else assignTarget.subscript s name idxPs
       let (s1, ir) ← expandPartsFlatFuel f s idxPs psRefOpt true
       match ir with
       | .error e => pure (s1, .error e)
       | .ok idxStr =>
         let joinSep := if idxStr == "*" then (match ((getShellVar s1 "IFS").getD " \t\n").toList with | c :: _ => String.singleton c | [] => "") else " "
-        if idxStr == "@" || idxStr == "*" then
+        if all then
           let elems := arrayVals s1 name
           match op with
           | ":sub" =>
             if elems.isEmpty then return (s1, .ok "")
-            let (s2, sr) ← expandPartsFlatFuel f s1 arg psRefOpt true
-            match sr with
-            | .error e => pure (s2, .error e)
-            | .ok spec =>
-              match sliceArray s2 spec name with
-              | .error (s3, e) => pure (s3, .error e)
-              | .ok (s3, vs) => pure (s3, .ok (String.intercalate (if quoted && idxStr == "@" then apart s3 else joinSep) vs))
+            let (s2, vs) ← sliceArray (expandPartsFlatFuel f · · psRefOpt true) s1 arg name
+            pure (s2, vs.map (String.intercalate (if quoted && idxStr == "@" then apart s2 else joinSep)))
           | _ =>
             let valOpt := if elems.isEmpty then none else some (String.intercalate joinSep elems)
-            let missing := if (op == ":=" || op == ":?" || assigns) && !quoted then valOpt.isNone else !paramUseVal op valOpt
+            let missing := if (op == ":=" || op == ":?" || assigns) && !quoted && (isAssocName s1 name || (getArray s1 name).isSome) then valOpt.isNone else !paramUseVal op valOpt
             choose s1 name (some idxStr) op arg valOpt missing []
         else
           let er : Except Failed (ReplState × Option String) :=
@@ -5520,13 +5566,8 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
             if s2.nounset && valOpt.isNone && !opAllowsUnset op then return (s2, .error s!"\x01{name}[{idxStr}]: unbound variable")
             if op != ":sub" then return ← choose s2 name (some idxStr) op arg valOpt (!paramUseVal op valOpt) idxPs
             let some v := valOpt | return (s2, .ok "")
-            let (s3, sr) ← expandPartsFlatFuel f s2 arg psRefOpt true
-            match sr with
-            | .error e => pure (s3, .error e)
-            | .ok spec =>
-              match substrVal s3 spec v with
-              | .error (s4, e) => pure (s4, .error e)
-              | .ok (s4, t) => pure (s4, .ok t)
+            let (s3, r) ← substrVal (expandPartsFlatFuel f · · psRefOpt true) s2 arg v
+            pure (s3, r.map (·.getD ""))
     | .arrLen name idxPs =>
       let whole := match idxPs with
         | [.lit "@"] | [.lit "*"] => true
@@ -5536,11 +5577,11 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
         if whole then return (s, .error s!"\x03{name}: unbound variable")
         else return (s, .error s!"\x01{name}[]: unbound variable")
       if !isArr && (lookupParamVal s name).isNone then return (s, .ok "0")
-      let (s1, ir) ← expandPartsFlatFuel f s idxPs psRefOpt true
+      let (s1, ir) ← expandPartsFlatFuel f s (assignTarget.subscript s name idxPs) psRefOpt true
       match ir with
       | .error e => pure (s1, .error e)
       | .ok idxStr =>
-        if idxStr == "@" || idxStr == "*" then
+        if whole then
           pure (s1, .ok (toString (getArrayLen s1 name)))
         else if let some m := getAssocArr s1 name then
           pure (s1, .ok (toString ((assocGet idxStr m).getD "").length))
@@ -5564,17 +5605,13 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
     | .substr name specPs =>
       let some v := lookupParamVal s name |
         pure (s, if s.nounset && !isNounsetExempt name then .error s!"\x01{name}: unbound variable" else .ok "")
-      let (s1, sr) ← expandPartsFlatFuel f s specPs psRefOpt true
-      match sr with
-      | .error e => pure (s1, .error e)
-      | .ok spec =>
-        let r := if name == "@" || name == "*" then
-            let sep := if name == "@" then (if quoted then apart s1 else " ") else (((getShellVar s1 "IFS").getD " ").take 1).toString
-            (sliceParams s1 spec).map (fun (s2, vs) => (s2, String.intercalate sep vs))
-          else substrVal s1 spec v
-        match r with
-        | .error (s2, e) => pure (s2, .error e)
-        | .ok (s2, t) => pure (s2, .ok t)
+      if name == "@" || name == "*" then
+        let (s1, vs) ← sliceParams (expandPartsFlatFuel f · · psRefOpt true) s specPs
+        let sep := if name == "@" then (if quoted then apart s1 else " ") else (((getShellVar s1 "IFS").getD " ").take 1).toString
+        pure (s1, vs.map (String.intercalate sep))
+      else
+        let (s1, r) ← substrVal (expandPartsFlatFuel f · · psRefOpt true) s specPs v
+        pure (s1, r.map (·.getD ""))
     | .keyed _ v _ => expandPartsFlatFuel f s v psRefOpt
     | .through p =>
       let (s, r) ← assignTarget.follow (fun ask => expandPartFlatFuel f s ask psRefOpt) s p
@@ -5678,7 +5715,9 @@ def expandWordFieldsFuel (fuel : Nat) (s : ReplState) (mode : WordMode) (w : SWo
           else if !(mode matches .plain) then put cur out t
           else if t.isEmpty then out else { out with cur := (t, false) :: out.cur, edge := .inside }
       | .sq t => out := if quoted then put cur out t else { keep out t with hadNull := out.hadNull || t.isEmpty }
-      | .tilde u => out := keep out (← expandHome cur u)
+      | .tilde u =>
+        let home ← expandHome cur u
+        out := if !quoted && !u.isEmpty && home == "~" ++ u then put cur out home else keep out home
       | .each target op _ _ =>
         let (cur', r) ← applyPatOp (expandPartFlatFuel f · · psRefOpt) (expandCondPatFuel f · · · psRefOpt) (expandHeredocBodyFuel f) cur p (quoted || (whole && which p == "@" && first cur != " ")) apart
         cur := cur'
@@ -5715,21 +5754,19 @@ def expandWordFieldsFuel (fuel : Nat) (s : ReplState) (mode : WordMode) (w : SWo
           out := if whole then beside cur out o else { o' with hadNull := base.hadNull || nullOnly, named := if mode matches .instead && noChars && o.noItems then base.named else o.named }
       | _ =>
         let slice := match p with
-          | .substr name spec => if eachOf name then some (false, spec, sliceParams) else none
+          | .substr name spec => if eachOf name then some (false, fun st => sliceParams (expandPartsFlatFuel f · · psRefOpt true) st spec) else none
           | .arrElem name [.lit idx] ":sub" spec =>
-            if eachOf idx then some ((arrayVals cur name).isEmpty, spec, fun st r => sliceArray st r name) else none
+            if eachOf idx then some ((arrayVals cur name).isEmpty, fun st => sliceArray (expandPartsFlatFuel f · · psRefOpt true) st spec name) else none
           | _ => none
-        if let some (isEmpty, spec, take) := slice then
+        if let some (isEmpty, take) := slice then
           if isEmpty then
             out := putAll cur out p []
             continue
-          let (cur', r) ← expandPartsFlatFuel f cur spec psRefOpt true
+          let (cur', r) ← take cur
           cur := cur'
-          match r.mapError (cur, ·) >>= take cur with
-          | .error (cur', e) => return (cur', .error e)
-          | .ok (cur', ts) =>
-            cur := cur'
-            out := putAll cur out p ts
+          match r with
+          | .error e => return (cur, .error e)
+          | .ok ts => out := putAll cur out p ts
           continue
         let (asked, instead) := assignTarget.orElse p
         let (cur', r) ← expandPartFlatFuel f cur asked psRefOpt (quoted || lone)
@@ -6882,25 +6919,19 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
           if isReadonly s name then
             pure (fault s s!"{name}: readonly variable")
           else
-            let (s1, ir) ← expandPartsFlatFuel f s idxPs none true
+            let (s0, vr) ← withProcSubs fun psRef => expandWordToStrFuel f s valW (some psRef) true
+            let .ok val := vr | return fault s0 (match vr with | .error e => e | _ => "")
+            if !isAssocName s0 name && idxPs matches [.lit "@"] | [.lit "*"] then return fault s0 s!"{name}: bad array subscript"
+            let (s1, ir) ← expandPartsFlatFuel f s0 (assignTarget.subscript s0 name idxPs) none true
             match ir with
             | .error e => pure (fault s1 e)
             | .ok idxStr =>
               if let some m := getAssocArr s1 name then
-                let (s3, vr) ← withProcSubs fun psRef => expandWordToStrFuel f s1 valW (some psRef) true
-                match vr with
-                | .error e => return (fault s3 e)
-                | .ok val =>
-                  let fin := if append then (assocGet idxStr m).getD "" ++ val else val
-                  let fin := shaped s3 name fin
-                  return (setLastExit (assignAssocElem s3 name idxStr fin) 0, okRes)
+                let fin := if append then (assocGet idxStr m).getD "" ++ val else val
+                return (setLastExit (assignAssocElem s1 name idxStr (shaped s1 name fin)) 0, okRes)
               match evalArithInt s1 idxStr with
               | .error (s2, e) => pure (fault s2 (tagSubscript e))
-              | .ok (s2, idx) =>
-                let (s3, vr) ← withProcSubs fun psRef => expandWordToStrFuel f s2 valW (some psRef) true
-                match vr with
-                | .error e => pure (fault s3 e)
-                | .ok val =>
+              | .ok (s3, idx) =>
                   if (sparseResolveIdx (arrayBase s3 name) idx).isNone then return fault s3 s!"{name}[{idx}]: bad array subscript"
                   match (if append then appendedVal s3 (refName s3 name) ((getArrayElem s3 name idx).getD "") val else intVal s3 (refName s3 name) val) with
                   | .error (s4, e) => pure (fault s4 e)

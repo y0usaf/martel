@@ -183,6 +183,7 @@ def replaceChars (all : Bool) (pat : List Char) (rep : List Char → List Char) 
   let folded := fun (cs : List Char) => if anyCase then cs.map Char.toLower else cs
   let pat := folded pat
   let lit := if hasUnescapedMeta pat || (ext && hasExtOp pat) then none else some (unescapePat pat)
+  let atGap := lit.isNone && globMatchChars pat [] ext
   let rec go (fuel : Nat) (cs : List Char) (acc : List Char) (done : Bool) : List Char :=
     match fuel with
     | 0 => acc.reverse ++ cs
@@ -197,7 +198,7 @@ def replaceChars (all : Bool) (pat : List Char) (rep : List Char → List Char) 
             | none => ((List.range cs.length).reverse.map (· + 1)).find? (fun k => globMatchChars pat (folded (cs.take k)) ext)
           match hit with
           | some k => go f (cs.drop k) ((rep (cs.take k)).reverseAux acc) (!all)
-          | none => go f rest (c :: acc) false
+          | none => if atGap then go f rest (c :: (rep []).reverseAux acc) (!all) else go f rest (c :: acc) false
   if pat.isEmpty then v else go (v.length + 1) v [] false
 
 theorem globFuel_star_all (t : List Char) (f : Nat) (hf : t.length + 2 ≤ f) :

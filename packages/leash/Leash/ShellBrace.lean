@@ -86,7 +86,7 @@ def expandIntSeq (aStr bStr : String) (stepOpt : Option String) : Option (List S
     | none => some (if a <= b then (1 : Int) else -1)
     | some ss =>
       match parseSignedInt ss with
-      | some 0 => none
+      | some 0 => some 1
       | some st => some st
       | none => none
   let step :=
@@ -110,7 +110,7 @@ def expandCharSeq (aStr bStr : String) (stepOpt : Option String) : Option (List 
         | none => some (if a <= b then 1 else -1)
         | some ss =>
           match parseSignedInt ss with
-          | some 0 => none
+          | some 0 => some 1
           | some st => some st
           | none => none
       match rawStep with
@@ -151,23 +151,26 @@ def isRawChar (item : SPart × Bool) (c : Char) : Bool :=
   | (.lit s, true) => s == String.singleton c
   | _ => false
 
-def scanBraceClose (depth : Nat) (curRev : List (SPart × Bool))
+def scanBraceClose (depth : Nat) (dots : Bool) (curRev : List (SPart × Bool))
     (altsRev : List (List (SPart × Bool))) (hasComma : Bool) :
     List (SPart × Bool) →
     Option (List (List (SPart × Bool)) × Bool × List (SPart × Bool))
   | [] => none
   | y :: ys =>
     if isRawChar y '{' || isHeldOpen y then
-      scanBraceClose (depth + 1) (y :: curRev) altsRev hasComma ys
+      scanBraceClose (depth + 1) dots (y :: curRev) altsRev hasComma ys
     else if isRawChar y '}' then
-      if depth == 0 then
+      if depth == 0 && (hasComma || dots) then
         some ((curRev.reverse :: altsRev).reverse, hasComma, ys)
       else
-        scanBraceClose (depth - 1) (y :: curRev) altsRev hasComma ys
+        scanBraceClose (depth - 1) dots (y :: curRev) altsRev hasComma ys
     else if depth == 0 && isRawChar y ',' then
-      scanBraceClose 0 [] (curRev.reverse :: altsRev) true ys
+      scanBraceClose 0 dots [] (curRev.reverse :: altsRev) true ys
     else
-      scanBraceClose depth (y :: curRev) altsRev hasComma ys
+      let dots := dots || (depth == 0 && isRawChar y '.' && match ys with
+        | a :: b :: _ => isRawChar a '.' && !isRawChar b '}'
+        | _ => false)
+      scanBraceClose depth dots (y :: curRev) altsRev hasComma ys
 
 def scanBraceOpen (held : Nat) (prefixRev : List (SPart × Bool)) : List (SPart × Bool) →
     Option (List (SPart × Bool) × List (List (SPart × Bool)) × Bool × List (SPart × Bool))
@@ -177,8 +180,8 @@ def scanBraceOpen (held : Nat) (prefixRev : List (SPart × Bool)) : List (SPart 
       scanBraceOpen (held + 1) (x :: prefixRev) rest
     else if held > 0 then
       scanBraceOpen (if isRawChar x '{' then held + 1 else if isRawChar x '}' then held - 1 else held) (x :: prefixRev) rest
-    else if isRawChar x '{' then
-      match scanBraceClose 0 [] [] false rest with
+    else if isRawChar x '{' && !(prefixRev.isEmpty && rest.head?.any (isRawChar · '}')) then
+      match scanBraceClose 0 false [] [] false rest with
       | some (alts, hasComma, after) =>
         if hasComma then
           some (prefixRev.reverse, alts, true, after)
@@ -188,11 +191,25 @@ def scanBraceOpen (held : Nat) (prefixRev : List (SPart × Bool)) : List (SPart 
             let sw := coalesceLits (single.map (·.1))
             match tryExpandSeq sw with
             | some _ => some (prefixRev.reverse, [single], false, after)
-            | none => scanBraceOpen 0 (x :: prefixRev) rest
+            | none =>
+              if looksSeq (single.map fun | (.lit s, true) => s.toList.headD ' ' | _ => ' ') then
+                some (prefixRev.reverse, [x :: single ++ [(.lit "}", true)]], false, after)
+              else scanBraceOpen 0 (x :: prefixRev) rest
           | _ => scanBraceOpen 0 (x :: prefixRev) rest
       | none => scanBraceOpen 0 (x :: prefixRev) rest
     else
       scanBraceOpen 0 (x :: prefixRev) rest
+where
+  looksSeq (body : List Char) : Bool := kind body != 0 && kind body == kind (last body)
+  kind : List Char → Nat
+    | [] => 0
+    | c :: rest =>
+      if c.isDigit || ((c == '+' || c == '-') && rest.head?.any Char.isDigit) then 1
+      else if c.isAlpha && rest.headD '.' == '.' then 2 else 0
+  last : List Char → List Char
+    | '.' :: '.' :: rest => rest
+    | _ :: rest => last rest
+    | [] => []
 
 def findTopBrace (items : List (SPart × Bool)) :
     Option (List (SPart × Bool) × List (List (SPart × Bool)) × Bool × List (SPart × Bool)) :=
