@@ -49,7 +49,6 @@ unproven Cleanker.Main.scanAddedBlobs
 unproven Cleanker.Main.subErr
 unproven Cleanker.Main.subHelp
 unproven Cleanker.Main.subUsage
-unproven Cleanker.Main.tool
 unproven Cleanker.Policy.b
 unproven Cleanker.Policy.bC
 unproven Cleanker.Policy.bCN
