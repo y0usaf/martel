@@ -188,9 +188,14 @@ def run {σ : Type} (app : App σ) (init : IO σ) : IO (Option σ) := do
       | some l => forward app l e
     let some live := begun | return live.state
     let some live ← handleAll app live link.early | return live.state
+    let live ← draw app live
+    if app.inline.isSome then
+      let _ ← Sys.writeAll 1 s!"\x1b]7501;state=idle:app={app.name}\x1b\\".toUTF8
     some <$> loop app link.signals fuel live
   finally
     let bye := message .close 65536 0 (.obj [("id", .str surface), ("keep", .bool false)])
+    if app.inline.isSome then
+      let _ ← Sys.writeAll 1 "\x1b]7501;state=clear\x1b\\".toUTF8
     let _ ← Sys.writeAll 1 (bye ++ "\x1b[<u\x1b[?2004l".toUTF8)
     restore link.saved link.signals
 
