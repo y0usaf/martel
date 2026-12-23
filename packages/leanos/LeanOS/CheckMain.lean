@@ -194,7 +194,7 @@ world
     let s := String.fromUTF8! (ByteArray.mk (d.data.map (fun c => if c < 128 then c else 63)))
     chk r (LeanOS.MkImage.isElf d && !contains s "ld-linux" && !contains s "libc.so")
       s!"{p}: static ELF64, {d.size} bytes, no interp/libc"
-  let trust ← run "packages/martel/.lake/build/bin/martel-trust-test" #[]
+  let trust ← run "lean" #["--run", "packages/martel/scripts/TrustTest.lean", "packages/martel/.lake/build/bin/martel"]
   unless trust.code == 0 do
     say r s!"{trust.out}{trust.err}"
   chk r (trust.code == 0) s!"martel cache, toolchain and output tests (rc={trust.code})"

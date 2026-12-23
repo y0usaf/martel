@@ -23,14 +23,12 @@ unproven Martel.Build.compileLirAuto
 unproven Martel.Build.compileLirViaSubproc
 unproven Martel.Build.compileModules
 unproven Martel.Build.compileOneModule
-unproven Martel.Build.compilerContentHash
 unproven Martel.Build.computeAllModHashes
 unproven Martel.Build.detectAutoHooks
 unproven Martel.Build.detectCpuCount
 unproven Martel.Build.drainTasks
 unproven Martel.Build.elapsedUs
 unproven Martel.Build.exportLirWith
-unproven Martel.Build.exporterContentHash
 unproven Martel.Build.findBootstrapExporter
 unproven Martel.Build.inventoryWorkspaceFiles
 unproven Martel.Build.makeLeanPath

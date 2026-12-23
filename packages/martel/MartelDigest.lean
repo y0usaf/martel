@@ -17,12 +17,6 @@ def ofBytes (data : ByteArray) : String := Id.run do
     h := mixHash h (data.get! i).toUInt64
   return s!"{data.size}-{h}"
 
-def setRunBit (path : System.FilePath) : IO Unit :=
-  IO.setAccessRights path {
-    user := { read := true, write := true, execution := true }
-    group := { read := true, execution := true }
-    other := { read := true, execution := true } }
-
 def ofFile (path : String) : IO String := return ofBytes (← IO.FS.readBinFile path)
 
 def toolchainFiles : List String :=

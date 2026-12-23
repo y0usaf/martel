@@ -1,4 +1,4 @@
-namespace MartelTrustTest
+namespace TrustTest
 
 structure Ran where
   code : UInt32
@@ -178,13 +178,14 @@ def tests : List (String × (Toy → IO (Option String))) :=
    ("--lean that is no Lean install", otherLean),
    ("a module named like one of martel's", ownName)]
 
-end MartelTrustTest
+end TrustTest
 
-open MartelTrustTest in
+open TrustTest in
 def main (args : List String) : IO UInt32 := do
-  let martel ← match args with
-    | [p] => pure (← IO.FS.realPath p).toString
-    | _ => pure (((← IO.appPath).parent.getD ".") / "martel").toString
+  let [given] := args
+    | IO.eprintln "usage: lean --run TrustTest.lean <martel>"
+      return 2
+  let martel := (← IO.FS.realPath given).toString
   let dir := (← IO.currentDir) / ".lake" / "trust-test"
   if ← dir.pathExists then IO.FS.removeDirAll dir
   IO.FS.createDirAll (dir / "packages" / "hello" / "Hello")

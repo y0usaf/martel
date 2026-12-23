@@ -74,7 +74,3 @@ lean_exe «martel-x86-selftest» where
 @[default_target]
 lean_exe «martel-semantics» where
   root := `MartelSemantics
-
-@[default_target, test_driver]
-lean_exe «martel-trust-test» where
-  root := `MartelTrustTest

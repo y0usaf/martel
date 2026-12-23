@@ -72,6 +72,13 @@ lake -d packages/tsp build
 lake -d packages/leanos build
 ```
 
+`martel build`, `check` and `env` run only the Lean and the `martel-ir-export` that `martel` itself was built with. They record each one's path and a 64-bit digest of its files (not a cryptographic hash, and not the standard library's `.olean` files), never search `PATH` for them, and stop if the files there have changed. `--lean /path/to/bin/lean` (all three) and `--exporter /path/to/martel-ir-export` (`build`, `check`) name others; the choice is part of the cache key. A cached `.olean`, `.lir` or program is used only if its own digest still matches the one saved with it. A `martel` or a saved record that someone has rewritten is not detected.
+
+```bash
+lean --run packages/martel/scripts/TrustTest.lean packages/martel/.lake/build/bin/martel
+```
+
+
 ### Compile a Lean module to a native static ELF64 with `martel`
 
 ```sh

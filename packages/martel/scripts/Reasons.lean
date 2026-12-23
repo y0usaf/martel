@@ -81,4 +81,18 @@ unproven Martel.Semantics.stackArguments | lists what martel should emit; Emitte
 unproven Martel.SemanticsRun.machineOf | test program: the machine for a loaded program, with its operations looked up in a table
 unproven Martel.SemanticsRun.runSystem | test program: steps a system up to a limit; a wrong run would show as a difference from the processor
 unproven Martel.SemanticsRun.tabled | test program: the same operations kept in tables for speed; nothing proves the tables equal
+unproven Martel.LeanIr.buildRename | runtime code martel emits; scripts/TrustTest.lean run with a martel that martel built exercises it
+unproven Martel.LeanIr.buildChmod | runtime code martel emits; scripts/TrustTest.lean run with a martel that martel built exercises it
+unproven Martel.Build.leanAt | only fills in a record from the parts of a Lean install
+unproven Martel.Build.pinned | reads one line of the record made when martel was built; scripts/TrustTest.lean runs what depends on it
+unproven Martel.Build.probeExporter | only reads; scripts/TrustTest.lean runs a build with a planted exporter
+unproven Martel.Build.verifyLean | only reads and compares digests; no test changes a Lean install in place
+unproven MartelDigest.word | packs eight bytes into one word
+unproven MartelDigest.words | a 64-bit digest for spotting changed files, not a proof of sameness
+unproven MartelDigest.ofBytes | a 64-bit digest for spotting changed files; scripts/TrustTest.lean checks that swaps are caught
+unproven MartelDigest.ofFile | only reads a file and digests it
+unproven MartelDigest.ofToolchain | only reads the files of a Lean install and digests them
+unproven MartelDigest.toolchainFiles | the list of files of a Lean install that are digested
+unproven MartelPins.text | text written when martel is built
+unproven main of MartelPinTool | prints the record of the Lean and exporter martel is built with
 "

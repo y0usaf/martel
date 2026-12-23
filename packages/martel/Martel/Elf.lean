@@ -56,7 +56,10 @@ def writeElf64 (path : System.FilePath) (code : ByteArray) (entryOffset : Nat)
     h.flush
     unless MartelDigest.ofBytes (← IO.FS.readBinFile tmp) == MartelDigest.ofBytes out do
       throw (IO.userError "what was written differs from the program")
-    MartelDigest.setRunBit tmp
+    IO.setAccessRights tmp {
+      user := { read := true, write := true, execution := true }
+      group := { read := true, execution := true }
+      other := { read := true, execution := true } }
     IO.FS.rename tmp path
   catch e =>
     try IO.FS.removeFile tmp catch _ => pure ()

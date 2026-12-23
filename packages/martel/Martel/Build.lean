@@ -135,9 +135,9 @@ def probeLeanEnv (choice : Option String) : IO (Except String LeanEnv) := do
       return .error s!"--lean {path}: {e}"
 
 def verifyLean (lean : LeanEnv) : IO (Except String Unit) := do
-  let some expected := lean.pinned | return .ok ()
+  if lean.pinned.isNone then return .ok ()
   let found ← try MartelDigest.ofToolchain lean.sysroot catch _ => pure ""
-  if found == expected then return .ok ()
+  if lean.pinned == some found then return .ok ()
   return .error s!"the Lean at {lean.sysroot} is missing or is not the one martel was built with; rebuild martel, or name a Lean with --lean PATH"
 
 structure Exporter where
@@ -158,12 +158,12 @@ def probeExporter (choice : Option String) : IO (Except String Exporter) := do
     | some digest => return .ok { digest := digest, choice := none }
     | none => return .error "this martel was built without a record of its exporter; name one with --exporter PATH"
 
-def findExporter (exporter : Exporter) : IO (Except String String) := do
+def findBootstrapExporter (exporter : Exporter) : IO (Except String String) := do
   if let some path := exporter.choice then return .ok path
   let appDir := (parentDirOf (← IO.appPath).toString).getD "."
   let candidates := [joinPath appDir "martel-ir-export"] ++ (pinned "exporter").toList
   for path in candidates do
-    if (← fileDigest path) == some exporter.digest then return .ok path
+    if (← fileExistsNonEmpty path) == some exporter.digest then return .ok path
   return .error s!"no martel-ir-export matches the one martel was built with (looked at {String.intercalate ", " candidates}); rebuild martel, or name one with --exporter PATH"
 
 def detectCpuCount : IO Nat := do
@@ -195,7 +195,8 @@ def compileOneModule (m : ModInfo) (idx : Nat) (oleanPath : String)
     (leanPath leanExe : String) (sysroot : String) (leanThreads : Nat) : IO ModCompileRes := do
   let t0 ← IO.monoNanosNow
   ensureParentDir oleanPath
-  removeIfPresent oleanPath
+  if ← (System.FilePath.mk oleanPath).pathExists then
+    IO.FS.removeFile oleanPath
   let mut args : Array String := #["-R", m.pkgDir, "-j", toString leanThreads, "-o", oleanPath]
   args := args ++ strictLeanFlagArgs
   args := args.push m.filePath
@@ -263,7 +264,7 @@ def compileModules (dag : ModDag) (selected : Array Bool) (modHashes : Array Str
       let h := arrGetD modHashes i ""
       let hit ←
         if force then pure false
-        else pure (← cacheHit (modCachePath cacheDir m.name) h oleanPath).isSome
+        else pure (← readCacheHash (modCachePath cacheDir m.name) h oleanPath).isSome
       if hit then
         done := arrSet done i true
         skipped := skipped + 1
@@ -329,7 +330,7 @@ def compileModules (dag : ModDag) (selected : Array Bool) (modHashes : Array Str
         else
           let h := arrGetD modHashes res.idx ""
           let olean := joinPath libDir (arrGetD dag.mods res.idx default).oleanRel
-          let _ ← writeCacheRecord (modCachePath cacheDir res.modName) h olean
+          let _ ← writeCacheHash (modCachePath cacheDir res.modName) h olean
           done := arrSet done res.idx true
           compiled := compiled + 1
           unless quiet do
@@ -552,27 +553,31 @@ def buildSingleBinary (target : TargetSpec) (dag : ModDag) (modHashes : Array St
   let lirKey := computeLirHash target.name (sha256Str s!"{lean.id}|{exporter.digest}") rp target.withInits
   let lirSaved ←
     if force then pure none
-    else cacheHit (lirCachePath cacheDir target.name) lirKey lirPath
+    else readCacheHash (lirCachePath cacheDir target.name) lirKey lirPath
   let mut expUs : Nat := 0
   let lirDigest ← match lirSaved with
     | some d => pure d
     | none =>
       if let .error e ← verifyLean lean then return failed 0 e
-      match ← findExporter exporter with
+      match ← findBootstrapExporter exporter with
       | .error e => return failed 0 e
       | .ok exporterCmd =>
-        removeIfPresent lirPath
+        if ← (System.FilePath.mk lirPath).pathExists then
+          IO.FS.removeFile lirPath
         match ← exportLirWith exporterCmd target lirPath leanPath lean.sysroot with
         | .error e => return failed 0 e
         | .ok us =>
           expUs := us
-          writeCacheRecord (lirCachePath cacheDir target.name) lirKey lirPath
+          writeCacheHash (lirCachePath cacheDir target.name) lirKey lirPath
   let binKey := computeBinHash target.name martelDigest lirDigest
   let binSaved ←
     if force then pure none
-    else cacheHit (binCachePath cacheDir target.name) binKey outPath
+    else readCacheHash (binCachePath cacheDir target.name) binKey outPath
   if binSaved.isSome then
-    MartelDigest.setRunBit outPath
+    IO.setAccessRights outPath {
+      user := { read := true, write := true, execution := true }
+      group := { read := true, execution := true }
+      other := { read := true, execution := true } }
     let md ← (System.FilePath.mk outPath).metadata
     return { name := target.name, outPath := outPath, skipped := true, exportUs := expUs, compileUs := 0, bytes := md.byteSize.toNat, err := none }
   let tc0 ← IO.monoNanosNow
@@ -583,7 +588,7 @@ def buildSingleBinary (target : TargetSpec) (dag : ModDag) (modHashes : Array St
   | .error e => return failed expUs e
   | .ok sz =>
     let tc1 ← IO.monoNanosNow
-    let _ ← writeCacheRecord (binCachePath cacheDir target.name) binKey outPath
+    let _ ← writeCacheHash (binCachePath cacheDir target.name) binKey outPath
     return { name := target.name, outPath := outPath, skipped := false, exportUs := expUs, compileUs := elapsedUs tc0 tc1, bytes := sz, err := none }
 
 def resolveRequest (ws : Workspace) (dag : ModDag) (reqTargets : Array String) :
@@ -729,7 +734,7 @@ def runBuildWithConfig (cfg : BuildConfig) : IO UInt32 := do
   if !bins.isEmpty then
     let appP ← IO.appPath
     let martelBin := appP.toString
-    let some martelDigest ← fileDigest martelBin
+    let some martelDigest ← fileExistsNonEmpty martelBin
       | IO.eprintln s!"martel build: cannot read {martelBin}"
         return 1
     let exporter ← match ← probeExporter cfg.exporter with
