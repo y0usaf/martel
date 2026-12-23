@@ -389,6 +389,7 @@ import Leash.FastScan
 #print axioms Leash.Tty.goUp
 #print axioms Leash.Tty.place
 #print axioms Leash.Tty.clip
+#print axioms Leash.Tty.window
 #print axioms Leash.Style.parseThemePreset_roundtrip
 #print axioms Leash.Style.resolveThemePreset_default
 #print axioms Leash.Style.resolveThemePreset_cli_overrides

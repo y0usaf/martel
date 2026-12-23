@@ -226,6 +226,9 @@ def clip (w lo hi : Nat) : Pen → Bool → (cs : List Char) → { r : List Char
       let r := clip w lo hi q false cs
       if lo ≤ q.1.1 && q.1.1 < hi then ⟨c :: r.val, r.property.cons_cons c⟩ else ⟨r.val, r.property.cons c⟩
 
+def window (w lo hi : Nat) (head : String) (cs : List Char) : { r : List Char // r.Sublist cs } :=
+  clip w lo hi ((stripAnsiList head.toList).foldl (step w) ((0, 0), ' ')) false cs
+
 structure Drawn where
   back : Nat := 0
   tall : Nat := 0
@@ -263,7 +266,7 @@ def redraw (t : Theme) (p2 : String) (history : List String) (width : Nat) (st :
   let room := if tall == 0 then 1 else max 1 (tall - menuRows)
   let lo := at_.1 + 1 - room
   let bottom := min last.1 (lo + room - 1)
-  let text := (if lo == 0 then head else "") ++ String.ofList (clip w lo (lo + room) ((stripAnsiList head.toList).foldl (step w) ((0, 0), ' ')) false body.toList).val
+  let text := (if lo == 0 then head else "") ++ String.ofList (window w lo (lo + room) head body.toList).val
   let pad := if last.2 == 0 && last.1 == bottom && !(head ++ body).isEmpty then " \r" ++ esc ++ "K" else ""
   let rl := visibleLen rp
   let rpS := if st.searching || !menuLines.isEmpty || rp.isEmpty || last.1 != 0 || last.2 + rl + 2 > width then ""
