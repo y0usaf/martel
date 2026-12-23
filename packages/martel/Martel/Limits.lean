@@ -91,35 +91,45 @@ def firstShort (funcs : Array IrFunc) (rc : Option RtStubs) (i : Nat) : Option S
   else none
   termination_by funcs.size - i
 
-theorem firstShortIn_none {funcs : Array IrFunc} {rc : Option RtStubs} {caller : Nat} {func : IrFunc} {from_ : Nat}
-    (h : firstShortIn funcs rc caller func from_ = none) :
-    ∀ pc, from_ ≤ pc → pc < func.insts.size → shortAt funcs rc func pc = none := by
-  fun_induction firstShortIn funcs rc caller func from_ with
-  | case1 => cases h
+theorem firstShortIn_iff {funcs : Array IrFunc} {rc : Option RtStubs} {caller : Nat} {func : IrFunc} {start : Nat} :
+    firstShortIn funcs rc caller func start = none ↔
+      ∀ pc, start ≤ pc → pc < func.insts.size → shortAt funcs rc func pc = none := by
+  fun_induction firstShortIn funcs rc caller func start with
+  | case1 pc hpc _ _ short => simp only [reduceCtorEq, false_iff]; intro h; simp [h pc (Nat.le_refl pc) hpc] at short
   | case2 pc _ none_ ih =>
-    intro at_ low high
+    rw [ih]
+    refine ⟨fun h at_ low high => ?_, fun h at_ low => h at_ (by omega)⟩
     by_cases e : pc = at_
     · exact e ▸ none_
-    · exact ih h at_ (by omega) high
-  | case3 => intro _ _ _; omega
+    · exact h at_ (by omega) high
+  | case3 => simp only [true_iff]; intro _ _ _; omega
 
-theorem firstShort_none {funcs : Array IrFunc} {rc : Option RtStubs} {start : Nat} (h : firstShort funcs rc start = none) :
+theorem firstShort_iff {funcs : Array IrFunc} {rc : Option RtStubs} {start : Nat} : firstShort funcs rc start = none ↔
     ∀ i (hi : i < funcs.size), start ≤ i → ∀ pc, pc < funcs[i].insts.size → shortAt funcs rc funcs[i] pc = none := by
   fun_induction firstShort funcs rc start with
-  | case1 => cases h
+  | case1 i hi _ short =>
+    simp only [reduceCtorEq, false_iff]; intro h
+    simp [firstShortIn_iff.mpr fun pc _ => h i hi (Nat.le_refl i) pc] at short
   | case2 first _ none_ ih =>
-    intro i hi low
+    rw [ih]
+    refine ⟨fun h i hi low => ?_, fun h i hi low => h i hi (by omega)⟩
     by_cases e : first = i
-    · subst e; exact fun pc => firstShortIn_none none_ pc (Nat.zero_le pc)
-    · exact ih h i hi (by omega)
-  | case3 => intro _ _ _; omega
+    · subst e; exact fun pc => firstShortIn_iff.mp none_ pc (Nat.zero_le pc)
+    · exact h i hi (by omega)
+  | case3 => simp only [true_iff]; intro _ _ _; omega
 
-theorem accepted_counts {funcs : Array IrFunc} {rc : Option RtStubs} (h : firstShort funcs rc 0 = none)
-    {i pc : Nat} (hi : i < funcs.size) (hpc : pc < funcs[i].insts.size) {target : FnId} {counts : List Nat}
-    (e : argumentCounts rc funcs[i] pc = some (target, counts)) :
-    ∀ n ∈ counts, (arrGetD funcs target.toNat {}).params.size ≤ n := by
-  have none_ := firstShort_none h i hi (Nat.zero_le i) pc hpc
-  simpa [shortAt, e] using none_
+def EnoughArguments (funcs : Array IrFunc) (rc : Option RtStubs) : Prop :=
+  ∀ i (hi : i < funcs.size) pc, pc < funcs[i].insts.size → ∀ target counts,
+    argumentCounts rc funcs[i] pc = some (target, counts) → ∀ n ∈ counts, (arrGetD funcs target.toNat {}).params.size ≤ n
+
+theorem firstShort_none_iff {funcs : Array IrFunc} {rc : Option RtStubs} :
+    firstShort funcs rc 0 = none ↔ EnoughArguments funcs rc := by
+  have at_ : ∀ func pc, shortAt funcs rc func pc = none ↔ ∀ target counts,
+      argumentCounts rc func pc = some (target, counts) → ∀ n ∈ counts, (arrGetD funcs target.toNat {}).params.size ≤ n := by
+    intro func pc
+    unfold shortAt
+    split <;> rename_i e <;> simp [e]
+  simp [firstShort_iff, at_, EnoughArguments]
 
 def incFunction (flag : UInt32) : Array Inst := #[
   .branchICmpImm .eq ⟨0⟩ 0 0, .branchTestImm ⟨0⟩ 1 false 0, .load ⟨2⟩ .u32 { base := ⟨0⟩ }, .branchICmpImm .eq ⟨2⟩ 0 0,
@@ -200,20 +210,19 @@ def refusal (limits : SizeLimits) (funcs : Array IrFunc) (rc : Option RtStubs) (
     | none => (oddCounter funcs rc).map fun (counter, caller) =>
         s!"reference counting changed: {nameOf names counter.toNat}, used by {nameOf names caller}, is not the function martel's lowering writes"
 
-theorem refusal_none {limits : SizeLimits} {funcs : Array IrFunc} {rc : Option RtStubs} {names : Array String}
-    (h : refusal limits funcs rc names = none) :
-    small limits funcs = true ∧ countsAsUsual funcs rc = true ∧
-    ∀ i (hi : i < funcs.size) pc, pc < funcs[i].insts.size → ∀ target counts,
-      argumentCounts rc funcs[i] pc = some (target, counts) → ∀ n ∈ counts, (arrGetD funcs target.toNat {}).params.size ≤ n := by
-  unfold refusal at h
-  split at h
-  · cases h
-  · split at h
-    · cases h
-    · split at h
-      · cases h
-      · rename_i few _ long _ short
-        exact ⟨small_iff.mpr ⟨Nat.le_of_not_lt few, long⟩, by simpa [countsAsUsual] using h,
-          fun _ hi _ hpc _ _ e => accepted_counts short hi hpc e⟩
+theorem refusal_none_iff {limits : SizeLimits} {funcs : Array IrFunc} {rc : Option RtStubs} {names : Array String} :
+    refusal limits funcs rc names = none ↔
+      small limits funcs = true ∧ EnoughArguments funcs rc ∧ countsAsUsual funcs rc = true := by
+  rw [small_iff, ← firstShort_none_iff]
+  unfold refusal countsAsUsual
+  split
+  · rename_i many; simp [Nat.not_le_of_lt many]
+  · rename_i few
+    split
+    · rename_i long; simp [long]
+    · rename_i long
+      split
+      · rename_i short; simp [short]
+      · rename_i short; simp [long, short, Nat.le_of_not_lt few]
 
 end Martel.Ir
