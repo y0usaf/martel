@@ -170,31 +170,131 @@ def searchPrompt (t : Theme) (query : String) (matched : Option String) : String
     | none => ""
   t.paint t.muted lbl ++ body
 
-def redraw (t : Theme) (p2 : String) (history : List String) (width : Nat) (st : LineSt) (rp : String := "") : IO Unit := do
+def goUp (rows : Nat) : { s : String // rows = 0 → s = "" } :=
+  if h : rows = 0 then ⟨"", fun _ => rfl⟩ else ⟨esc ++ toString rows ++ "A", fun e => absurd e h⟩
+
+def zeroRanges : List (Nat × Nat) :=
+  [(0x483, 0x489), (0x591, 0x5BD), (0x610, 0x61A), (0x64B, 0x65F), (0xE31, 0xE31), (0xE34, 0xE3A), (0xE47, 0xE4E),
+   (0x1AB0, 0x1AFF), (0x1DC0, 0x1DFF), (0x200B, 0x200F), (0x20D0, 0x20F0), (0xFE00, 0xFE0F), (0xFE20, 0xFE2F), (0xE0000, 0xE01EF)]
+
+def wideSymbols : List (Nat × Nat) :=
+  [(0x231A, 0x231B), (0x2329, 0x232A), (0x23E9, 0x23EC), (0x23F0, 0x23F0), (0x23F3, 0x23F3), (0x25FD, 0x25FE), (0x2614, 0x2615),
+   (0x2630, 0x2637), (0x2648, 0x2653), (0x267F, 0x267F), (0x268A, 0x268F), (0x2693, 0x2693), (0x26A1, 0x26A1), (0x26AA, 0x26AB),
+   (0x26BD, 0x26BE), (0x26C4, 0x26C5), (0x26CE, 0x26CE), (0x26D4, 0x26D4), (0x26EA, 0x26EA), (0x26F2, 0x26F3), (0x26F5, 0x26F5),
+   (0x26FA, 0x26FA), (0x26FD, 0x26FD), (0x2705, 0x2705), (0x270A, 0x270B), (0x2728, 0x2728), (0x274C, 0x274C), (0x274E, 0x274E),
+   (0x2753, 0x2755), (0x2757, 0x2757), (0x2795, 0x2797), (0x27B0, 0x27B0), (0x27BF, 0x27BF), (0x2B1B, 0x2B1C), (0x2B50, 0x2B50),
+   (0x2B55, 0x2B55), (0x1F004, 0x1F004), (0x1F0CF, 0x1F0CF), (0x1F18E, 0x1F18E), (0x1F191, 0x1F19A), (0x1F200, 0x1F320),
+   (0x1F32D, 0x1F335), (0x1F337, 0x1F37C), (0x1F37E, 0x1F393), (0x1F3A0, 0x1F3CA), (0x1F3CF, 0x1F3D3), (0x1F3E0, 0x1F3F0),
+   (0x1F3F4, 0x1F3F4), (0x1F3F8, 0x1F43E), (0x1F440, 0x1F440), (0x1F442, 0x1F4FC), (0x1F4FF, 0x1F53D), (0x1F54B, 0x1F54E),
+   (0x1F550, 0x1F567), (0x1F57A, 0x1F57A), (0x1F595, 0x1F596), (0x1F5A4, 0x1F5A4), (0x1F5FB, 0x1F64F), (0x1F680, 0x1F6C5),
+   (0x1F6CC, 0x1F6CC), (0x1F6D0, 0x1F6D2), (0x1F6D5, 0x1F6DF), (0x1F6EB, 0x1F6EC), (0x1F6F4, 0x1F6FC), (0x1F7E0, 0x1F7F0),
+   (0x1F90C, 0x1F93A), (0x1F93C, 0x1F945), (0x1F947, 0x1F9FF), (0x1FA70, 0x1FAF8)]
+
+def cols (c : Char) : Nat :=
+  let n := c.toNat
+  let within := fun (r : Nat × Nat) => r.1 ≤ n && n ≤ r.2
+  if zeroRanges.any within then 0
+  else if (0x2300 ≤ n && n < 0x2C00) || (0x1F000 ≤ n && n < 0x1FB00) then if wideSymbols.any within then 2 else 1
+  else charWidth c
+
+theorem cols_le_two (c : Char) : cols c ≤ 2 := by
+  have : charWidth c ≤ 2 := by
+    unfold charWidth
+    repeat' split
+    all_goals omega
+  unfold cols
+  extract_lets
+  repeat' split
+  all_goals omega
+
+def step (w : Nat) (p : Nat × Nat) (c : Char) : Nat × Nat :=
+  if cols c == 0 then p else if p.2 + cols c > w then (p.1 + 1, cols c) else (p.1, p.2 + cols c)
+
+theorem step_fits (w : Nat) (p : Nat × Nat) (c : Char) (hw : 2 ≤ w) (hp : p.2 ≤ w) : (step w p c).2 ≤ w := by
+  have := cols_le_two c
+  unfold step
+  repeat' split
+  all_goals omega
+
+theorem steps_fit (w : Nat) (cs : List Char) (p : Nat × Nat) (hw : 2 ≤ w) (hp : p.2 ≤ w) : (cs.foldl (step w) p).2 ≤ w := by
+  induction cs generalizing p with
+  | nil => exact hp
+  | cons c _ ih => exact ih (step w p c) (step_fits w p c hw hp)
+
+def place (w : Nat) (s : String) (next : List Char) : { p : Nat × Nat // 2 ≤ w → p.2 < w } :=
+  let d := (next.find? (cols · != 0)).getD ' '
+  let q := step w ((stripAnsiList s.toList).foldl (step w) (0, 0)) d
+  ⟨(q.1, q.2 - cols d), fun hw => by
+    have hd : cols d ≠ 0 := by
+      cases h : next.find? (cols · != 0) with
+      | none => simp only [d, h, Option.getD_none]; decide
+      | some x => simpa [d, h] using List.find?_some h
+    have : q.2 ≤ w := step_fits w _ d hw (steps_fit w _ (0, 0) hw (Nat.zero_le w))
+    show q.2 - cols d < w
+    omega⟩
+
+def clip (w lo hi : Nat) : Nat × Nat → Bool → (cs : List Char) → { r : List Char // r.Sublist cs }
+  | _, _, [] => ⟨[], .slnil⟩
+  | p, inEsc, c :: cs =>
+    if inEsc || c == '\x1b' then
+      let r := clip w lo hi p (!c.isAlpha) cs
+      ⟨c :: r.val, r.property.cons_cons c⟩
+    else
+      let q := step w p c
+      let r := clip w lo hi q false cs
+      if lo ≤ q.1 && q.1 < hi then ⟨c :: r.val, r.property.cons_cons c⟩ else ⟨r.val, r.property.cons c⟩
+
+structure Drawn where
+  back : Nat := 0
+  tall : Nat := 0
+  pre : String := ""
+  rest : List Char := []
+
+def redraw (t : Theme) (p2 : String) (history : List String) (width : Nat) (st : LineSt) (rp : String) (old : Drawn) : IO Drawn := do
+  let mut head := p2
+  let mut body := ""
+  let mut pre := ""
+  let mut rest : List Char := []
+  let mut menuLines : List String := []
   if st.searching then
     let q := String.ofList st.searchQuery
     let matched := reverseSearch history q st.searchSkip
-    let line := searchPrompt t q matched
-    putOut ("\r" ++ esc ++ "2K" ++ esc ++ "J" ++ line)
+    head := ""
+    body := (searchPrompt t q matched).replace "\t" " "
+    pre := body
   else
-    let s := String.ofList st.buf
+    let s := (String.ofList st.buf).replace "\t" " "
     let ghost := if !st.menu.active && st.cur == st.buf.length then suggestion history st.buf else []
-    let ghostS := if ghost.isEmpty then "" else t.paint t.muted (String.ofList ghost)
-    let col := visibleLen p2 + visibleLen (String.ofList (st.buf.take st.cur))
-    let move := if col == 0 then "" else esc ++ toString col ++ "C"
-    let menuLines := if st.menu.active then renderMenu t st.menu width else []
-    if menuLines.isEmpty then
-      let rl := visibleLen rp
-      let used := visibleLen p2 + visibleLen s + ghost.length
-      let rpS := if rp.isEmpty || used + rl + 2 > width then "" else esc ++ toString (width - rl + 1) ++ "G" ++ rp
-      putOut ("\r" ++ esc ++ "2K" ++ esc ++ "J" ++ p2 ++ highlightCmd t s ++ ghostS ++ rpS ++ "\r" ++ move)
-    else
-      let block := String.join (menuLines.map (fun l => "\r\n" ++ esc ++ "2K" ++ l))
-      let up := esc ++ toString menuLines.length ++ "A"
-      putOut ("\r" ++ esc ++ "2K" ++ esc ++ "J" ++ p2 ++ highlightCmd t s ++ block ++ up ++ "\r" ++ move)
+    let ghostS := if ghost.isEmpty then "" else t.paint t.muted ((String.ofList ghost).replace "\t" " ")
+    body := highlightCmd t s ++ ghostS
+    pre := p2 ++ String.ofList (s.toList.take st.cur)
+    rest := s.toList.drop st.cur ++ ghost
+    if st.menu.active then menuLines := renderMenu t st.menu width
+  let w := max width 2
+  let at_ := (place w pre rest).val
+  let last := (place w (head ++ body) []).val
+  let menuRows := menuLines.foldl (fun n l => n + (place w l []).val.1 + min 1 (place w l []).val.2) 0
+  let mut tall := old.tall
+  if tall == 0 && last.1 + menuRows > 0 then
+    let (_, size) ← runCapture "stty" #["size"]
+    tall := ((size.splitOn " ").head?.bind String.toNat?).getD 1000000
+  let room := if tall == 0 then 1 else max 1 (tall - menuRows)
+  let lo := at_.1 + 1 - room
+  let bottom := min last.1 (lo + room - 1)
+  let text := (if lo == 0 then head else "") ++ String.ofList (clip w lo (lo + room) (place w head []).val false body.toList).val
+  let pad := if last.2 == 0 && last.1 == bottom && !(head ++ body).isEmpty then " \r" ++ esc ++ "K" else ""
+  let rl := visibleLen rp
+  let rpS := if st.searching || !menuLines.isEmpty || rp.isEmpty || last.1 != 0 || last.2 + rl + 2 > width then ""
+    else esc ++ toString (width - rl + 1) ++ "G" ++ rp
+  let block := String.join (menuLines.map ("\r\n" ++ ·))
+  let rise := bottom - at_.1 + menuRows
+  let up := if rise == 0 then "" else esc ++ toString rise ++ "A"
+  let move := if at_.2 == 0 then "" else esc ++ toString at_.2 ++ "C"
+  putOut ((goUp old.back).val ++ "\r" ++ esc ++ "J" ++ text ++ rpS ++ pad ++ block ++ up ++ "\r" ++ move)
+  pure { back := at_.1 - lo, tall := tall, pre := pre, rest := rest }
 
-def clearBelowRedrawFinal (t : Theme) (p2 : String) (line : String) : IO Unit :=
-  putOut ("\r" ++ esc ++ "2K" ++ esc ++ "J" ++ p2 ++ highlightCmd t line ++ "\r\n")
+def clearBelowRedrawFinal (t : Theme) (p2 : String) (line : String) (back : Nat) : IO Unit :=
+  putOut ((goUp back).val ++ "\r" ++ esc ++ "2K" ++ esc ++ "J" ++ p2 ++ highlightCmd t line ++ "\r\n")
 
 def readByte : IO (Option UInt8) := do
   let mut b ← nativeReadByte
@@ -490,7 +590,7 @@ def toEnd (history : List String) (st : LineSt) : LineSt :=
   let nb := if st.cur == st.buf.length then st.buf ++ suggestion history st.buf else st.buf
   { st with buf := nb, cur := nb.length }
 
-def eofOut : IO Unit := putOut ("\r" ++ esc ++ "2K" ++ esc ++ "J\r\n")
+def eofOut (back : Nat) : IO Unit := putOut ((goUp back).val ++ "\r" ++ esc ++ "2K" ++ esc ++ "J\r\n")
 
 def signalMark : String := "\x00"
 
@@ -515,8 +615,8 @@ def awaitKey (hk : EditHooks) : IO Key := do
 
 def interruptMark : String := "\x03"
 
-def ctrlCOut (t : Theme) (p2 : String) (st : LineSt) : IO Unit :=
-  putOut ("\r" ++ esc ++ "2K" ++ esc ++ "J" ++ p2 ++ highlightCmd t (String.ofList st.buf) ++ t.paint t.muted " ^C" ++ "\r\n")
+def ctrlCOut (t : Theme) (p2 : String) (st : LineSt) (back : Nat) : IO Unit :=
+  putOut ((goUp back).val ++ "\r" ++ esc ++ "2K" ++ esc ++ "J" ++ p2 ++ highlightCmd t (String.ofList st.buf) ++ t.paint t.muted " ^C" ++ "\r\n")
 
 def editLoop (t : Theme) (p2 : String) (env : List (String × String))
     (history : List String) (cwd : String) (width : Nat) (init : LineSt)
@@ -527,8 +627,9 @@ def editLoop (t : Theme) (p2 : String) (env : List (String × String))
   let mut out : Option String := none
   let mut width := width
   let mut head := hk.head
+  let mut drawn : Drawn := {}
   while !done do
-    redraw t p2 history width st hk.rprompt
+    drawn ← redraw t p2 history width st hk.rprompt drawn
     let k ← awaitKey hk
     if let .signal := k then
       if hk.drop != 0 && (← Leash.Sys.takeSignal hk.drop).isSome then continue
@@ -537,6 +638,8 @@ def editLoop (t : Theme) (p2 : String) (env : List (String × String))
     if let .winch := k then
       let _ ← nativePollWinch
       let w ← termWidth
+      putOut (goUp (place (max w 2) drawn.pre drawn.rest).val.1).val
+      drawn := {}
       if head.isEmpty then
         redrawTop hk width w ""
       else
@@ -550,6 +653,8 @@ def editLoop (t : Theme) (p2 : String) (env : List (String × String))
       st := { st with buf := nb, cur := min nc nb.length, menu := {} }
       if !wout.isEmpty then
         head := ""
+        putOut (goUp drawn.back).val
+        drawn := {}
         let o := String.join ((wout.splitOn "\n").intersperse "\r\n")
         redrawTop hk width width (o ++ (if wout.endsWith "\n" then "" else "\r\n"))
       continue
@@ -558,7 +663,7 @@ def editLoop (t : Theme) (p2 : String) (env : List (String × String))
       | .enter =>
         let q := String.ofList st.searchQuery
         let chosen := (reverseSearch history q st.searchSkip).getD (String.ofList st.searchSavedBuf)
-        clearBelowRedrawFinal t p2 chosen
+        clearBelowRedrawFinal t p2 chosen drawn.back
         out := some chosen
         done := true
       | .escKey | .ctrl 'G' | .ctrl 'C' =>
@@ -576,7 +681,7 @@ def editLoop (t : Theme) (p2 : String) (env : List (String × String))
         let nb := chosen.toList
         st := { st with searching := false, buf := nb, cur := nb.length, searchQuery := [], searchSkip := 0 }
       | .eof =>
-        eofOut
+        eofOut drawn.back
         done := true
       | _ => pure ()
     else if st.menu.active then
@@ -595,22 +700,22 @@ def editLoop (t : Theme) (p2 : String) (env : List (String × String))
         st := { insCh st c with menu := {} }
       | .backspace => st := { delBack st with menu := {} }
       | .ctrl 'C' =>
-        ctrlCOut t p2 st
+        ctrlCOut t p2 st drawn.back
         out := some interruptMark
         done := true
       | .eof =>
-        eofOut
+        eofOut drawn.back
         done := true
       | _ =>
         st := { st with menu := {} }
     else
       match k with
       | .enter =>
-        clearBelowRedrawFinal t p2 (String.ofList st.buf)
+        clearBelowRedrawFinal t p2 (String.ofList st.buf) drawn.back
         out := some (String.ofList st.buf)
         done := true
       | .eof =>
-        eofOut
+        eofOut drawn.back
         done := true
       | .ch c => st := insCh st c
       | .backspace => st := delBack st
@@ -647,7 +752,7 @@ def editLoop (t : Theme) (p2 : String) (env : List (String × String))
         let keep := (before.reverse.dropWhile (· == ' ')).dropWhile (· != ' ') |>.reverse
         st := { st with buf := keep ++ st.buf.drop st.cur, cur := keep.length }
       | .ctrl 'C' =>
-        ctrlCOut t p2 st
+        ctrlCOut t p2 st drawn.back
         out := some interruptMark
         done := true
       | .ctrl 'D' =>
@@ -658,6 +763,7 @@ def editLoop (t : Theme) (p2 : String) (env : List (String × String))
           st := { st with buf := st.buf.take st.cur ++ st.buf.drop (st.cur + 1) }
       | .ctrl 'L' =>
         head := ""
+        drawn := { drawn with back := 0 }
         putOut (esc ++ "H" ++ esc ++ "2J")
       | _ => pure ()
   pure out
