@@ -1,12 +1,14 @@
 import Martel.Compat
 import Martel.BuildCache
 import Martel.BuildGraph
+import Martel.Emit
 
 namespace Martel.BuildCheck
 
 open Martel
 open Martel.BuildCache
 open Martel.BuildGraph
+open Martel.Ir
 
 structure LexFinding where
   line : Nat
@@ -282,6 +284,43 @@ def runInternalSelfTests : Array String := Id.run do
   let scanOk := scanSource "def s := \"sorry\"\n"
   if !scanOk.findings.isEmpty then
     errs := errs.push "lexer false positive inside string literal"
+  let callee : IrFunc := { params := #[(⟨0⟩, .i64), (⟨1⟩, .i64)], vregClasses := #[.gpr, .gpr], vregTys := #[.i64, .i64], insts := #[.ret none], loopDepths := #[0] }
+  let calling (insts : Array Inst) : IrFunc :=
+    { params := #[(⟨0⟩, .i64)], vregClasses := .replicate 4 .gpr, vregTys := .replicate 4 .i64, insts, loopDepths := .replicate insts.size 0
+      callArgs := #[(⟨0⟩, .gpr), (⟨0⟩, .gpr)] }
+  let closure (count : I32) : Array Inst :=
+    #[.storeImm .u8 ⟨0⟩ VReg.none 1 6 count, .leaFunc ⟨1⟩ 0, .store .i64 { base := ⟨0⟩, disp := 8 } ⟨1⟩, .ret none]
+  let counter (insts : Array Inst) : IrFunc :=
+    { callee with vregClasses := .replicate 7 .gpr, vregTys := .replicate 7 .i64, insts, loopDepths := .replicate insts.size 0 }
+  let raise : Array Inst := #[.call VReg.none .gpr 0 0 1, .ret none]
+  let stubs : RtStubs := { inc := 0, dec := 2, allocCtor := 3, mtBss := 392 }
+  let few : SizeLimits := { functions := 2, instructions := 4 }
+  let usual := incFunction stubs.mtBss
+  let cases : Array (String × Option RtStubs × SizeLimits × Array IrFunc × String) := #[
+    ("full call", none, few, #[callee, calling #[.call ⟨1⟩ .gpr 0 0 2, .ret none]], ""),
+    ("short call", none, few, #[callee, calling #[.call ⟨1⟩ .gpr 0 0 1, .ret none]],
+      "too few arguments: caller (fn #1) calls callee (fn #0) with 1, but it takes 2 (instruction 0)"),
+    ("short tail call", none, few, #[callee, calling #[.tailCall 0 0 1]],
+      "too few arguments: caller (fn #1) calls callee (fn #0) with 1, but it takes 2 (instruction 0)"),
+    ("full closure", none, few, #[callee, calling (closure 2)], ""),
+    ("short closure", none, few, #[callee, calling (closure 1)],
+      "too few arguments: caller (fn #1) has callee (fn #0) called later with 1, but it takes 2 (instruction 1)"),
+    ("closure count past a byte", none, few, #[callee, calling (closure 256)],
+      "too few arguments: caller (fn #1) has callee (fn #0) called later with 0, but it takes 2 (instruction 1)"),
+    ("short thread start", none, few, #[callee, calling #[.leaFunc ⟨1⟩ 0, .spawnThread ⟨2⟩ ⟨1⟩ ⟨0⟩ ⟨0⟩, .ret none]],
+      "too few arguments: caller (fn #1) has callee (fn #0) called later with 1, but it takes 2 (instruction 0)"),
+    ("too many functions", none, few, #[callee, callee, callee], "program too large: 3 functions, the limit is 2; the first one over it is third (fn #2)"),
+    ("too many instructions", none, few, #[callee, calling (.replicate 5 (.ret none))],
+      "function too large: caller (fn #1) has 5 instructions, the limit is 4"),
+    ("usual counting", some stubs, {}, #[counter usual, calling raise], ""),
+    ("changed counting", some stubs, {}, #[counter (usual.set! 7 (.ibin ⟨5⟩ .sub ⟨2⟩ ⟨1⟩)), calling raise],
+      "reference counting changed: callee (fn #0), used by caller (fn #1), is not the function martel's lowering writes")]
+  for (what, rc, limits, funcs, want) in cases do
+    let got := match Martel.Emit.emitProgram funcs (.range funcs.size) 0 1 1 rc .empty 512 0 #["callee", "caller", "third"] limits with
+      | .ok _ => ""
+      | .error e => e
+    if got != want then
+      errs := errs.push s!"{what}: expected '{want}', got '{got}'"
   return errs
 
 end Martel.BuildCheck

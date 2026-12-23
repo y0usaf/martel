@@ -868,7 +868,7 @@ def runCheck (args : List String) : IO UInt32 := do
   let selfErrs := runInternalSelfTests
   let t1b ← IO.monoNanosNow
   if selfErrs.isEmpty then
-    IO.println s!"  ok   internal self-tests (sha256, import parser, DAG cycle, lexer) [{elapsedUs t1a t1b} µs]"
+    IO.println s!"  ok   internal self-tests (sha256, import parser, DAG cycle, lexer, refused programs) [{elapsedUs t1a t1b} µs]"
   else
     failures := failures + 1
     IO.println s!"  FAIL internal self-tests [{elapsedUs t1a t1b} µs]"

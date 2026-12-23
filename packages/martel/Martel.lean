@@ -6,6 +6,7 @@ import Martel.Fold
 import Martel.Layout
 import Martel.Bits
 import Martel.Ir
+import Martel.Limits
 import Martel.Opt
 import Martel.RegAlloc
 import Martel.Allocate
