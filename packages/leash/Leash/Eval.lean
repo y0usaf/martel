@@ -3903,10 +3903,8 @@ where
           | .error (next, e) => pure (next, .error e)
       else
         let shown := match key with | some k => s!"{name}[{k}]" | none => name
-        let msg := match r with
-          | .ok m => if !m.isEmpty then m else if op == "?" then "parameter not set" else "parameter null or not set"
-          | .error e => e
-        pure (s, .error (if tagged msg then msg else s!"\x01{shown}: {msg}"))
+        pure (s, r >>= fun m =>
+          .error s!"\x01{shown}: {if !m.isEmpty then m else if op == "?" then "parameter not set" else "parameter null or not set"}")
 
 def appendVar (s : ReplState) (k v : String) : Except Failed ReplState := do
   let target := refName s k
