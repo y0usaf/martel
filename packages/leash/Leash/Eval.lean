@@ -987,7 +987,7 @@ def getSpecialParam (s : ReplState) (name : String) : Option String :=
   | "$" => some (toString s.pid)
   | "BASHPID" => some (toString (if s.x.jobPid == 0 then s.pid else s.x.jobPid))
   | "PPID" => some (toString s.ppid)
-  | "0" => some s.x.arg0
+  | "0" => some ((lookupAssoc "BASH_ARGV0" s.vars).getD s.x.arg0)
   | "-" => some (optFlagsStr s)
   | "!" => s.lastBgPid.map toString
   | "OPTIND" =>
@@ -1028,6 +1028,7 @@ def getSpecialParam (s : ReplState) (name : String) : Option String :=
             | "EUID" => some (toString p.euid)
             | "HOSTNAME" => some p.host
             | "BASH" => some p.exe
+            | "BASH_ARGV0" => some s.x.arg0
             | "OSTYPE" => some "linux-gnu"
             | "HOSTTYPE" => some "x86_64"
             | "MACHTYPE" => some "x86_64-pc-linux-gnu"

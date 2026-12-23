@@ -1124,6 +1124,8 @@ def formCases : List (String × String) :=
     ("form: an unknown user under IFS", shown ++ "IFS=q; s ~qzq/a ~qzq ${u:-~qzq/a} k=~qzq"),
     ("form: a cut of a plain variable read as a list with an empty IFS", shown ++ "IFS=; x='a b:c'; s ${x[@]%c} ${x[*]#a} k${x[@]%c}; y=${x[@]%c}; s \"$y\"; a=('a b:c' d); s ${a[@]%c}"),
     ("form: one plain parameter or whole list as a word", shown ++ "set -- a '' 'b c' '*'; a=(1 '' '*' 'x y'); b=(); x='a:b'; e=; s \"$@\"; s \"${a[@]}\" \"${b[@]}\" \"${x[@]}\" \"${n[@]}\"; IFS=:; s $x \"$x\" $e \"$e\"; IFS=; y=' a b '; s $y \"$y\"; unset IFS; s $y \"$#\" $#; IFS=1; z=212; s $z \"$z\"; shift 4; s \"$@\"; (set -u; s \"$n\") 2>/dev/null; echo $?; (set -u; s \"$@\"); : > g1; g='g?'; IFS=' '; s $g \"$g\"; set -f; s $g"),
+    ("form: text straight after a closed descriptor is a word", shown ++ "s a 2>&-z 3>&-\"b c\"; s a 2>&-$HOME; s a <&-z; s a 2>&--; s a 2>&- b; s a 2>& - b; x=1; s a 2>&-; ls"),
+    ("form: BASH_ARGV0 names the shell", shown ++ "[ \"$BASH_ARGV0\" = \"$0\" ]; echo $?; BASH_ARGV0=foo; f() { s \"$0\" \"$BASH_ARGV0\" ${0}; }; f; s $(echo \"$0\") \"${0#f}\""),
     ("form: a name goes on after a quoted parameter in a quoted default", shown ++ "v=1; va=2; s \"${u-\"$v\"a}\" \"${u-x\"$v\"a}\" ${u-\"$v\"a} \"${u-\"${v}\"a}\" \"${u-\"$v\"-}\"") ]
 
 def listingCases : List (String × String) :=

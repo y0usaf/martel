@@ -1681,6 +1681,7 @@ def parseRedirAt (st : PSt) : Except SynErr (Option (SRedir × PSt)) := do
       let s3 := { s2 with nextId := id + 1, pending := s2.pending ++ [hd] }
       return some ({ fd := fdOpt.getD 0, op := .heredoc id "" expand, target := [] }, s3)
     else if pPeekAt s0 1 == some '&' then
+      if pPeekAt s0 2 == some '-' then return some ({ fd := fdOpt.getD 0, op := .closeFd, target := [] }, pAdv s0 3)
       let s1 := pSkipHws (pAdv s0 2)
       let (w, s2) ← readSWord s1
       match wordAsLit w with
@@ -1705,6 +1706,7 @@ def parseRedirAt (st : PSt) : Except SynErr (Option (SRedir × PSt)) := do
       let (w, s2) ← readSWord s1
       return some ({ fd := fdOpt.getD 1, op := .outA, target := w }, s2)
     else if pPeekAt s0 1 == some '&' then
+      if pPeekAt s0 2 == some '-' then return some ({ fd := fdOpt.getD 1, op := .closeFd, target := [] }, pAdv s0 3)
       let s1 := pSkipHws (pAdv s0 2)
       let (w, s2) ← readSWord s1
       match wordAsLit w with
