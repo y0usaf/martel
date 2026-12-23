@@ -27,6 +27,7 @@ inductive Event where
   | visible (shown : Bool)
   | resize (cols : Nat)
   | error (message : String)
+  | gone (surface : String)
   | data (fd : UInt32) (bytes : ByteArray)
   | closed (fd : UInt32)
   deriving Inhabited
@@ -235,6 +236,7 @@ def event? (j : Json) : Option Event :=
   | "visible" => some (.visible (j.getBool "visible"))
   | "resize" => some (.resize (j.getNat "cols"))
   | "error" => some (.error (j.getStr "msg"))
+  | "gone" => some (.gone (j.getStr "sf"))
   | _ => none
 
 end Input
