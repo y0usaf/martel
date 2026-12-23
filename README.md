@@ -284,6 +284,28 @@ The functions are in `Leash/Redirect.lean`: `openOne`, `openAll`, `run`, `writeA
 - The status when a target cannot be expanded, as in `> ${x?gone}` or `> $((1/0))`. It is not always 1, and `run` leaves it out by name (`excused`).
 - The status of a failed write for `command`, `complete`, `help`, `jobs`, `kill`, `popd` and `pushd` (0, as in Bash) and `env`, `expr`, `grep` and `ls` (their own numbers).
 
+### Check one exact executable
+
+`OutputCheck/` follows three small executables built by `martel` one machine instruction at a time: `true`, `line` and `rule`. For each of them this holds:
+
+> This exact file, run with these exact arguments, is proven to make exactly these system calls and exit 0, provided the processor and Linux behave as the proof assumes.
+
+The files' bytes are part of the theorems `tiny_runs`, `line_runs` and `rule_runs`. Each covers one run, with the program started under the name `p`: `rule` with the one argument `ab`, the other two with none. What the proof assumes of the processor and Linux is in `OutputCheck/Sem.lean`: the meaning of each instruction, and `World.Linux`. `OutputCheck/Refused.lean` holds small programs that the checker must refuse.
+
+```sh
+lake build OutputCheck
+lake exe output-check rule FILE
+```
+
+The second command says whether FILE has the bytes the proof is about. A plain `lake build` in the repository root builds the proofs too. `martel check` does not.
+
+Not covered:
+- Other arguments.
+- A full disk, closed output, or running out of memory.
+- A file swapped after `output-check` has read it.
+- A processor with Intel's FRED. The proof doesn't rely on the register FRED leaves alone, but nobody has run the files on one.
+- Any other program. This says nothing about `martel` itself or about the installed tools.
+
 ### Check that the code that runs carries its promises
 
 `martel check` runs `packages/martel/scripts/Promises.lean` once per package. It starts at the real `main` of each program (and at every `@[export]`), follows every call that can run (types, statements and proofs are skipped, because they never do), and asks of each definition of ours that it reaches for one of these:
