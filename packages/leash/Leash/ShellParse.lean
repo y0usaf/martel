@@ -906,15 +906,20 @@ def Level.redirect (l : Level) : Level :=
 theorem Level.redirect_not_start (l : Level) : l.redirect.place ≠ .start := by
   cases h : l.place <;> simp [Level.redirect, h]
 
-def beginWord (stack : List Level) (s : PSt) : List Level :=
-  let top := stack.headD {}
-  if top.quoted || top.place == .brace || top.word then stack else top.enter s :: stack.tail
+def Level.fresh : Level := {}
+
+def Level.plain : Level := { place := .plain }
+
+def Level.begin (l : Level) (s : PSt) : Level :=
+  if l.quoted || l.place == .brace || l.word then l else l.enter s
 
 def charBefore (start : Nat) (s : PSt) : Char :=
   if s.pos ≤ start then ' ' else s.cs[s.pos - 1]?.getD ' '
 
 def isPlainChar (c : Char) : Bool :=
   c.isAlphanum || c == '/' || c == '-' || c == '.' || c == '_'
+
+def pMove (st : PSt) (pos : Nat) : PSt := { st with pos := pos }
 
 def plainEnd (cs : Array Char) (blanks : Bool) : Nat → Nat → Nat
   | 0, i => i
@@ -927,31 +932,29 @@ def plainEnd (cs : Array Char) (blanks : Bool) : Nat → Nat → Nat
 
 def scanCmdSubBody (st : PSt) : Except SynErr (String × PSt) :=
   let start := st.pos
-  let rec go : Nat → PSt → List Level → List (String × Bool) → Except SynErr (String × PSt)
-    | 0, _, _, _ => .error { pos := start, msg := "unterminated $(...)", incomplete := true }
-    | f + 1, s, stack, hdQ =>
-    let top := stack.headD {}
-    let rest := stack.tail
+  let rec go : Nat → PSt → Level → List Level → List (String × Bool) → Except SynErr (String × PSt)
+    | 0, _, _, _, _ => .error { pos := start, msg := "unterminated $(...)", incomplete := true }
+    | f + 1, s, top, rest, hdQ =>
     let inDq := top.quoted
     let text := inDq || top.place == .brace
     match pPeek s with
     | none => .error { pos := start, msg := "unterminated $(...)", incomplete := true }
     | some '\n' =>
-      let stack := if text then stack else top.next :: rest
+      let top := if text then top else top.next
       if !inDq && !hdQ.isEmpty then do
         let s' ← scanSkipHdQueue hdQ (pAdv s)
-        go f s' stack []
+        go f s' top rest []
       else
-        go f (pAdv s) stack hdQ
+        go f (pAdv s) top rest hdQ
     | some '\\' =>
       match pPeekAt s 1 with
       | none => .error { pos := s.pos, msg := "trailing backslash in $(...)", incomplete := true }
       | some c =>
-        let stack := if c == '\n' then stack else beginWord stack s
-        go f (pAdv s 2) stack hdQ
+        let top := if c == '\n' then top else top.begin s
+        go f (pAdv s 2) top rest hdQ
     | some '\'' =>
       if inDq || top.literal then
-        go f (pAdv s) stack hdQ
+        go f (pAdv s) top rest hdQ
       else
         let rec sq : Nat → PSt → Except SynErr PSt
           | 0, _ => .error { pos := s.pos, msg := "unterminated single quote in $(...)", incomplete := true }
@@ -960,81 +963,86 @@ def scanCmdSubBody (st : PSt) : Except SynErr (String × PSt) :=
             | none => .error { pos := s.pos, msg := "unterminated single quote in $(...)", incomplete := true }
             | some '\'' => .ok (pAdv t)
             | some _ => sq g (pAdv t)
-        let stack := beginWord stack s
+        let top := top.begin s
         do
           let s' ← sq (loopFuel s) (pAdv s)
-          go f s' stack hdQ
+          go f s' top rest hdQ
     | some '"' =>
-      let top := (beginWord stack s).headD {}
-      go f (pAdv s) ({ top with quoted := !inDq } :: rest) hdQ
+      let top := top.begin s
+      go f (pAdv s) { top with quoted := !inDq } rest hdQ
     | some '#' =>
       if !text && !top.word then
-        go f (pSkipComment (pAdv s)) stack hdQ
+        go f (pSkipComment (pAdv s)) top rest hdQ
       else
-        go f (pAdv s) stack hdQ
+        go f (pAdv s) top rest hdQ
     | some '<' =>
-      if text then go f (pAdv s) stack hdQ
-      else if pPeekAt s 1 != some '<' || top.place == .plain || top.place == .test then go f (pAdv s) (top.redirect :: rest) hdQ
-      else if pPeekAt s 2 == some '<' then go f { pAdv s 3 with recheck := true } (top.redirect :: rest) hdQ
+      if text then go f (pAdv s) top rest hdQ
+      else if pPeekAt s 1 != some '<' || top.place == .plain || top.place == .test then go f (pAdv s) top.redirect rest hdQ
+      else if pPeekAt s 2 == some '<' then go f { pAdv s 3 with recheck := true } top.redirect rest hdQ
       else
         let (stripTabs, afterOp) :=
           if pPeekAt s 2 == some '-' then (true, pAdv s 3)
           else (false, pAdv s 2)
         do
           let (delim, _exp, s') ← readHeredocDelim afterOp
-          go f s' (top.redirect :: rest) (hdQ ++ [(delim, stripTabs)])
-    | some '>' => go f (pAdv s) (if text then stack else top.redirect :: rest) hdQ
+          go f s' top.redirect rest (hdQ ++ [(delim, stripTabs)])
+    | some '>' => go f (pAdv s) (if text then top else top.redirect) rest hdQ
     | some '$' =>
       match pPeekAt s 1 with
       | some '(' =>
-        let stack := beginWord stack s
-        if pPeekAt s 2 == some '(' then go f (pAdv s 3) ({ place := .plain } :: { place := .plain } :: stack) hdQ
-        else go f (pAdv s 2) ({} :: stack) hdQ
+        let top := top.begin s
+        if pPeekAt s 2 == some '(' then go f (pAdv s 3) .plain (.plain :: top :: rest) hdQ
+        else go f (pAdv s 2) .fresh (top :: rest) hdQ
       | some '{' =>
-        let stack := beginWord stack s
-        go f (pAdv s 2) ({ place := .brace, literal := inDq || top.literal } :: stack) hdQ
+        let top := top.begin s
+        go f (pAdv s 2) { place := .brace, literal := inDq || top.literal } (top :: rest) hdQ
       | some '\'' =>
-        if inDq || top.literal then go f (pAdv s) stack hdQ
+        if inDq || top.literal then go f (pAdv s) top rest hdQ
         else
-          let stack := beginWord stack s
+          let top := top.begin s
           do
             let (_, s') ← scanAnsiCRaw (pAdv s 2)
-            go f { s' with recheck := true } stack hdQ
+            go f { s' with recheck := true } top rest hdQ
       | _ =>
-        let stack := beginWord stack s
-        go f (pAdv s) stack hdQ
+        let top := top.begin s
+        go f (pAdv s) top rest hdQ
     | some '(' =>
       let prev := charBefore start s
-      if text then go f { pAdv s with recheck := true } stack hdQ
-      else if top.place == .arm && !top.word then go f (pAdv s) ({ top with place := .pattern } :: rest) hdQ
+      if text then go f { pAdv s with recheck := true } top rest hdQ
+      else if top.place == .arm && !top.word then go f (pAdv s) { top with place := .pattern } rest hdQ
       else if !top.word && (prev == '<' || prev == '>') then
-        let stack := beginWord stack s
-        go f (pAdv s) ({} :: stack) hdQ
+        let top := top.begin s
+        go f (pAdv s) .fresh (top :: rest) hdQ
       else if (top.place == .start || top.place == .args || top.place == .loopVar) &&
           !(top.word && (prev == '=' || prev == '@' || prev == '!' || prev == '+' || prev == '*' || prev == '?')) then
         let arith := pPeekAt s 1 == some '(' && !top.word && top.place != .args
-        go f (pAdv s) ({ place := if arith then .plain else .start } :: { top with place := .start, word := false } :: rest) hdQ
-      else go f (pAdv s) ({ place := .plain } :: { top with word := true } :: rest) hdQ
+        go f (pAdv s) (if arith then .plain else .fresh) ({ top with place := .start, word := false } :: rest) hdQ
+      else go f (pAdv s) .plain ({ top with word := true } :: rest) hdQ
     | some ')' =>
-      if text then go f { pAdv s with recheck := true } stack hdQ
-      else if top.place == .pattern then go f { pAdv s with recheck := true } ({ top with place := .start, word := false } :: rest) hdQ
+      if text then go f { pAdv s with recheck := true } top rest hdQ
+      else if top.place == .pattern then go f { pAdv s with recheck := true } { top with place := .start, word := false } rest hdQ
       else if top.cases > 0 then .error { pos := s.pos, msg := "syntax error near ')': expected 'esac'", incomplete := false }
-      else if rest.isEmpty then
-        let body := pSlice s start s.pos
-        .ok (body, { pAdv s with recheck := false, subs := if s.recheck then body :: s.subs else s.subs })
-      else go f (pAdv s) rest hdQ
+      else
+        match rest with
+        | [] =>
+          let body := pSlice s start s.pos
+          .ok (body, { pAdv s with recheck := false, subs := if s.recheck then body :: s.subs else s.subs })
+        | top :: rest => go f (pAdv s) top rest hdQ
     | some '}' =>
-      let stack := if top.place == .brace && !inDq then rest else beginWord stack s
-      go f (pAdv s) stack hdQ
+      match top.place == .brace && !inDq, rest with
+      | true, top :: rest => go f (pAdv s) top rest hdQ
+      | _, _ =>
+        let top := top.begin s
+        go f (pAdv s) top rest hdQ
     | some ';' =>
-      if text then go f (pAdv s) stack hdQ
+      if text then go f (pAdv s) top rest hdQ
       else if top.cases > 0 && (pPeekAt s 1 == some ';' || pPeekAt s 1 == some '&') then
-        go f (pAdv s 2) ({ top with place := .arm, word := false } :: rest) hdQ
-      else go f (pAdv s) (top.next :: rest) hdQ
+        go f (pAdv s 2) { top with place := .arm, word := false } rest hdQ
+      else go f (pAdv s) top.next rest hdQ
     | some '&' | some '|' =>
       let prev := charBefore start s
-      go f (pAdv s) (if text || (!top.word && (prev == '<' || prev == '>')) then stack else top.next :: rest) hdQ
-    | some ' ' | some '\t' | some '\r' => go f (pAdv s) (if text || !top.word then stack else { top with word := false } :: rest) hdQ
+      go f (pAdv s) (if text || (!top.word && (prev == '<' || prev == '>')) then top else top.next) rest hdQ
+    | some ' ' | some '\t' | some '\r' => go f (pAdv s) (if text || !top.word then top else { top with word := false }) rest hdQ
     | some '`' => do
       let rec bt : Nat → PSt → Except SynErr PSt
         | 0, _ => .error { pos := s.pos, msg := "unterminated backtick in $(...)", incomplete := true }
@@ -1046,13 +1054,14 @@ def scanCmdSubBody (st : PSt) : Except SynErr (String × PSt) :=
             else bt g (pAdv t 2)
           | some '`' => .ok (pAdv t)
           | some _ => bt g (pAdv t)
-      let stack := beginWord stack s
+      let top := top.begin s
       let s' ← bt (loopFuel s) (pAdv s)
-      go f s' stack hdQ
+      go f s' top rest hdQ
     | some _ =>
-      let stack := beginWord stack s
-      go f { s with pos := plainEnd s.cs (text || (stack.headD {}).place == .args) f (s.pos + 1) } stack hdQ
-  go (loopFuel st) st [{}] []
+      let top := top.begin s
+      let stop := plainEnd s.cs (text || top.place == .args) f (s.pos + 1)
+      go f (pMove s stop) top rest hdQ
+  go (loopFuel st) st .fresh [] []
 
 def scanBacktickBody (st : PSt) : Except SynErr (String × PSt) :=
   let start := st.pos
