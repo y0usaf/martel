@@ -106,6 +106,44 @@ def without (region : String) : Tree → Tree
 def region (name : String) (t : Tree) : List Tree :=
   ((t.children.find? (·.id == name)).map children).getD []
 
+theorem region_without (name : String) (t : Tree) : (t.without name).region name = [] := by
+  cases t with
+  | mk id kind props kids =>
+    have : (kids.filter (·.id != name)).find? (·.id == name) = none := by
+      rw [List.find?_eq_none]
+      intro x hx
+      have := (List.mem_filter.1 hx).2
+      simpa using this
+    simp [region, without, children, this]
+
+theorem region_under (name : String) (change : List Tree → List Tree) (h : change [] = []) (t : Tree) :
+    (t.under name change).region name = change (t.region name) := by
+  cases t with
+  | mk id kind props kids =>
+    simp only [region, under, children]
+    induction kids with
+    | nil => simp [h]
+    | cons kid rest ih =>
+      cases kid with
+      | mk child kind props kids =>
+        by_cases e : child = name
+        · simp [e, Tree.id, children]
+        · simpa [e, Tree.id] using ih
+
+theorem under_elsewhere (name other : String) (change : List Tree → List Tree) (h : other ≠ name) (t : Tree) :
+    (t.under name change).region other = t.region other := by
+  cases t with
+  | mk id kind props kids =>
+    simp only [region, under, children]
+    induction kids with
+    | nil => rfl
+    | cons kid rest ih =>
+      cases kid with
+      | mk child kind props kids =>
+        by_cases e : child = other
+        · simp [e, h, Tree.id, children]
+        · simpa [e, Tree.id] using ih
+
 end Tree
 
 end Tsp

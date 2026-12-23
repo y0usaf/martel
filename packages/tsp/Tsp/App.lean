@@ -125,6 +125,16 @@ def tellMood {σ : Type} (app : App σ) (l : Live σ) : IO (Live σ) := do
 def closing (id : String) : ByteArray :=
   message .close 65536 0 (.obj [("id", .str id), ("keep", .bool false)])
 
+theorem page_apart : pageSurface ≠ surface := by decide
+
+theorem same_mood_silent {σ : Type} (app : App σ) (l : Live σ) (h : app.mood l.state = l.mood) :
+    tellMood app l = pure l := by
+  simp [tellMood, h]
+
+theorem closing_names_it (id : String) (h : id = surface ∨ id = pageSurface) :
+    closing id = ("\x1b_tsp;x;{\"id\":\"" ++ id ++ "\",\"keep\":false}\x1b\\").toUTF8 := by
+  rcases h with rfl | rfl <;> decide +kernel
+
 def drawPage {σ : Type} (app : App σ) (l : Live σ) : IO (Live σ) := do
   match app.page l.state, l.page with
   | none, none => pure l
@@ -140,6 +150,10 @@ def drawPage {σ : Type} (app : App σ) (l : Live σ) : IO (Live σ) := do
     if let some frame := frame then
       let _ ← Sys.writeAll 1 (message .frame l.limit (l.chunk + 1) frame)
     pure { l with page := some page, chunk := l.chunk + 2 }
+
+theorem no_page_silent {σ : Type} (app : App σ) (l : Live σ) (h : app.page l.state = none) (none_open : l.page = none) :
+    drawPage app l = pure l := by
+  simp [drawPage, h, none_open]
 
 def draw {σ : Type} (app : App σ) (l : Live σ) : IO (Live σ) := do
   let l ← drawPage app (← sendBlobs app l)
@@ -164,6 +178,15 @@ def handle {σ : Type} (app : App σ) (l : Live σ) (i : Item) : IO (Option (Liv
       | some e => forward app l e
       | none => pure (some l)
   | _ => pure (some l)
+
+theorem ctrl_c_ends {σ : Type} (app : App σ) (l : Live σ) (k : Key) (h : k.ctrl = true) (c : k.name = "c") :
+    handle app l (.key k) = pure none := by
+  simp [handle, h, c]
+
+theorem page_ack_stays {σ : Type} (app : App σ) (l : Live σ) (j : Json) (h : j.getStr "ev" = "ack")
+    (page : j.getStr "sf" = pageSurface) :
+    handle app l (.event j) = pure (some { l with page := l.page.map (·.ack (j.getNat "s")) }) := by
+  simp [handle, h, page]
 
 def handleAll {σ : Type} (app : App σ) (l : Live σ) (items : Array Item) : IO (Option (Live σ)) :=
   items.foldlM (init := some l) fun l i => match l with

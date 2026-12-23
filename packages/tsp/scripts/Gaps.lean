@@ -21,7 +21,6 @@ unproven Tsp.App.drain
 unproven Tsp.App.draw
 unproven Tsp.App.forward
 unproven Tsp.App.fuel
-unproven Tsp.App.handle
 unproven Tsp.App.handleAll
 unproven Tsp.App.helloBytes
 unproven Tsp.App.limitOf
@@ -32,7 +31,6 @@ unproven Tsp.App.restore
 unproven Tsp.App.run
 unproven Tsp.App.sendBlobs
 unproven Tsp.App.supported
-unproven Tsp.App.surface
 unproven Tsp.App.ticking
 unproven Tsp.Body.ofText
 unproven Tsp.ButtonVariant.word
@@ -74,7 +72,6 @@ unproven Tsp.Flow.start
 unproven Tsp.Flow.take
 unproven Tsp.Font.word
 unproven Tsp.Gap.word
-unproven Tsp.Icon.word
 unproven Tsp.Input.ascii
 unproven Tsp.Input.charKey
 unproven Tsp.Input.child
@@ -206,8 +203,6 @@ unproven Tsp.Sys.withPage
 unproven Tsp.Sys.writeAll
 unproven Tsp.Sys.writeLoop
 unproven Tsp.Sys.writePages
-unproven Tsp.Token.word
-unproven Tsp.Tone.word
 unproven Tsp.Tree.children
 unproven Tsp.Tree.deletions
 unproven Tsp.Tree.diff
