@@ -386,6 +386,12 @@ import Leash.FastScan
 #print axioms Leash.Complete.renderMenu_empty_cands
 #print axioms Leash.Tty.findHistMatch_contains
 #print axioms Leash.Tty.reverseSearch_contains
+#print axioms Leash.Tty.cols_le_two
+#print axioms Leash.Tty.step_fits
+#print axioms Leash.Tty.steps_fit
+#print axioms Leash.Tty.goUp
+#print axioms Leash.Tty.place
+#print axioms Leash.Tty.clip
 #print axioms Leash.Style.parseThemePreset_roundtrip
 #print axioms Leash.Style.resolveThemePreset_default
 #print axioms Leash.Style.resolveThemePreset_cli_overrides
