@@ -2,6 +2,7 @@ import Martel.Compat
 import Martel.Ir
 import Martel.Allocate
 import Martel.RegCheck
+import Martel.Limits
 import Martel.X86
 import Martel.Elf
 
@@ -996,7 +997,11 @@ def emitRtStubs (rc : RtStubs) (rcUsed : UInt64) : AsmM Unit := do
 
 def emitProgram (funcs : Array IrFunc) (order : Array Nat) (nRt : Nat) (mainId : UInt32)
     (mainPlen : UInt8) (rc : Option RtStubs) (rodata : ByteArray) (bssLen : Nat)
-    (mainStack : Nat) (names : Array String) : Except String (ByteArray × Nat × Array FuncStat) :=
+    (mainStack : Nat) (names : Array String) (limits : SizeLimits := {}) : Except String (ByteArray × Nat × Array FuncStat) :=
+  let funcs := onlyEmitted funcs order
+  match refusal limits funcs rc names with
+  | some why => .error why
+  | none =>
   let estCode := funcs.foldl (fun n f => n + f.insts.size * 8) 65536
   let a0 := Asm.new rtLabelCount funcs.size estCode
   let prog : AsmM (ByteArray × Nat × Array FuncStat) := do
