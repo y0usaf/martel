@@ -4585,7 +4585,7 @@ def collectArrOps
   | w :: rest => do
     match w with
     | [.keyed idxPs valPs app] =>
-      let (c1, kr) ← expandIdx cur idxPs
+      let (c1, kr) ← expandIdx cur [.dq idxPs]
       let (c2, vr) ← expandIdx c1 valPs
       match kr, vr with
       | .ok k, .ok v => collectArrOps expandIdx expandWs c2 ((some (k, app), (v, [])) :: acc) rest
@@ -5274,7 +5274,7 @@ def expandCondPatFuel (fuel : Nat) (s : ReplState) (w : SWord) (esc : String →
       | .sq t => acc := acc ++ esc t
       | other =>
         if let (true, .dq ps) := (firstOnly, other) then
-          if assignTarget.listed ps then
+          if assignTarget.listed ps && getShellVar cur "IFS" != some "" then
             let (cur', r) ← expandWordFieldsFuel f cur .quoted ps {} psRefOpt
             cur := cur'
             match r.map fun o => ((if o.edge matches .inside then o.cur :: o.done else o.done).reverse.map fun ts => String.join (ts.reverse.map (·.1))) with
