@@ -5285,7 +5285,16 @@ def expandCondPatFuel (fuel : Nat) (s : ReplState) (w : SWord) (esc : String →
         let (asked, instead) := assignTarget.orElse other
         let (cur', r) ← expandPartFlatFuel f cur asked psRefOpt
         let (cur', r) ← match r, instead with
-          | .ok "\x00", some arg => expandCondPatFuel f cur' (if getShellVar cur' "IFS" == some "" then arg.map assignTarget.spaced else arg) esc psRefOpt firstOnly
+          | .ok "\x00", some arg =>
+            if getShellVar cur' "IFS" != some "" then expandCondPatFuel f cur' arg esc psRefOpt firstOnly
+            else if arg.any (· matches .param "*" _ _ | .substr "*" _ | .each (.param "*" _ _) _ _ _) then do
+              let (cur', r) ← expandWordFieldsFuel f cur' .plain arg {} psRefOpt
+              pure (cur', r.map fun o => " ".intercalate (((if o.edge matches .inside then o.cur :: o.done else o.done).filter (·.any fun x => x.2 || !x.1.isEmpty)).reverse.map
+                fun ts => String.join (ts.reverse.map fun x => if x.2 then esc x.1 else x.1)))
+            else expandCondPatFuel f cur' (arg.map fun p => match p with
+              | .arrElem name [.lit "*"] op arg => .arrElem name [.lit "@"] op arg
+              | .each (.arrElem name [.lit "*"] o arg) op pat rep => .each (.arrElem name [.lit "@"] o arg) op pat rep
+              | p => p) esc psRefOpt firstOnly
           | _, _ => pure (cur', r)
         cur := cur'
         match r with
@@ -5384,7 +5393,7 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
     let choose := fun (s : ReplState) (name : String) (key : Option String) (op : String) (arg : List SPart) (valOpt : Option String) (missing : Bool) (idx : List SPart) =>
       let v := valOpt.getD ""
       let useVal := !missing
-      let arg := if !arg.isEmpty && !quoted && !op.endsWith "=" && s.posArgs != [""] && getShellVar s "IFS" == some "" then arg.map assignTarget.spaced else arg
+      let arg := if assigns && !arg.isEmpty && !quoted && !op.endsWith "=" && s.posArgs != [""] && getShellVar s "IFS" == some "" then arg.map assignTarget.spaced else arg
       let expArg := expandPartsFlatFuel f s arg psRefOpt quoted (assigns || op.endsWith "=")
       match op with
       | ":-" | "-" => if useVal then pure (s, .ok v) else expArg
@@ -5550,7 +5559,9 @@ def expandWordToStrFuel (fuel : Nat) (s : ReplState) (w : SWord)
     IO (ReplState × Except String String) :=
   match fuel with
   | 0 => do pure (← limitHit s, .error "")
-  | f + 1 => expandPartsFlatFuel f s w psRefOpt false assigns
+  | f + 1 =>
+    if !assigns && w.any (fun p => (assignTarget.orElse p).2.isSome) && getShellVar s "IFS" == some "" then expandCondPatFuel f s w id psRefOpt
+    else expandPartsFlatFuel f s w psRefOpt false assigns
 
 def expandWordFieldsFuel (fuel : Nat) (s : ReplState) (mode : WordMode) (w : SWord) (start : WordFields)
     (psRefOpt : Option (IO.Ref (List UInt32)) := none) :
