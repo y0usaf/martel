@@ -828,6 +828,8 @@ def procSubCases : List (String × String) :=
     ("process substitution: old statuses", ": <(exit 3); q=$!; i=0; while [ $i -lt 1100 ]; do : <(exit 4); i=$((i+1)); done; wait $q; echo $?; wait $!; echo $?; (wait $q; echo $?); wait; wait $q; echo $?"),
     ("process substitution: loop of 600", "n=$(ls /proc/$$/fd | wc -l); i=0; while [ $i -lt 600 ]; do read x < <(echo $i); echo $i > >(read y); i=$((i+1)); done; echo $x; [ $(ls /proc/$$/fd | wc -l) = $n ]; echo $?; sleep 0.3; ps --ppid $$ -o stat= | grep -c Z"),
     ("process substitution: exit trap", "trap \"head -n 1 <(yes)\" EXIT; echo a"),
+    ("grep: a pattern with a newline is two patterns", "printf 'xa\\nyb\\nzc\\n' > f; grep $'a\\nb' f; echo $?; grep -F $'a\\nq' f; echo $?; grep -c $'q\\nb' f; echo $?"),
+    ("permissions of files", "for m in 0 100 200 400 755; do printf 'echo ran\\n' > f$m; chmod $m f$m; [[ -r f$m ]]; echo $?; [[ -w f$m ]]; echo $?; [[ -x f$m ]]; echo $?; [ -x f$m ]; echo $?; done; ./f755; ./f200 2>/dev/null; echo $?; [[ -x none ]]; echo $?; [[ -r '' ]]; echo $?"),
     ("process substitution: exit inside", "while read a; do echo $a; exit 6; done < <(yes x)") ]
 
 def keptCases : List (String × String) :=
