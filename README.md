@@ -155,7 +155,7 @@ Differences the random words do not reach:
 - **Text of a function and of `$BASH_COMMAND`:** Bash prints functions and commands laid out afresh, `leash` as they were written. In a `DEBUG` trap, `for ((...))` gives the whole loop instead of its three parts.
 - **`set -u`:** `${#z[@]}` after `declare -a z` is an error in Bash and 0 in `leash`.
 - **`set -e` with an `ERR` trap:** when `eval` ends the script, the trap runs twice.
-- **Programs that are missing from `PATH`:** `ls`, `cat`, `head`, `tail`, `wc`, `grep`, `find`, `stat`, `env` and `expr` still work in their built-in form, where Bash reports 127.
+- **Programs that are missing from `PATH`:** `ls`, `cat`, `tail`, `wc`, `grep`, `find`, `stat`, `env` and `expr` still work in their built-in form, where Bash reports 127.
 - **`wc` on a here-string or here-document:** the columns are narrower, as for a file.
 - **Signals ignored when the shell starts:** `leash` can still trap them, and `trap` does not list them.
 - **`set -x`:** no lines for `for`, `case`, `[[ ]]`, `(( ))`, arrays and assignments before a command, and one `+` at every depth.
