@@ -69,6 +69,7 @@ def role (name : String) (n : Node) : Node := n.add [("role", .str name)]
 def took (ms : Option Nat) (n : Node) : Node := n.add (opt "took" ms)
 def startedAt (ms : Nat) (n : Node) : Node := n.add [("at", enc ms)]
 def preview (lines : Nat) (n : Node) : Node := n.add [("preview", .obj [("lines", enc lines)])]
+def previewBody (n : Node) : Node := n.add [("preview", .str "children")]
 def noWrap (n : Node) : Node := n.add [("wrap", .str "none")]
 def hostChips (names : List String) (n : Node) : Node := n.add [("hostChips", enc names)]
 def headed (head n : Node) : Node := n.slot "head" (some head)
@@ -297,6 +298,44 @@ def code (source : String) (lang : Option String := none) (wrap : Bool := false)
 
 def ansi (output : String) (follow : Bool := false) : Node :=
   make "ansi" ([("text", .str output)] ++ flag "follow" follow)
+
+structure ShellPart where
+  text : String
+  start : Nat
+  stop : Nat
+  node : Nat
+  style : Option String := none
+
+structure Ran where
+  parts : List ShellPart
+  bytes : Nat
+  node : Nat
+  state : String
+  output : String
+  detail : String
+  label : String
+  endedNs : Nat
+  totalNs : Nat
+  steps : Nat
+
+def shell (r : Ran) : Node :=
+  let id := fun (n : Nat) => Json.str s!"0:0:{n}"
+  let shared : Props := [("active", .bool false), ("state", .str r.state), ("executedAtNs", enc r.endedNs),
+    ("executionSeq", enc r.steps)]
+  let part := fun (p : ShellPart) => Json.obj (shared ++ [("text", .str p.text), ("node", id p.node),
+    ("executionNode", id r.node), ("range", enc [p.start, p.stop])] ++ opt "style" p.style)
+  let row := Json.obj (shared ++ [("id", .str s!"row-0:0:{r.node}-0"), ("depth", enc 0), ("node", id r.node),
+    ("range", enc [0, r.bytes]), ("role", .str "stmt"), ("segments", .arr (r.parts.map part)),
+    ("effects", .arr []), ("meta", .str r.label), ("detail", .str r.detail)])
+  let layers := ["color", "inline", "idioms", "effects", "unwrap"].map fun l => (l, Json.bool true)
+  let preferences := Json.obj [("view", .str "pseudo"), ("layers", .obj layers), ("split", .bool false),
+    ("playing", .bool false), ("speed", enc 1), ("expandedNodes", .arr [])]
+  let timeline := Json.obj [("length", enc r.steps), ("cursor", enc r.steps), ("elapsedNs", enc r.totalNs),
+    ("durationNs", enc r.totalNs)]
+  make "shell" [("lang", .str "bash"), ("replayEpoch", enc 0), ("liveOrigin", .bool true), ("steps", .bool true),
+    ("focus", .arr []), ("presentation", .obj [("preferences", preferences), ("rows", .arr [row]),
+      ("original", .arr []), ("output", .str r.output), ("running", .bool false), ("executing", .bool false),
+      ("watches", .arr []), ("timeline", timeline)])]
 
 structure Hunk where
   oldStart : Nat
