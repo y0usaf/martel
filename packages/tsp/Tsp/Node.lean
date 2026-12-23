@@ -262,9 +262,10 @@ def slider (value max : Dec) (min : Dec := 0) (step : Option Dec := none) (label
     opt "label" label ++ opt "format" format ++ flag "disabled" disabled)
 
 def input (f : Field) (placeholder : Option Text := none) (icon : Option Icon := none)
-    (keys : List String := []) (clear secret : Bool := false) : Node :=
+    (keys : List String := []) (clear secret : Bool := false) (prompt : Option String := none) : Node :=
   make "input" ([("text", .str f.text), ("cursor", enc f.offset)] ++ opt "placeholder" placeholder ++
-    opt "icon" icon ++ some1 "keys" keys ++ flag "clear" clear ++ flag "secret" secret)
+    opt "icon" icon ++ some1 "keys" keys ++ flag "clear" clear ++ flag "secret" secret ++
+    opt "prompt" prompt)
 
 def field (children : List Node) (label hint error : Option Text := none) : Node :=
   make "field" (opt "label" label ++ opt "hint" hint ++ opt "error" error) children
@@ -448,7 +449,7 @@ structure Entry where
   facts : List (String × Json) := []
   badges : List (String × Tone) := []
   title : Option String := none
-  detail : Option String := none
+  detail : Option Text := none
 
 instance : Enc Entry where
   enc e := .obj ([("id", .str e.id), ("label", .str e.label)] ++ opt "mark" e.mark ++ flag "mono" e.mono ++
