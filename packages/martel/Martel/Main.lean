@@ -71,8 +71,11 @@ def compileLirFile (a : CliArgs) : IO UInt32 := do
         IO.eprintln s!"error: {e}"
         return 1
       | .ok (code, entryOff, stats) =>
-        try IO.FS.removeFile a.outPath catch _ => pure ()
-        Martel.Elf.writeElf64 a.outPath code entryOff lm.rodata lm.bssLen
+        try
+          Martel.Elf.writeElf64 a.outPath code entryOff lm.rodata lm.bssLen
+        catch e =>
+          IO.eprintln s!"error: {e}"
+          return 1
         unless Martel.strIsEmpty a.mapPath do
           IO.FS.writeFile a.mapPath (String.intercalate "\n" (stats.toList.map fun st =>
             s!"{st.start} {st.size} {st.fidx} {lm.names.getD st.fidx ""}"))

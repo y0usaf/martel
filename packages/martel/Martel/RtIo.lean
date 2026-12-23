@@ -31,6 +31,8 @@ def emitIoRuntime (funcs : Array IrFunc) (rt : RtIds) (ro : RodataPool) :
   fs := setFn fs rt.ioHandleFlush (buildHandleFlush rt)
   fs := setFn fs rt.ioCreateDir (buildCreateDir rt)
   fs := setFn fs rt.ioRemoveFile (buildRemoveFile rt)
+  fs := setFn fs rt.ioRename (buildRename rt)
+  fs := setFn fs rt.ioChmod (buildChmod rt)
   let (fRp, ro') := buildRealPath rt ro
   ro := ro'
   fs := setFn fs rt.ioRealPath fRp

@@ -35,6 +35,17 @@ package martel where
   ]
 
 @[default_target]
+lean_lib MartelDigest
+
+@[default_target]
+lean_exe «martel-pin» where
+  root := `MartelPinTool
+
+@[default_target]
+lean_lib MartelPins where
+  needs := #[`@/«martel-ir-export», `@/«martel-pin»]
+
+@[default_target]
 lean_lib Martel
 
 @[default_target]
