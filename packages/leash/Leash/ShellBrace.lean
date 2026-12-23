@@ -1,4 +1,4 @@
-import Leash.ShellAst
+import Leash.ShellParse
 
 namespace Leash.ShellBrace
 
@@ -201,7 +201,26 @@ def findTopBrace (items : List (SPart × Bool)) :
 def hasUnquotedBrace : SWord → Bool
   | [] => false
   | .lit s :: rest => s.toList.contains '{' || hasUnquotedBrace rest
+  | .dq ps :: rest => ps.any (fun p => match p with
+      | .param _ _ arg | .arrElem _ _ _ arg | .each _ _ arg _ => arg.any fun q => match q with
+        | .dq qs => qs.any fun r => match r with | .lit s => s.toList.contains '{' | _ => false
+        | _ => false
+      | _ => false) || hasUnquotedBrace rest
   | _ :: rest => hasUnquotedBrace rest
+
+def eachWay (alts : SPart → List SPart) (w : SWord) : List SWord :=
+  w.foldr (fun p more => (alts p).flatMap fun q => more.map (q :: ·)) [[]]
+
+def requoted (expand : SWord → List SWord) : SWord → List SWord :=
+  let quoted := fun (inner : SWord → List SWord) (p : SPart) => match p with
+    | .dq ps => (inner ps).map .dq
+    | p => [p]
+  let arg := eachWay (quoted fun w => if w.any (fun p => match p with | .lit t => t.contains '\\' | _ => false) then [w] else expand w)
+  eachWay <| quoted <| eachWay fun p => match p with
+    | .param name op w => (arg w).map (.param name op)
+    | .arrElem name idx op w => (arg w).map (.arrElem name idx op)
+    | .each target op w rep => (arg w).map (.each target op · rep)
+    | p => [p]
 
 def expandBraceFuel (fuel : Nat) (w : SWord) : List SWord :=
   if !hasUnquotedBrace w then [w]
@@ -211,7 +230,7 @@ def expandBraceFuel (fuel : Nat) (w : SWord) : List SWord :=
     | f + 1 =>
       let items := wordToRawParts w
       match findTopBrace items with
-      | none => [w]
+      | none => requoted (expandBraceFuel f) w
       | some (pre, alts, isComma, after) =>
         let preW := coalesceLits (pre.map (·.1))
         let afterWords := expandBraceFuel f (coalesceLits (after.map (·.1)))
@@ -222,10 +241,37 @@ def expandBraceFuel (fuel : Nat) (w : SWord) : List SWord :=
             match alts with
             | [single] => (tryExpandSeq (coalesceLits (single.map (·.1)))).getD [coalesceLits (single.map (·.1))]
             | _ => []
-        bodyWords.flatMap (fun bw => afterWords.map (fun aw => coalesceLits (preW ++ bw ++ aw)))
+        (requoted (expandBraceFuel f) preW).flatMap (fun pw => bodyWords.flatMap (fun bw => afterWords.map (fun aw => coalesceLits (pw ++ bw ++ aw))))
+
+def rejoined : SWord → SWord
+  | [] => []
+  | .param name "" [.lit ""] :: .lit t :: rest =>
+    let more := t.toList.takeWhile fun c => c.isAlphanum || c == '_'
+    .param (name ++ String.ofList more) "" [] :: .lit (String.ofList (t.toList.drop more.length)) :: rejoined rest
+  | .tilde user :: rest => .lit ("~" ++ user) :: rejoined rest
+  | p :: rest => p :: rejoined rest
 
 def expandBraceWord (w : SWord) : List SWord :=
-  expandBraceFuel (w.foldl (fun n p => n + match p with | .lit s => s.length | _ => 1) 0 * 4 + 16) w
+  let words := expandBraceFuel (w.foldl (fun n p => n + match p with | .lit s => s.length | _ => 1) 0 * 4 + 16) w
+  let plain := fun (p : SPart) => match p with
+    | .tilde _ | .param _ "" [.lit ""] => false
+    | .lit t => !t.contains '~' && !t.contains '='
+    | _ => true
+  if words.length == 1 || w.all plain then words else words.map fun w => match w with
+    | .tilde user :: rest => .tilde user :: rejoined rest
+    | w =>
+      let w := coalesceLits (rejoined w)
+      let w := match w with
+        | .lit t :: rest =>
+          if t.startsWith "~:" && !t.contains '/' &&
+            (rest.takeWhile (fun (p : SPart) => match p with | .lit t => !t.contains '/' | _ => true)).any (fun (p : SPart) => match p with
+              | .sq _ | .dq _ => true
+              | .param _ _ arg | .arrElem _ _ _ arg | .each _ _ arg _ => arg.any (· matches .sq _ | .dq _)
+              | _ => false) then w else Leash.ShellParse.expandAssignTilde false w
+        | _ => Leash.ShellParse.expandAssignTilde false w
+      match w with
+      | .lit t :: _ => if t.contains '=' then .lit "" :: w else w
+      | _ => w
 
 def expandBraceWords (ws : List SWord) : List SWord :=
   ws.flatMap expandBraceWord

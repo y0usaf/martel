@@ -1075,7 +1075,8 @@ def scanBraceExprF : Nat → Bool → (Char → Bool) → PSt → Except SynErr 
       | some '\n' => go f (pAdv s 2) acc litAcc held
       | some ch =>
         if !inDq then go f (pAdv s 2) (.sq (String.singleton ch) :: flush litAcc acc) []
-        else if "$`\"\\}".contains ch then go f (pAdv s 2) acc (ch :: litAcc) held
+        else if ch == '\\' then go f (pAdv s 2) (.sq "\\" :: flush litAcc acc) [] held
+        else if "$`\"}".contains ch then go f (pAdv s 2) acc (ch :: litAcc) held
         else go f (pAdv s 2) acc (ch :: '\\' :: litAcc) held
       | none => .error { pos := s.pos, msg := "trailing backslash in ${...}", incomplete := true }
     | some '$' =>
@@ -1451,7 +1452,7 @@ def readSWord (st : PSt) (value : Bool := false) (named : Bool := true) : Except
             acc := flush litAcc acc
             litAcc := []
             let (p, cur') ← scanDollarShort (pAdv cur)
-            acc := p :: acc
+            acc := grown (pPeek cur') (fun _ => st.cs.any (· == '{') start cur.pos) p :: acc
             cur := cur'
           else
             litAcc := '$' :: litAcc
@@ -1475,6 +1476,7 @@ def readSWord (st : PSt) (value : Bool := false) (named : Bool := true) : Except
     throw { pos := start, msg := "expected word", incomplete := false }
   if !st.cs.any (· == '~') start cur.pos then return (parts, cur)
   if value then return (expandAssignTilde true parts, cur)
+  if let some kept := homeAndColon (pPeek st) (pPeekAt st 1) (fun _ => pSlice st start cur.pos) parts then return (kept, cur)
   match parts with
   | .lit s :: rest =>
     match if named then splitAssignEq s else none with
@@ -1487,6 +1489,22 @@ def readSWord (st : PSt) (value : Bool := false) (named : Bool := true) : Except
     | none => pure ()
   | _ => pure ()
   return (expandAssignTilde false parts, cur)
+where
+  grown (next : Option Char) (braced : Unit → Bool) (p : SPart) : SPart :=
+    match p with
+    | .param name "" [] =>
+      if name.toList.head?.any isIdentStart && (next == some '{' || ((next == some ',' || next == some '}') && braced ())) then .param name "" [.lit ""] else p
+    | p => p
+  homeAndColon (first second : Option Char) (text : Unit → String) (parts : List SPart) : Option (List SPart) :=
+    if first != some '~' || second != some ':' then none else
+    let head := (text ()).toList.takeWhile (· != '/')
+    if head.any "'\"\\".toList.contains then some parts
+    else if !head.any "$`".toList.contains || head.count '{' != head.count '}' || head.count '(' != head.count ')' || parts.any (fun p => match p with | .lit t => t.contains '{' | _ => false) then none
+    else
+      let after := match parts.dropWhile fun p => match p with | .lit t => !t.contains '/' | _ => true with
+        | .lit t :: rest => .lit (String.ofList (t.toList.dropWhile (· != '/'))) :: rest
+        | rest => rest
+      some (.tilde "" :: .sq (String.ofList (head.drop 1)) :: after)
 
 def wordAsLit (w : SWord) : Option String :=
   match w with
