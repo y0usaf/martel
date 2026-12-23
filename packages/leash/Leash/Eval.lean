@@ -995,7 +995,7 @@ def getSpecialParam (s : ReplState) (name : String) : Option String :=
     | some v => some v
     | none => some (toString s.getoptsIdx)
   | _ =>
-    if name.front.isDigit && name.toList.all Char.isDigit then
+    if name.toList.all Char.isDigit && !name.isEmpty then
       match name.toNat? with
       | some 0 => some s.x.arg0
       | some n => s.posArgs[n - 1]?
@@ -3879,10 +3879,10 @@ where
     | .each p _ _ _ => label p
     | .param n _ _ | .arrElem n _ _ _ | .substr n _ => n
     | _ => ""
-  orElse : SPart → SPart × Option (List SPart)
-    | .param name op arg => if isElse op then (.param name op [.lit "\x00"], some arg) else (.param name op arg, none)
-    | .arrElem name idx op arg => if isElse op then (.arrElem name idx op [.lit "\x00"], some arg) else (.arrElem name idx op arg, none)
-    | p => (p, none)
+  orElse (p : SPart) : SPart × Option (List SPart) := match p with
+    | .param name op arg => if isElse op then (.param name op [.lit "\x00"], some arg) else (p, none)
+    | .arrElem name idx op arg => if isElse op then (.arrElem name idx op [.lit "\x00"], some arg) else (p, none)
+    | _ => (p, none)
   stripsUnsplit (s : ReplState) (op : String) : Bool :=
     (op.startsWith "#" || op.startsWith "%") && getShellVar s "IFS" == some ""
   which : SPart → String
@@ -3908,7 +3908,7 @@ where
     if o.edge matches .inside then { done := o.cur :: o.done, lists := o.lists, startsBlank := o.startsBlank, blankField := o.blankField, named := o.named } else o
   splitIn (ifs : String) (o : WordFields) (t : String) : WordFields :=
     let bare := o.done.isEmpty && o.cur.isEmpty && o.edge matches .fresh
-    let o := { o with startsBlank := o.startsBlank || (bare && [" ", "\t", "\n"].any (t.startsWith ·)) }
+    let o := if bare && [" ", "\t", "\n"].any (t.startsWith ·) then { o with startsBlank := true } else o
     match splitIfs ifs o.edge t with
     | ([], rest, edge) => { o with cur := if rest.isEmpty then o.cur else (rest, false) :: o.cur, edge }
     | (first :: more, rest, edge) =>
@@ -5766,7 +5766,7 @@ def expandWordsFuel (fuel : Nat) (s : ReplState) (ws : List SWord)
         | _, _ => none
     let endsBare := fun (w : SWord) =>
       let steady := fun (p : SPart) => p matches .lit _ | .sq _ | .tilde _ | .dq _
-      w.any (fun p => match p with | .lit t => t.contains '$' | _ => false) && !w.all steady && (w.reverse.takeWhile steady).any (fun p => match p with | .lit t => t.contains '$' | _ => false) &&
+      !(w matches [_]) && w.any (fun p => match p with | .lit t => t.contains '$' | _ => false) && !w.all steady && (w.reverse.takeWhile steady).any (fun p => match p with | .lit t => t.contains '$' | _ => false) &&
         !assignTarget.within (fun _ p => assignTarget.which p == "@" || assignTarget.which p == "*") 32 false w
     expandWordsM (fun st w => do
       let (cur, r) ← match w, declared w with
