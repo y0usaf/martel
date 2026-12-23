@@ -3072,6 +3072,7 @@ def applyRedirsLoop
     why := fun r file => fun
       | some p => s!"{p}: cannot overwrite existing file"
       | none => ambiguous r file.words } s.x.noclobber (fun (cur : ReplState) (r : SRedir) => do
+    undo.set none
     if let (none, [.lit "1"], .dupOut 1) := (r.into, r.target, r.op) then
       if r.fd == 2 then return (cur, .step (.join .err .out) r)
     if r.into.isNone then
@@ -3087,7 +3088,6 @@ def applyRedirsLoop
         return match tr with
           | .error e => (cur', .settled (.error (tagExpansion e)))
           | .ok words => (cur', .step (.file ⟨if both then .both else if r.fd == 2 then .err else .out, op, words⟩) r)
-    undo.set none
     let aim := fun (st : ReplState) (go : ReplState → SRedir → IO (ReplState × FileRules.Item String SRedir)) => do
       let some p := r.into | go st r
       let name := match p with | .param n _ _ | .arrElem n _ _ _ => n | _ => ""
