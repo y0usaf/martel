@@ -5101,8 +5101,9 @@ def applyPatOp (expandPart : ReplState → SPart → IO (ReplState × Except Str
   let items := if isList then (if isElem then arrayVals s name else s.posArgs) else if value == "\x00" then [] else [value]
   let idle := items.isEmpty || (items == [""] && !(isList && quoted) && (op.startsWith "%" || op.startsWith "#"))
   let plain := fun (t : String) => String.ofList (t.toList.flatMap fun c => if c == '&' || c == '\\' then ['\\', c] else [c])
-  let (s, r) ← if idle then pure (s, .ok "") else expandPat s patPs Leash.ShellGlob.escapeLit
+  let (s, r) ← if idle then pure (s, .ok "") else expandPat s patPs fun t => (if op == "/" && (t.startsWith "#" || t.startsWith "%") then "\\" else "") ++ Leash.ShellGlob.escapeLit t
   let .ok pat := r | return (s, r.map fun _ => (false, []))
+  let (op, pat) := if op == "/" && (pat.startsWith "#" || pat.startsWith "%") then (op ++ (pat.take 1).toString, (pat.drop 1).toString) else (op, pat)
   let (s, r) ← if idle then pure (s, .ok "") else expandPat s repPs plain
   let .ok rep := r | return (s, r.map fun _ => (false, []))
   let var := refName s name
@@ -5723,7 +5724,7 @@ def expandWordsFuel (fuel : Nat) (s : ReplState) (ws : List SWord)
     let declared : SWord → Option (String × SWord)
       | [_] => none
       | w => match Leash.ShellParse.splitAssignWord w, ws with
-        | some d, [.lit c] :: _ => if ["export", "local", "declare", "typeset", "readonly"].contains c then some d else none
+        | some d, [.lit c] :: _ => if ["export", "local", "declare", "typeset", "readonly", "alias"].contains c then some d else none
         | none, [.lit c] :: _ =>
           if !["local", "declare", "typeset"].contains c then none else
           match w with
@@ -5733,13 +5734,21 @@ def expandWordsFuel (fuel : Nat) (s : ReplState) (ws : List SWord)
               w.any (fun p => match p with | .lit t => containsSubstr t "]=" || containsSubstr t "]+=" | _ => false) then some ("", w) else none
           | _ => none
         | _, _ => none
+    let endsBare := fun (w : SWord) =>
+      let steady := fun (p : SPart) => p matches .lit _ | .sq _ | .tilde _ | .dq _
+      !w.all steady && (w.reverse.takeWhile steady).any (fun p => match p with | .lit t => t.contains '$' | _ => false) &&
+        !assignTarget.within (fun _ p => assignTarget.which p == "@" || assignTarget.which p == "*") 32 false w
     expandWordsM (fun st w => do
       let (cur, r) ← match w, declared w with
         | [.lit t], _ => pure (st, .ok (if t.isEmpty then {} else { cur := [(t, false)], edge := .inside }))
         | _, some (name, value) => do
           let (cur, r) ← expandPartsFlatFuel f st value psRefOpt false true
           pure (cur, r.map fun v => { cur := [(if name.isEmpty then v else name ++ "=" ++ v, true)], edge := .inside })
-        | _, none => expandWordFieldsFuel f st .plain w {} psRefOpt
+        | _, none =>
+          if endsBare w then do
+            let (cur, r) ← expandWordFieldsFuel f st .pieces w {} psRefOpt
+            pure (cur, r.map fun o => { o with edge := .inside })
+          else expandWordFieldsFuel f st .plain w {} psRefOpt
       match r with
       | .error e => pure (cur, .error e)
       | .ok o =>

@@ -1452,7 +1452,9 @@ def readSWord (st : PSt) (value : Bool := false) (named : Bool := true) : Except
             acc := flush litAcc acc
             litAcc := []
             let (p, cur') ← scanDollarShort (pAdv cur)
-            acc := p :: acc
+            let grows := isIdentStart nxt && (pPeek cur' == some '{' ||
+              ((pPeek cur' == some ',' || pPeek cur' == some '}') && st.cs.any (· == '{') start cur.pos))
+            acc := (match p with | .param name "" [] => if grows then .param name "" [.lit ""] else p | p => p) :: acc
             cur := cur'
           else
             litAcc := '$' :: litAcc
@@ -1476,6 +1478,15 @@ def readSWord (st : PSt) (value : Bool := false) (named : Bool := true) : Except
     throw { pos := start, msg := "expected word", incomplete := false }
   if !st.cs.any (· == '~') start cur.pos then return (parts, cur)
   if value then return (expandAssignTilde true parts, cur)
+  if pPeek st == some '~' && pPeekAt st 1 == some ':' then
+    let head := (pSlice st start cur.pos).toList.takeWhile (· != '/')
+    if head.any "'\"\\".toList.contains then return (parts, cur)
+    if head.any "$`".toList.contains then
+      let after := parts.dropWhile fun p => match p with | .lit t => !t.toList.contains '/' | _ => true
+      let after := match after with
+        | .lit t :: rest => .lit (String.ofList (t.toList.dropWhile (· != '/'))) :: rest
+        | rest => rest
+      return (.tilde "" :: .sq (String.ofList (head.drop 1)) :: after, cur)
   match parts with
   | .lit s :: rest =>
     match if named then splitAssignEq s else none with
