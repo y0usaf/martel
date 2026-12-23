@@ -946,7 +946,9 @@ def scanCmdSubBody (st : PSt) : Except SynErr (String × PSt) :=
     | some '\\' =>
       match pPeekAt s 1 with
       | none => .error { pos := s.pos, msg := "trailing backslash in $(...)", incomplete := true }
-      | some c => go f (pAdv s 2) (if c == '\n' then stack else (beginWord stack s)) hdQ
+      | some c =>
+        let stack := if c == '\n' then stack else beginWord stack s
+        go f (pAdv s 2) stack hdQ
     | some '\'' =>
       if inDq || top.literal then
         go f (pAdv s) stack hdQ
@@ -958,11 +960,13 @@ def scanCmdSubBody (st : PSt) : Except SynErr (String × PSt) :=
             | none => .error { pos := s.pos, msg := "unterminated single quote in $(...)", incomplete := true }
             | some '\'' => .ok (pAdv t)
             | some _ => sq g (pAdv t)
+        let stack := beginWord stack s
         do
           let s' ← sq (loopFuel s) (pAdv s)
-          go f s' (beginWord stack s) hdQ
+          go f s' stack hdQ
     | some '"' =>
-      go f (pAdv s) ({ (beginWord stack s).headD {} with quoted := !inDq } :: rest) hdQ
+      let top := (beginWord stack s).headD {}
+      go f (pAdv s) ({ top with quoted := !inDq } :: rest) hdQ
     | some '#' =>
       if !text && !top.word then
         go f (pSkipComment (pAdv s)) stack hdQ
@@ -983,20 +987,29 @@ def scanCmdSubBody (st : PSt) : Except SynErr (String × PSt) :=
     | some '$' =>
       match pPeekAt s 1 with
       | some '(' =>
-        if pPeekAt s 2 == some '(' then go f (pAdv s 3) ({ place := .plain } :: { place := .plain } :: (beginWord stack s)) hdQ
-        else go f (pAdv s 2) ({} :: (beginWord stack s)) hdQ
-      | some '{' => go f (pAdv s 2) ({ place := .brace, literal := inDq || top.literal } :: (beginWord stack s)) hdQ
+        let stack := beginWord stack s
+        if pPeekAt s 2 == some '(' then go f (pAdv s 3) ({ place := .plain } :: { place := .plain } :: stack) hdQ
+        else go f (pAdv s 2) ({} :: stack) hdQ
+      | some '{' =>
+        let stack := beginWord stack s
+        go f (pAdv s 2) ({ place := .brace, literal := inDq || top.literal } :: stack) hdQ
       | some '\'' =>
         if inDq || top.literal then go f (pAdv s) stack hdQ
-        else do
-          let (_, s') ← scanAnsiCRaw (pAdv s 2)
-          go f { s' with recheck := true } (beginWord stack s) hdQ
-      | _ => go f (pAdv s) (beginWord stack s) hdQ
+        else
+          let stack := beginWord stack s
+          do
+            let (_, s') ← scanAnsiCRaw (pAdv s 2)
+            go f { s' with recheck := true } stack hdQ
+      | _ =>
+        let stack := beginWord stack s
+        go f (pAdv s) stack hdQ
     | some '(' =>
       let prev := charBefore start s
       if text then go f { pAdv s with recheck := true } stack hdQ
       else if top.place == .arm && !top.word then go f (pAdv s) ({ top with place := .pattern } :: rest) hdQ
-      else if !top.word && (prev == '<' || prev == '>') then go f (pAdv s) ({} :: (beginWord stack s)) hdQ
+      else if !top.word && (prev == '<' || prev == '>') then
+        let stack := beginWord stack s
+        go f (pAdv s) ({} :: stack) hdQ
       else if (top.place == .start || top.place == .args || top.place == .loopVar) &&
           !(top.word && (prev == '=' || prev == '@' || prev == '!' || prev == '+' || prev == '*' || prev == '?')) then
         let arith := pPeekAt s 1 == some '(' && !top.word && top.place != .args
@@ -1010,7 +1023,9 @@ def scanCmdSubBody (st : PSt) : Except SynErr (String × PSt) :=
         let body := pSlice s start s.pos
         .ok (body, { pAdv s with recheck := false, subs := if s.recheck then body :: s.subs else s.subs })
       else go f (pAdv s) rest hdQ
-    | some '}' => go f (pAdv s) (if top.place == .brace && !inDq then rest else (beginWord stack s)) hdQ
+    | some '}' =>
+      let stack := if top.place == .brace && !inDq then rest else beginWord stack s
+      go f (pAdv s) stack hdQ
     | some ';' =>
       if text then go f (pAdv s) stack hdQ
       else if top.cases > 0 && (pPeekAt s 1 == some ';' || pPeekAt s 1 == some '&') then
@@ -1031,8 +1046,9 @@ def scanCmdSubBody (st : PSt) : Except SynErr (String × PSt) :=
             else bt g (pAdv t 2)
           | some '`' => .ok (pAdv t)
           | some _ => bt g (pAdv t)
+      let stack := beginWord stack s
       let s' ← bt (loopFuel s) (pAdv s)
-      go f s' (beginWord stack s) hdQ
+      go f s' stack hdQ
     | some _ =>
       let stack := beginWord stack s
       go f { s with pos := plainEnd s.cs (text || (stack.headD {}).place == .args) f (s.pos + 1) } stack hdQ
