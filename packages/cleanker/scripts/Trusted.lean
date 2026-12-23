@@ -18,7 +18,7 @@ Cleanker.Kernel.flush | 74 306 | 410272587 | fsync and syncfs report a write err
 Cleanker.Kernel.rename | 264 | 190671483 | renameat is all or nothing.
 Cleanker.Kernel.perform | 3 91 93 263 | 801618844 | fchown, fchmod, close and unlinkat do what Save.act says, to the file or folder named by the call.
 Cleanker.Kernel.openPath | 257 | 901353183 | openat opens the path it is given, with the flags it is given.
-Cleanker.Kernel.lockRun | 73 | 188843382 | flock takes the folder's lock for this open file, or reports that another process holds it.
+Cleanker.Kernel.lockRun | 73 | 188843382 | flock locks the run's list file for this open file, or the call returns false on any failure, not only when another process holds the lock.
 Cleanker.Kernel.listAt | file | 164435143 | readdir lists every name in the folder that was opened, and nothing else.
-Cleanker.Kernel.whoAmI | 107 | 857045265 | getuid reports the user id of this process.
+Cleanker.Kernel.whoAmI | 107 | 857045265 | geteuid reports the effective user id of this process.
 "
