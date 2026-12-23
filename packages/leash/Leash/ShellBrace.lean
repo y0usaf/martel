@@ -215,7 +215,7 @@ def requoted (expand : SWord → List SWord) : SWord → List SWord :=
   let quoted := fun (inner : SWord → List SWord) (p : SPart) => match p with
     | .dq ps => (inner ps).map .dq
     | p => [p]
-  let arg := eachWay (quoted expand)
+  let arg := eachWay (quoted fun w => if w.any (fun p => match p with | .lit t => t.contains '\\' | _ => false) then [w] else expand w)
   eachWay <| quoted <| eachWay fun p => match p with
     | .param name op w => (arg w).map (.param name op)
     | .arrElem name idx op w => (arg w).map (.arrElem name idx op)
@@ -255,7 +255,9 @@ def expandBraceWord (w : SWord) : List SWord :=
   let words := expandBraceFuel (w.foldl (fun n p => n + match p with | .lit s => s.length | _ => 1) 0 * 4 + 16) w
   if words.length == 1 then words else words.map fun w => match w with
     | .tilde user :: rest => .tilde user :: rejoined rest
-    | w => Leash.ShellParse.expandAssignTilde false (coalesceLits (rejoined w))
+    | w => match Leash.ShellParse.expandAssignTilde false (coalesceLits (rejoined w)) with
+      | .lit t :: rest => if t.contains '=' then .lit "" :: .lit t :: rest else .lit t :: rest
+      | w => w
 
 def expandBraceWords (ws : List SWord) : List SWord :=
   ws.flatMap expandBraceWord
