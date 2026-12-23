@@ -179,7 +179,10 @@ def EmittedByMartel : Prop :=
     ∀ pc ops next flags, siteOps rc func a pc = some (ops, next) →
       Emits (emitOneInst func a rc (a.needsFp func) pc noSpill none flags) ops fun out => out.1 = next
 
+def Program.small (p : Program) : Bool := p.funcs.size ≤ 0x200000 && p.funcs.all (·.insts.size ≤ 0x4000000)
+
 structure Supported (p : Program) : Prop where
+  small : p.small = true
   callable : p.funcs.all callable = true
   accepted : checkProgram p (martelAllocations p) = true
 
@@ -203,6 +206,8 @@ structure GoodLaunch (l : Launch) : Prop where
   stack : ∃ i, ∃ h : i < l.memory.regions.size,
     l.memory.regions[i].base = l.memory.stackLow ∧ l.memory.regions[i].size = l.memory.stackHigh - l.memory.stackLow ∧
     l.memory.regions[i].writable = true ∧
+    l.memory.regions[i].size ≤ l.memory.regions[i].pages.size * pageBytes ∧
+    (∀ page ∈ l.memory.regions[i].pages, page.size = 0 ∨ page.size = pageBytes) ∧
     ∀ j, ∀ h : j < l.memory.regions.size, j ≠ i →
       l.memory.regions[j].overlaps l.memory.stackLow (l.memory.stackHigh - l.memory.stackLow) = false
 
@@ -210,12 +215,16 @@ def ReturnWords.Distinct (words : ReturnWords) (p : Program) (code : Code) (main
   ∀ block i op, (code.ops p main block)[i]? = some op → op.returns = true →
     words.place (words.word ⟨block, i + 1⟩) = some ⟨block, i + 1⟩
 
-def CallsPreserved (align : Nat) (compile : Program → Option Code) : Prop :=
-  ∀ p, Supported p → ∃ code, compile p = some code ∧
-    ∀ (words : ReturnWords) (l : Launch), words.Distinct p code l.main → GoodLaunch l →
-      ∀ b, (machine p code words l).Behaves (fun _ => True) b →
-        (∃ b', (meaning align p l).Behaves (FairStack p l) b' ∧ b.Shows b') ∨
-        ∃ before why, (meaning align p l).Behaves (FairStack p l) (.stops before (.stuck why)) ∧ b.Reaches before
+def PreservedAt (align : Nat) (p : Program) (code : Code) (words : ReturnWords) (l : Launch) : Prop :=
+  ∀ b, (machine p code words l).Behaves (fun _ => True) b →
+    (∃ b', (meaning align p l).Behaves (FairStack p l) b' ∧ b.Shows b') ∨
+    ∃ before why, (meaning align p l).Behaves (FairStack p l) (.stops before (.stuck why)) ∧ b.Reaches before
+
+def PreservedFor (align : Nat) (compile : Program → Option Code) (p : Program) : Prop :=
+  ∃ code, compile p = some code ∧ (∀ main, ∃ words : ReturnWords, words.Distinct p code main) ∧
+    ∀ (words : ReturnWords) (l : Launch), words.Distinct p code l.main → GoodLaunch l → PreservedAt align p code words l
+
+def CallsPreserved (align : Nat) (compile : Program → Option Code) : Prop := ∀ p, Supported p → PreservedFor align compile p
 
 def CallsPreserveBehaviour : Prop := EmittedByMartel ∧ CallsPreserved 8 martelCalls
 

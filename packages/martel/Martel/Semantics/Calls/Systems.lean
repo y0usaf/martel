@@ -78,6 +78,7 @@ variable (align : Nat) (p : Program)
 def enterAligned (c : Choice) (m : Memory) (callee : FnId) (top : Nat) (callers : List (Frame Virtual)) (args : Array Word) :
     Reached (State Virtual) :=
   if callee.toNat < p.funcs.size then
+    if args.size < (p.func callee).params.size then .halt (.stuck .badOperand) else
     match c.stack top callee with
     | none => .halt (.exhausted .stack)
     | some base =>

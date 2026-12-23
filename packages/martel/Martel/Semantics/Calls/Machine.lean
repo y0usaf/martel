@@ -37,7 +37,7 @@ inductive Spot where
   | ctor
   deriving BEq, DecidableEq, Inhabited, Repr
 
-structure Place where
+structure CodePlace where
   block : Spot
   at_ : Nat
   deriving BEq, DecidableEq, Inhabited, Repr
@@ -48,15 +48,15 @@ structure Code where
   site : FnId → Nat → Option (List Op × Nat)
 
 structure ReturnWords where
-  word : Place → Word
-  place : Word → Option Place
+  word : CodePlace → Word
+  place : Word → Option CodePlace
 
 structure Mach where
   gpr : Vector Word 16
   vec : Vector Vec512 32
   mask : Vector Word 8
   memory : Memory
-  place : Place
+  place : CodePlace
 
 def rsp : Nat := 4
 def rbp : Nat := 5

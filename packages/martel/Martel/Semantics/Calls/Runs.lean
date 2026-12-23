@@ -1,30 +1,8 @@
-import Martel.Semantics.Calls.Statement
+import Martel.Semantics.Calls.Words
 
 namespace Martel.Semantics
 
 open Martel.Ir
-
-def placeWords : ReturnWords where
-  word place :=
-    let (tag, f, pc) : Nat × Nat × Nat := match place.block with
-      | .start => (0, 0, 0)
-      | .entry f => (1, f.toNat, 0)
-      | .site f pc => (2, f.toNat, pc)
-      | .rc dec r => (3, if dec then 1 else 0, r.toNat)
-      | .ctor => (4, 0, 0)
-    (tag <<< 61 ||| f <<< 40 ||| pc <<< 14 ||| place.at_).toUInt64
-  place w :=
-    let w := w.toNat
-    let f := (w >>> 40) % 2097152
-    let pc := (w >>> 14) % 67108864
-    let block : Option Spot := match w >>> 61 with
-      | 0 => some .start
-      | 1 => some (.entry f.toUInt32)
-      | 2 => some (.site f.toUInt32 pc)
-      | 3 => some (.rc (f == 1) pc.toUInt8)
-      | 4 => some .ctor
-      | _ => none
-    block.map (⟨·, w % 16384⟩)
 
 namespace System
 
@@ -172,6 +150,7 @@ variable (p : Program)
 
 def flatEnter (m : Memory) (callee : FnId) (callers : List (Frame Virtual)) (args : Array Word) : Reached (State Virtual) :=
   if callee.toNat < p.funcs.size then
+    if args.size < (p.func callee).params.size then .halt (.stuck .badOperand) else
     match Virtual.enter (p.func callee) args with
     | .ok regs => .next ⟨m, ⟨⟨callee, 0, 0, 0, regs⟩, callers⟩⟩
     | .error e => .halt (.stuck e)
@@ -318,7 +297,7 @@ theorem perform_above {bound : Nat} (c : Choice) (m : Memory) (f : FnId) (inst :
   | wait request => cases e
   | halt outcome => cases e
 
-def Follows (bound : Nat) (r : Reached (State Virtual)) (flat : Reached (State Virtual)) : Prop :=
+def FlatFollows (bound : Nat) (r : Reached (State Virtual)) (flat : Reached (State Virtual)) : Prop :=
   r = .impossible ∨ (r.map State.flat = flat ∧ ∀ t, r = .next t → Above bound t)
 
 theorem flat_enter {align : Nat} {l : Launch} {room bound : Nat} (flat : p.flat = true)
@@ -326,11 +305,13 @@ theorem flat_enter {align : Nat} {l : Launch} {room bound : Nat} (flat : p.flat 
     {c : Choice} (fair : FairStack p l c) (m : Memory) (callee : FnId) (top : Nat) (callers : List (Frame Virtual))
     (args : Array Word) (high : bound + room ≤ top)
     (above : ∀ frame ∈ callers, bound ≤ frame.stackBase ∧ bound ≤ frame.stackTop) :
-    Follows bound (enterAligned align p c m callee top callers args) (flatEnter p m callee (callers.map Frame.flat) args) := by
+    FlatFollows bound (enterAligned align p c m callee top callers args) (flatEnter p m callee (callers.map Frame.flat) args) := by
   unfold enterAligned flatEnter
   split
   next known =>
     have small := rooms callee known
+    split
+    · exact .inr ⟨rfl, fun _ e => by cases e⟩
     cases e : c.stack top callee with
     | none => have := fair.full top callee e; omega
     | some base =>
@@ -350,7 +331,7 @@ theorem flat_enter {align : Nat} {l : Launch} {room bound : Nat} (flat : p.flat 
 theorem flat_step {align : Nat} {l : Launch} {room bound : Nat} (flat : p.flat = true)
     (rooms : ∀ f : FnId, f.toNat < p.funcs.size → frameRoom p f ≤ room) (enough : l.memory.stackLow ≤ bound)
     {c : Choice} (fair : FairStack p l c) {s : State Virtual} (above : Above (bound + room) s) :
-    Follows bound (meaningStep align p c s) (flatStep p s.flat) := by
+    FlatFollows bound (meaningStep align p c s) (flatStep p s.flat) := by
   obtain ⟨m, ⟨⟨f, pc, base, top, regs⟩, callers⟩⟩ := s
   have lower := above.lower (Nat.le_add_right bound room)
   by_cases inside : pc < (p.func f).insts.size
@@ -363,7 +344,7 @@ theorem flat_step {align : Nat} {l : Launch} {room bound : Nat} (flat : p.flat =
     | error e => exact .inr ⟨rfl, fun _ e => by cases e⟩
     | ok action =>
       have other (noEnter : ∀ g args, action ≠ .enter g args) (noTail : ∀ g args, action ≠ .tail g args) :
-          Follows bound (perform p (virtualFiles p) c m f (p.func f).insts[pc] pc base top regs callers action).reached
+          FlatFollows bound (perform p (virtualFiles p) c m f (p.func f).insts[pc] pc base top regs callers action).reached
             (perform p (virtualFiles p) quietChoice m f (p.func f).insts[pc] pc 0 0 regs (callers.map Frame.flat) action).reached :=
         .inr ⟨flat_perform c m f _ pc base top regs callers action noEnter noTail, fun _ e =>
           perform_above c m f _ pc base top regs callers action noEnter noTail lower e⟩
@@ -385,7 +366,7 @@ theorem flat_step {align : Nat} {l : Launch} {room bound : Nat} (flat : p.flat =
 
 theorem flat_follows {align : Nat} {l : Launch} {room : Nat} (flat : p.flat = true)
     (rooms : ∀ f : FnId, f.toNat < p.funcs.size → frameRoom p f ≤ room) {outcome : Outcome} : ∀ (n : Nat) (r r' : Reached (State Virtual)),
-    Follows (l.memory.stackLow + n * room) r r' → flatRun p n r' = some outcome →
+    FlatFollows (l.memory.stackLow + n * room) r r' → flatRun p n r' = some outcome →
       (meaning align p l).EndsIn (FairStack p l) (· = outcome) n r := by
   intro n
   induction n with

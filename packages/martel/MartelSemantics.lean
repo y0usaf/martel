@@ -425,6 +425,7 @@ structure Options where
   lir : String := ""
   allocated : Bool := false
   machine : Bool := false
+  meaning : Bool := false
   seed : Nat := 1
   limit : Nat := 2000000000
   mapLimit : Nat := 0x1000000000
@@ -439,6 +440,7 @@ structure Options where
 def parseOptions (o : Options) : List String → Except String Options
   | "--allocated" :: r => parseOptions { o with allocated := true } r
   | "--machine" :: r => parseOptions { o with machine := true } r
+  | "--meaning" :: r => parseOptions { o with meaning := true } r
   | "--auto-hooks" :: r => parseOptions { o with hooks := true } r
   | "--no-opt" :: r => parseOptions { o with optimize := false } r
   | "--no-avx512" :: r => parseOptions { o with avx512 := false } r
@@ -479,6 +481,9 @@ def execute (o : Options) : IO UInt32 := do
       let (r, last) := runSystem (machineOf l (assemble l.placement.program l.placement.allocations entryOps (siteOps l.placement.program.rc)))
         choices kernel o.limit
       (r, fun _ => s!"{repr (last.map (·.place))}")
+    else if o.meaning then
+      let (r, last) := runSystem (meaning 8 l.placement.program l.launch) choices kernel o.limit
+      (r, fun _ => ((last.map (describe l)).getD "at launch"))
     else if o.allocated then go (locatedFiles l.placement) else go (virtualFiles l.placement.program)
   (← IO.getStdout).write r.kernel.stdout
   (← IO.getStdout).flush
@@ -865,6 +870,48 @@ def checkEmitted (p : Program) (t : EmitTally) (name : String) (func : IrFunc) :
 def EmitTally.describe (t : EmitTally) : String :=
   s!"{t.functions} functions, {t.sites} call, return and constant sites; {t.asStated} emitted as stated, {t.heldInRegister} reuse register 0, {t.sharedReturn} jump to a shared return, {t.wrong.size} wrong; largest frame {t.biggestFrame}"
 
+structure ArgumentTally where
+  direct : Nat := 0
+  directShort : Nat := 0
+  indirect : Nat := 0
+  closures : Nat := 0
+  closuresShort : Nat := 0
+  otherAddresses : Nat := 0
+  widestAddressed : Nat := 0
+
+def closureArity (func : IrFunc) (address : VReg) : Option Nat :=
+  (func.insts.findSome? fun
+    | .store .i64 addr v => if v == address && addr.index.isNone && addr.disp == 8 then some addr.base else none
+    | _ => none).bind fun closure =>
+  func.insts.findSome? fun
+    | .storeImm .u8 base index _ disp arity => if base == closure && index.isNone && disp == 6 then some arity.bits.toNat else none
+    | _ => none
+
+def countArguments (p : Program) : ArgumentTally :=
+  let params (f : FnId) := (p.func f).params.size
+  p.funcs.foldl (fun t func => func.insts.foldl (fun t inst => match inst with
+    | .call _ _ target _ len =>
+      let given := (unpackCtorArgs p.rc target (arrReplicate (len.toNat + if isRcCall p.rc inst then 1 else 0) 0)).size
+      { t with direct := t.direct + 1, directShort := t.directShort + if given < params target then 1 else 0 }
+    | .tailCall target _ len =>
+      { t with direct := t.direct + 1, directShort := t.directShort + if len.toNat < params target then 1 else 0 }
+    | .indirectCall .. => { t with indirect := t.indirect + 1 }
+    | .leaFunc address target =>
+      let t := { t with widestAddressed := max t.widestAddressed (params target) }
+      match closureArity func address with
+      | some arity => { t with closures := t.closures + 1, closuresShort := t.closuresShort + if arity < params target then 1 else 0 }
+      | none => { t with otherAddresses := t.otherAddresses + 1 }
+    | _ => t) t) {}
+
+def ArgumentTally.describe (t : ArgumentTally) : String :=
+  s!"{t.direct} direct and tail calls, {t.directShort} short of arguments; {t.indirect} indirect calls; {t.closures} closures made, {t.closuresShort} with an arity below the function's; {t.otherAddresses} other function addresses; most parameters behind an address {t.widestAddressed}"
+
+def supported (p : Program) : Bool := p.small && p.funcs.all callable && checkProgram p (martelAllocations p)
+
+theorem supported_iff (p : Program) : supported p = true ↔ Supported p := by
+  simp only [supported, Bool.and_eq_true]
+  exact ⟨fun ⟨⟨a, b⟩, c⟩ => ⟨a, b, c⟩, fun ⟨a, b, c⟩ => ⟨⟨a, b⟩, c⟩⟩
+
 def checkEmittedFile (path : String) : IO Bool := do
   match ← lowerFile { lir := path, hooks := true } with
   | .error e => IO.println s!"FAIL {path}: {e}"; return false
@@ -876,7 +923,11 @@ def checkEmittedFile (path : String) : IO Bool := do
       let t := lm.order.foldl (fun t i => checkEmitted p t (arrGetD lm.names i "") (arrGetD p.funcs i {})) {}
       IO.println s!"{if t.wrong.isEmpty then "ok" else "FAIL"} {(path.splitOn "/").getLast?.getD path}: {t.describe}"
       for w in t.wrong.toList.take 10 do IO.println s!"  {w}"
-      return t.wrong.isEmpty
+      let counts := countArguments p
+      let accepted := supported p
+      IO.println s!"  supported {accepted}: {p.funcs.size} functions, longest {p.funcs.foldl (fun n f => max n f.insts.size) 0} instructions, main takes {(p.func l.launch.main).params.size}"
+      IO.println s!"  {counts.describe}"
+      return t.wrong.isEmpty && accepted && counts.directShort == 0 && counts.closuresShort == 0
 
 abbrev Gen := StateM Nat
 
@@ -1064,59 +1115,80 @@ def callKind (rc : Option RtStubs) (inst : Inst) : Nat :=
 
 def showRun (r : RunResult) : String := s!"{endingCode r.ending} {r.kernel.stdout}"
 
-def compareRuns (dir : String) (seed : Nat) (lm : Martel.LeanIr.LoweredModule) (l : Loaded) : IO (Nat × Option String) := do
-  let p := l.placement.program
-  let choices := (Array.range 8).map fun i => choiceFor l.placement l.launch.memory.stackLow (seed * 8 + i)
-  let meant := (runSystem (meaning 8 p l.launch) choices {} 1000000).1
-  let ran := (runSystem (machineOf l (assemble p l.placement.allocations entryOps (siteOps p.rc))) choices {} 4000000).1
+def choicesFor (l : Loaded) (seed : Nat) : Array Choice :=
+  (Array.range 8).map fun i => choiceFor l.placement l.launch.memory.stackLow (seed * 8 + i)
+
+def meant (l : Loaded) (seed : Nat) : RunResult := (runSystem (meaning 8 l.placement.program l.launch) (choicesFor l seed) {} 1000000).1
+
+def ran (l : Loaded) (seed : Nat) : RunResult :=
+  (runSystem (machineOf l (assemble l.placement.program l.placement.allocations entryOps (siteOps l.placement.program.rc)))
+    (choicesFor l seed) {} 4000000).1
+
+def Agrees (seed : Nat) : Prop :=
+  ∃ l, load (randomProgram seed) ["calls"] [] 1048576 = .ok l ∧ Supported l.placement.program ∧
+    ∃ processor : UInt32 × ByteArray, ended (meant l seed) = some processor ∧ ended (ran l seed) = some processor
+
+def compareRuns (dir : String) (seed : Nat) (l : Loaded) :
+    IO (Nat × { failed : Option String // failed = none → Supported l.placement.program ∧
+      ∃ processor : UInt32 × ByteArray, ended (meant l seed) = some processor ∧ ended (ran l seed) = some processor }) := do
+  let lm := randomProgram seed
   match Martel.Emit.emitProgram lm.funcs lm.order lm.nRt lm.mainId 3 (some lm.rtStubsVal) lm.rodata lm.bssLen lm.mainStack lm.names with
-  | .error e => return (0, some e)
+  | .error e => return (0, ⟨some e, nofun⟩)
   | .ok (bytes, entry, _) =>
     let path := s!"{dir}/calls"
     Martel.Elf.writeElf64 path bytes entry lm.rodata lm.bssLen
     let native ← runNative path
-    let accepted := checkProgram p l.placement.allocations && p.funcs.all callable
-    if accepted && ended meant == some native && ended ran == some native && native.2.size == 8 then return (ran.steps, none)
-    return (ran.steps, some s!"accepted {accepted}, meaning {showRun meant}, machine {showRun ran}, processor {native.1} {native.2}")
+    let steps := (ran l seed).steps
+    if h : supported l.placement.program = true ∧ ended (meant l seed) = some native ∧ ended (ran l seed) = some native ∧ native.2.size = 8 then
+      return (steps, ⟨none, fun _ => ⟨(supported_iff _).mp h.1, native, h.2.1, h.2.2.1⟩⟩)
+    else return (steps, ⟨some s!"supported {supported l.placement.program}, meaning {showRun (meant l seed)}, machine {showRun (ran l seed)}, processor {native.1} {native.2}", nofun⟩)
 
-def callsRun (dir : String) (seed : Nat) (t : CallsTally) : IO CallsTally := do
+def callsRun (dir : String) (seed : Nat) (t : CallsTally) :
+    IO { u : CallsTally // u.failed = #[] → t.failed = #[] ∧ Agrees seed } := do
   let lm := randomProgram seed
-  match load lm ["calls"] [] 1048576 with
-  | .error e => return { t with failed := t.failed.push s!"{seed}: {e}" }
+  match loaded : load lm ["calls"] [] 1048576 with
+  | .error e => return ⟨{ t with failed := t.failed.push s!"{seed}: {e}" }, fun h => absurd h (Array.push_ne_empty)⟩
   | .ok l =>
     let p := l.placement.program
     let emitted := lm.order.foldl (fun t i => checkEmitted p t s!"{seed}:{i}" (arrGetD p.funcs i {})) t.emitted
     let kinds := p.funcs.foldl (fun ks func => func.insts.foldl (fun ks inst => amod ks (callKind p.rc inst) (· + 1)) ks) t.kinds
-    let t := { t with emitted, kinds }
-    let (steps, bad) ← compareRuns dir seed lm l
-    let t := { t with longest := max t.longest steps }
-    match bad with
-    | none => return { t with agreed := t.agreed + 1 }
-    | some e => return { t with failed := t.failed.push s!"{seed}: {e}" }
+    let (steps, verdict) ← compareRuns dir seed l
+    let longest := max t.longest steps
+    match verdict with
+    | ⟨none, sound⟩ => return ⟨{ t with emitted, kinds, longest, agreed := t.agreed + 1 }, fun h => ⟨h, l, loaded, sound rfl⟩⟩
+    | ⟨some e, _⟩ => return ⟨{ t with emitted, kinds, longest, failed := t.failed.push s!"{seed}: {e}" }, fun h => absurd h (Array.push_ne_empty)⟩
 
-def callsTest (dir : String) (count : Nat) (lirs : List String) : IO UInt32 := do
+def callsRuns (dir : String) : (count : Nat) → IO { t : CallsTally // t.failed = #[] → ∀ seed, seed < count → Agrees seed }
+  | 0 => return ⟨{}, fun _ _ h => absurd h (Nat.not_lt_zero _)⟩
+  | n + 1 => do
+    let ⟨t, before⟩ ← callsRuns dir n
+    let ⟨u, sound⟩ ← callsRun dir n t
+    return ⟨u, fun h seed lt => (Nat.lt_succ_iff_lt_or_eq.mp lt).elim (before (sound h).1 seed) fun e => e ▸ (sound h).2⟩
+
+def callsTest (dir : String) (count : Nat) (lirs : List String) :
+    IO { code : UInt32 // code = 0 → ∀ seed, seed < count → Agrees seed } := do
   IO.FS.createDirAll dir
   let mut files := true
   for path in lirs do
     let one ← checkEmittedFile path
     files := one && files
-  let mut t : CallsTally := {}
-  for seed in [0:count] do t ← callsRun dir seed t
+  let ⟨t, sound⟩ ← callsRuns dir count
   IO.println s!"random programs: {t.agreed}/{count} give the same 8 bytes and exit code on the processor, the machine model and the meaning; longest {t.longest} machine steps"
   IO.println s!"  calls with up to 6 arguments, more than 6, reference counts, closures, tail calls, constants, others: {t.kinds}"
   IO.println s!"  {t.emitted.describe}"
   for w in (t.failed ++ t.emitted.wrong).toList.take 10 do IO.println s!"  FAIL {w}"
-  return if files && t.failed.isEmpty && t.emitted.wrong.isEmpty then 0 else 1
+  if h : t.failed = #[] ∧ files = true ∧ t.emitted.wrong.isEmpty = true then return ⟨0, fun _ => sound h.1⟩
+  else return ⟨1, fun e => absurd e (by decide)⟩
 
 end Martel.SemanticsRun
 
 def main (args : List String) : IO UInt32 := do
   if let "selftest" :: dir :: lirs := args then return ← Martel.SemanticsRun.selfTest dir lirs
-  if let "calls" :: dir :: count :: lirs := args then return ← Martel.SemanticsRun.callsTest dir (count.toNat?.getD 0) lirs
+  if let "calls" :: dir :: count :: lirs := args then return (← Martel.SemanticsRun.callsTest dir (count.toNat?.getD 0) lirs).val
   match Martel.SemanticsRun.parseOptions {} args with
   | .ok o =>
     if o.lir.isEmpty then
-      IO.eprintln "usage: martel-semantics <in.lir> [--allocated | --machine] [--auto-hooks] [--seed N] [--steps N] [--memory BYTES] [--stack BYTES] [--env K=V] [--verbose] [-- args...]\n       martel-semantics selftest DIR [in.lir...]\n       martel-semantics calls DIR COUNT [in.lir...]"
+      IO.eprintln "usage: martel-semantics <in.lir> [--allocated | --machine | --meaning] [--auto-hooks] [--seed N] [--steps N] [--memory BYTES] [--stack BYTES] [--env K=V] [--verbose] [-- args...]\n       martel-semantics selftest DIR [in.lir...]\n       martel-semantics calls DIR COUNT [in.lir...]"
       return 2
     Martel.SemanticsRun.execute o
   | .error e =>

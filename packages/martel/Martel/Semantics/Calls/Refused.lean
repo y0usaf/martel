@@ -86,7 +86,7 @@ theorem refuted {align : Nat} {compile : Program → Option Code} {p : Program} 
     {b : Behaviour} (runs : (machine p code words l).Behaves (fun _ => True) b) (wrong : b ≠ .stops [] (.returned (some w))) :
     ¬ CallsPreserved align compile := by
   intro holds
-  have ⟨code', e', all⟩ := holds p supported
+  have ⟨code', e', _, all⟩ := holds p supported
   cases e.symm.trans e'
   rcases all words l distinct good b runs with ⟨b', m, shows_⟩ | ⟨before, why, m, _⟩
   · cases means b' m
@@ -119,7 +119,7 @@ theorem exampleLaunch_good : GoodLaunch exampleLaunch where
   low := by decide
   top := by decide
   frames := by intro _ mem; cases mem
-  stack := ⟨0, by decide, by decide, by decide, by decide, fun j h ne => absurd (Nat.lt_one_iff.mp h) ne⟩
+  stack := ⟨0, by decide, by decide, by decide, by decide, by decide +kernel, by decide +kernel, fun j h ne => absurd (Nat.lt_one_iff.mp h) ne⟩
 
 def argList (vs : List UInt32) : CallArgs := (vs.map fun v => (⟨v⟩, .gpr)).toArray
 
@@ -159,11 +159,11 @@ def crossed : Program := exampleProgram #[
   { params := paramList 2, retTy := .i64, vregClasses := .replicate 4 .gpr
     insts := #[.ibinImm ⟨2⟩ .mul ⟨0⟩ 10, .ibin ⟨3⟩ .sub ⟨2⟩ ⟨1⟩, .ret (some (⟨3⟩, .gpr))] }]
 
-theorem seventh_supported : Supported seventh := ⟨by decide +kernel, by decide +kernel⟩
-theorem kept_supported : Supported kept := ⟨by decide +kernel, by decide +kernel⟩
-theorem closure_supported : Supported closure := ⟨by decide +kernel, by decide +kernel⟩
+theorem seventh_supported : Supported seventh := ⟨by decide +kernel, by decide +kernel, by decide +kernel⟩
+theorem kept_supported : Supported kept := ⟨by decide +kernel, by decide +kernel, by decide +kernel⟩
+theorem closure_supported : Supported closure := ⟨by decide +kernel, by decide +kernel, by decide +kernel⟩
 
-theorem crossed_supported : Supported crossed := ⟨by decide +kernel, by decide +kernel⟩
+theorem crossed_supported : Supported crossed := ⟨by decide +kernel, by decide +kernel, by decide +kernel⟩
 
 theorem rooms {p : Program} {room : Nat} (h : (List.range p.funcs.size).all (fun f => frameRoom p f.toUInt32 ≤ room) = true) :
     ∀ f : FnId, f.toNat < p.funcs.size → frameRoom p f ≤ room := by
@@ -210,7 +210,7 @@ theorem kept_allocated : martelAllocations kept = keptAllocations := by decide +
 theorem closure_allocated : martelAllocations closure = closureAllocations := by decide +kernel
 theorem crossed_allocated : martelAllocations crossed = crossedAllocations := by decide +kernel
 
-def codeOf (entry : IrFunc → Allocation → List Op) (site : List Op → List Op) (p : Program) (allocations : Allocations) : Code :=
+def bentCode (entry : IrFunc → Allocation → List Op) (site : List Op → List Op) (p : Program) (allocations : Allocations) : Code :=
   assemble p allocations entry fun func a pc => (siteOps p.rc func a pc).map fun (ops, next) => (site ops, next)
 
 def ending (code : Code) (p : Program) : Option Outcome :=
@@ -219,8 +219,8 @@ def ending (code : Code) (p : Program) : Option Outcome :=
 
 def goesWrong (entry : IrFunc → Allocation → List Op) (site : List Op → List Op) (p : Program)
     (allocations : Allocations) (w : Word) : Bool :=
-  (entry {} default).all (!·.returns) && allHeld p (codeOf entry site p allocations) 0 &&
-    match ending (codeOf entry site p allocations) p with
+  (entry {} default).all (!·.returns) && allHeld p (bentCode entry site p allocations) 0 &&
+    match ending (bentCode entry site p allocations) p with
     | some outcome => decide (outcome ≠ .returned (some w))
     | none => false
 
@@ -232,11 +232,11 @@ theorem refutes {align : Nat} {p : Program} {w : Word} {allocations : Allocation
   subst allocated
   simp only [goesWrong, Bool.and_eq_true] at h
   have ⟨⟨outside, held⟩, ends⟩ := h
-  cases e : ending (codeOf entry site p (martelAllocations p)) p with
+  cases e : ending (bentCode entry site p (martelAllocations p)) p with
   | none => rw [e] at ends; cases ends
   | some outcome =>
     rw [e] at ends
-    refine refuted supported exampleLaunch_good (code := codeOf entry site p (martelAllocations p)) rfl
+    refine refuted supported exampleLaunch_good (code := bentCode entry site p (martelAllocations p)) rfl
       (bent_distinct (entry := entry) (site := site) rfl noRc outside held) (fun _ => means)
       (System.follow_behaves (c := exampleChoice) trivial 200 e) ?_
     intro same
@@ -385,6 +385,51 @@ theorem never_returning_refused : ¬ CallsPreserved 8 (fun p => some (jumpsToIts
   refuted crossed_supported exampleLaunch_good rfl (jumps_distinct rfl) (fun _ => crossed_means)
     (jumps_forever (by decide) (by decide +kernel)) nofun
 
+theorem crowded : ∀ (n : Nat) (f : Nat → Nat), (∀ i, i ≤ n → f i < n) →
+    (∀ i j, i ≤ n → j ≤ n → f i = f j → i = j) → False
+  | 0, f, small, _ => Nat.not_lt_zero _ (small 0 (Nat.le_refl 0))
+  | n + 1, f, small, inj => by
+    have first : ∀ i, i ≤ n → f (i + 1) = n → f 0 ≠ n := fun i le e z =>
+      absurd (inj 0 (i + 1) (by omega) (by omega) (z.trans e.symm)) (by omega)
+    refine crowded n (fun i => if f (i + 1) = n then f 0 else f (i + 1)) (fun i le => ?_) fun i j hi hj e => ?_
+    · have a := small 0 (by omega)
+      have b := small (i + 1) (by omega)
+      have c := first i le
+      split
+      next h => have := c h; omega
+      next h => omega
+    · split at e <;> split at e
+      next a b => have := inj (i + 1) (j + 1) (by omega) (by omega) (a.trans b.symm); omega
+      next => have := inj 0 (j + 1) (by omega) (by omega) e; omega
+      next => have := inj (i + 1) 0 (by omega) (by omega) e; omega
+      next => have := inj (i + 1) (j + 1) (by omega) (by omega) e; omega
+
+def tooManyCalls : List Op := .replicate (2 ^ 64 + 1) (.call 0)
+
+def loopsForever (p : Program) : Code :=
+  { allocations := martelAllocations p, entry := fun f => .jump f :: tooManyCalls, site := fun _ _ => none }
+
+theorem loopsForever_never_distinct (words : ReturnWords) (p : Program) (main : FnId) : ¬ words.Distinct p (loopsForever p) main := by
+  intro distinct
+  have back : ∀ i, i ≤ 2 ^ 64 → words.place (words.word ⟨.entry 0, i + 2⟩) = some ⟨.entry 0, i + 2⟩ := fun i le =>
+    distinct (.entry 0) (i + 1) (.call 0)
+      (by
+        show (Op.jump 0 :: tooManyCalls)[i + 1]? = _
+        rw [List.getElem?_cons_succ, tooManyCalls, List.getElem?_replicate, ite_eq_left (by omega)]) rfl
+  refine crowded (2 ^ 64) (fun i => (words.word ⟨.entry 0, i + 2⟩).toNat) (fun i _ => UInt64.toNat_lt _) fun i j hi hj e => ?_
+  have same := back i hi
+  rw [UInt64.toNat_inj.mp e, back j hj] at same
+  injection same with same
+  injection same with _ same
+  omega
+
+theorem looping_with_too_many_calls_refused : ¬ CallsPreserved 8 (fun p => some (loopsForever p)) := by
+  intro holds
+  obtain ⟨_, e, distinct, _⟩ := holds crossed crossed_supported
+  cases e
+  obtain ⟨words, distinct⟩ := distinct 0
+  exact loopsForever_never_distinct words crossed 0 distinct
+
 def stackLowBits (mask : UInt32) : Program := exampleProgram #[
   { params := paramList 3, retTy := .i64, vregClasses := .replicate 5 .gpr, stackBytes := 8
     insts := #[.stackAddr ⟨3⟩ 0, .ibinImm ⟨4⟩ .and ⟨3⟩ ⟨mask⟩, .ret (some (⟨4⟩, .gpr))] }]
@@ -405,7 +450,7 @@ theorem stackLowBits_means {align : Nat} {mask : UInt32} (zero : ∀ base : Nat,
   have ⟨last, e, same⟩ := System.behaves_endsIn (allowed := (· = .returned (some 0))) (n := 3) (fun c fair => by
     show System.EndsIn _ _ _ 3 (enterAligned align (stackLowBits mask) c exampleLaunch.memory 0 exampleLaunch.stackTop [] #[2, 9, 0])
     unfold enterAligned
-    rw [ite_eq_left (by exact Nat.one_pos)]
+    rw [ite_eq_left (by exact Nat.one_pos), ite_eq_right (by exact Nat.lt_irrefl 3)]
     cases e : c.stack exampleLaunch.stackTop 0 with
     | none =>
       have full := fair.full _ _ e
@@ -427,8 +472,8 @@ theorem stackLowBits_means {align : Nat} {mask : UInt32} (zero : ∀ base : Nat,
       · trivial) h
   rw [e, same]
 
-theorem lowBits8_supported : Supported (stackLowBits 7) := ⟨by decide +kernel, by decide +kernel⟩
-theorem lowBits16_supported : Supported (stackLowBits 15) := ⟨by decide +kernel, by decide +kernel⟩
+theorem lowBits8_supported : Supported (stackLowBits 7) := ⟨by decide +kernel, by decide +kernel, by decide +kernel⟩
+theorem lowBits16_supported : Supported (stackLowBits 15) := ⟨by decide +kernel, by decide +kernel, by decide +kernel⟩
 
 def misalignFrame (func : IrFunc) (a : Allocation) : List Op := entryOps func { a with frameBytes := a.frameBytes + 4 }
 
@@ -450,23 +495,23 @@ theorem martel_refused_at_sixteen : ¬ CallsPreserved 16 martelCalls :=
   martelCalls_bent ▸ refutes lowBits16_supported rfl (allocations := lowBitsAllocations) (by decide +kernel)
     (stackLowBits_means (mask := 15) (fun _ h => low_bits_zero (k := 4) h (by decide)) (by decide +kernel)) (by decide +kernel)
 
-theorem seventh_runs : (machine seventh (codeOf entryOps id seventh seventhAllocations) placeWords exampleLaunch).Behaves (fun _ => True)
+theorem seventh_runs : (machine seventh (bentCode entryOps id seventh seventhAllocations) placeWords exampleLaunch).Behaves (fun _ => True)
     (.stops [] (.returned (some 298))) :=
   System.follow_behaves (c := exampleChoice) trivial 200 (by decide +kernel)
 
-theorem kept_runs : (machine kept (codeOf entryOps id kept keptAllocations) placeWords exampleLaunch).Behaves (fun _ => True)
+theorem kept_runs : (machine kept (bentCode entryOps id kept keptAllocations) placeWords exampleLaunch).Behaves (fun _ => True)
     (.stops [] (.returned (some 77))) :=
   System.follow_behaves (c := exampleChoice) trivial 200 (by decide +kernel)
 
-theorem closure_runs : (machine closure (codeOf entryOps id closure closureAllocations) placeWords exampleLaunch).Behaves (fun _ => True)
+theorem closure_runs : (machine closure (bentCode entryOps id closure closureAllocations) placeWords exampleLaunch).Behaves (fun _ => True)
     (.stops [] (.returned (some 876))) :=
   System.follow_behaves (c := exampleChoice) trivial 200 (by decide +kernel)
 
-theorem crossed_runs : (machine crossed (codeOf entryOps id crossed crossedAllocations) placeWords exampleLaunch).Behaves (fun _ => True)
+theorem crossed_runs : (machine crossed (bentCode entryOps id crossed crossedAllocations) placeWords exampleLaunch).Behaves (fun _ => True)
     (.stops [] (.returned (some 88))) :=
   System.follow_behaves (c := exampleChoice) trivial 200 (by decide +kernel)
 
-theorem kept_words_distinct : placeWords.Distinct kept (codeOf entryOps id kept keptAllocations) 0 :=
+theorem kept_words_distinct : placeWords.Distinct kept (bentCode entryOps id kept keptAllocations) 0 :=
   bent_distinct (entry := entryOps) (site := id) (kept_allocated ▸ rfl) rfl (by decide +kernel) (by decide +kernel)
 
 end Martel.Semantics
