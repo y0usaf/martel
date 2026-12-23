@@ -84,7 +84,7 @@ def compiled (path : String) : IO Bool := do
 def program (env : Env) (cmd found : String) (args : List String) : IO { path : Option String // path ≠ none → Allowed env cmd args } := do
   match known : rules.lookup cmd, env.lookup "LEASH_PROVEN" with
   | some rule, some dir =>
-    if ok : dir.startsWith "/" ∧ rule env args = true then
+    if ok : (dir.startsWith "/" ∧ args.all (·.utf8ByteSize ≤ 4096)) ∧ rule env args = true then
       let path := dir ++ "/" ++ cmd
       if (← compiled found) && (← compiled path) then return ⟨some path, fun _ => ⟨rule, known, ok.2⟩⟩
     return ⟨none, nofun⟩

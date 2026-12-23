@@ -1070,6 +1070,7 @@ def scriptCases : List (String × String) :=
     ("indirect: a default on a reference", "k=hello; declare -n r=k; echo \"${!r:-d}\" \"${!r+set}\"; declare -n q=zz; echo \"${!q:-d}\" \"${!q}\""),
     ("read: a separator at the end of the last field", "for t in x:y: x:: x:y:z: 'x: y :' x: x::y: y; do IFS=: read a b <<< \"$t\"; IFS=: read c <<< \"$t\"; echo \"[$a][$b][$c]\"; done; IFS=': ' read a b <<< 'x y : '; echo \"[$b]\"; IFS=: read -r a b <<< 'x:y\\:'; echo \"[$b]\"; read a b <<< '  p  q  r  '; echo \"[$b]\""),
     ("set and wc: layout", "x='a b' y=c; set | grep '^[xy]='; printf 'a b\\nc\\n' > f; wc f; wc -lw f; wc -l f"),
+    ("head: a name too long for any file", "x=$(printf '%0100000d' 0); echo hi > f; head -n 1 f \"$x\" f 2>/dev/null; echo $?"),
     ("head: the program on PATH runs", "unset LEASH_PROVEN; mkdir b; cp \"$(type -P bash)\" b/head; echo 'echo ran' > s; PATH=$PWD/b:$PATH; hash -r; head s"),
     ("POSIXLY_CORRECT: head", "exec 2>&1; printf 'a\\nb\\n' > f; head f -n 1; echo $?; POSIXLY_CORRECT=1 head f -n 1; echo $?; POSIXLY_CORRECT=; head f -n 1; echo $?; export POSIXLY_CORRECT; head f -n 1; echo $?; export -n POSIXLY_CORRECT; head f -n 1; echo $?"),
     ("POSIXLY_CORRECT: tail", "exec 2>&1; printf 'a\\nb\\n' > f; tail f -n 1; echo $?; POSIXLY_CORRECT=1 tail f -n 1; echo $?; POSIXLY_CORRECT=; tail f -n 1; echo $?; export POSIXLY_CORRECT; tail f -n 1; echo $?; export -n POSIXLY_CORRECT; tail f -n 1; echo $?"),
@@ -1172,7 +1173,11 @@ def listingCases : List (String × String) :=
 
 def knownDifferences : List (String × String) := [
     ("a readonly name in {a}> refuses before the file is created", "readonly a; exec {a}>f; echo $?; ls"),
-    ("a write to a here-string descriptor reports no error", "echo 1<<<x; echo $?") ]
+    ("a write to a here-string descriptor reports no error", "echo 1<<<x; echo $?"),
+    ("args: a tilde after a colon in a default", "p() { printf '<%s>' \"$@\"; echo; }; HOME=/h; v=q; p ${u:-~:$v} ${u:-~:$(echo ran >&2)}"),
+    ("args: a length glued to a name in a sum", "p() { printf '<%s>' \"$@\"; echo; }; x=abc k3=/; p {1..+3}$((k${#x}=5)) \"$k3\""),
+    ("args: a tilde in an argument under POSIXLY_CORRECT", "p() { printf '<%s>' \"$@\"; echo; }; HOME=/h; POSIXLY_CORRECT=1; p a=~"),
+    ("args: a list index that changes its own variable", "p() { printf '<%s>' \"$@\"; echo; }; n=0 x='u w'; p $((n[n++]?0:x))")]
 
 def allCases : List (String × String) := argCases ++ listingCases ++ cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases ++ appendCases ++ exitTrapCases ++ arithErrorCases ++ modeCases ++ timeCases ++ processCases ++ quitCases ++ nameCases ++ printfCases ++ quoteCases ++ allexportCases ++ subscriptCases ++ keptCases ++ smallCases ++ readSignalCases ++ errexitCases ++ failedWriteCases ++ orderCases ++ noclobberCases ++ ambiguousCases ++ umaskCases ++ wordCases ++ procSubCases.map (fun (name, script) => (name, eachMode script)) ++ operatorCases ++ wholeTextCases ++ aliasCases ++ placeCases ++ refusedCases ++ scriptCases ++ restCases ++ formCases
 
