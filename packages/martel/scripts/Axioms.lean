@@ -46,9 +46,9 @@ import Martel.Semantics.Calls.Helpers
 #print axioms Martel.Semantics.martelCalls_bent
 #print axioms Martel.Semantics.bent_distinct
 #print axioms Martel.Semantics.helperLaunch_good
-#print axioms Martel.Semantics.shared_supported
+#print axioms Martel.Semantics.freeing_supported
 #print axioms Martel.Semantics.built_supported
-#print axioms Martel.Semantics.shared_runs
+#print axioms Martel.Semantics.freeing_runs
 #print axioms Martel.Semantics.built_runs
 #print axioms Martel.Semantics.helper_that_forgets_one_save_refused
 #print axioms Martel.Semantics.helper_restoring_in_wrong_order_refused
