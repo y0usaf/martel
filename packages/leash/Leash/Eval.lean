@@ -1104,6 +1104,9 @@ structure WordFields where
   lists : Bool := false
   quotedLists : Bool := false
   told : Bool := false
+  startsBlank : Bool := false
+  blankField : Bool := false
+  named : Bool := false
 
 inductive WordMode where
   | plain
@@ -5464,16 +5467,18 @@ def expandWordFieldsFuel (fuel : Nat) (s : ReplState) (mode : WordMode) (w : SWo
     let keep := fun (o : WordFields) (t : String) =>
       { o with cur := if t.isEmpty && !whole then o.cur else (t, true) :: o.cur, edge := .inside }
     let split := fun (ifs : String) (o : WordFields) (t : String) =>
+      let bare := o.done.isEmpty && o.cur.isEmpty && o.edge matches .fresh
+      let o := { o with startsBlank := o.startsBlank || (bare && [" ", "\t", "\n"].any (t.startsWith ·)) }
       match splitIfs ifs o.edge t with
       | ([], rest, edge) => { o with cur := if rest.isEmpty then o.cur else (rest, false) :: o.cur, edge }
       | (first :: more, rest, edge) =>
         { o with
           done := more.foldl (fun d x => [(x, false)] :: d) (((first, false) :: o.cur) :: o.done)
-          cur := if rest.isEmpty then [] else [(rest, false)], edge, noItems := false }
+          cur := if rest.isEmpty then [] else [(rest, false)], edge, noItems := false, blankField := o.blankField || (bare && o.startsBlank && first.isEmpty) }
     let opened := fun (o : WordFields) (t : String) =>
       if o.done.isEmpty && o.cur.isEmpty && o.edge matches .fresh && [" ", "\t", "\n"].any (t.startsWith ·) then { o with edge := .blank } else o
     let next := fun (o : WordFields) =>
-      if o.edge matches .inside then { done := o.cur :: o.done, lists := o.lists } else o
+      if o.edge matches .inside then { done := o.cur :: o.done, lists := o.lists, startsBlank := o.startsBlank, blankField := o.blankField, named := o.named } else o
     let put := fun (st : ReplState) (o : WordFields) (t : String) =>
       if t.isEmpty then o else if quoted then keep o t else if whole then { o with cur := (t, false) :: o.cur } else split (ifsOf st) o t
     let putPieces := fun (st : ReplState) (o : WordFields) (ps : List (String × Bool)) =>
@@ -5485,7 +5490,9 @@ def expandWordFieldsFuel (fuel : Nat) (s : ReplState) (mode : WordMode) (w : SWo
       | _ => ""
     let putAll := fun (st : ReplState) (o : WordFields) (p : SPart) (ts : List String) =>
       let star := which p == "*"
-      let o := { o with lists := o.lists || !star, told := o.told || !star }
+      let o := { o with lists := o.lists || !star, told := o.told || !star, named := o.named || !star || (mode matches .plain && match p with | .arrElem _ _ op _ => op != ":sub" | _ => false) }
+      let filled := ts.dropWhile (·.isEmpty)
+      let ts := if mode matches .instead && (p matches .param "*" _ _) && (ifsOf st).isEmpty && !filled.isEmpty && o.cur == start.cur && o.done == start.done then filled else ts
       match ts, mode, (ifsOf st).toList with
       | _, .pieces, _ =>
         let (sep, q) := match p with
@@ -5498,7 +5505,7 @@ def expandWordFieldsFuel (fuel : Nat) (s : ReplState) (mode : WordMode) (w : SWo
       | t :: more, _, [] => more.foldl (fun o x => put st (next o) x) (put st o t)
       | _, _, c :: _ =>
         let t := String.intercalate (String.singleton c) ts
-        put st (if star then o else opened o t) t
+        put st o t
     let flat := fun (st : ReplState) (o : WordFields) =>
       let pieces := o.cur.reverse.filter fun x => x.2 || !x.1.isEmpty
       if !o.lists || pieces.isEmpty then pieces else
@@ -5511,7 +5518,7 @@ def expandWordFieldsFuel (fuel : Nat) (s : ReplState) (mode : WordMode) (w : SWo
       if whole.isEmpty && !o.quotedLists then [("", true)] else whole
     let merge := fun (st : ReplState) (out o : WordFields) =>
       let pieces := flat st o
-      let o' := { out with lists := out.lists || o.told, told := out.told || o.told }
+      let o' := { out with lists := out.lists || o.told, told := out.told || o.told, named := out.named || o.named }
       if pieces == [("", true)] then (if out.hadNull then out else keep o' "")
       else
         let o' := if whole then { o' with cur := pieces.reverse ++ out.cur } else putPieces st o' pieces
@@ -5520,7 +5527,7 @@ def expandWordFieldsFuel (fuel : Nat) (s : ReplState) (mode : WordMode) (w : SWo
       let ts := (if o.edge matches .inside then o.cur :: o.done else o.done).reverse.map fun ts => String.join (ts.reverse.map (·.1))
       let ts := if ts.isEmpty && !o.noItems then [""] else ts
       { out with cur := (joined (first st) ts true).reverse ++ out.cur, lists := out.lists || o.lists, hadNull := out.hadNull || ts == [""]
-                 quotedLists := out.quotedLists || o.lists, told := out.told || (o.lists && !ts.isEmpty) }
+                 quotedLists := out.quotedLists || o.lists, told := out.told || (o.lists && !ts.isEmpty), named := out.named || o.named }
     let each := fun (idx : String) => idx == "@" || (idx == "*" && !quoted)
     let mut cur := s
     let mut out := start
@@ -5623,6 +5630,7 @@ def expandWordFieldsFuel (fuel : Nat) (s : ReplState) (mode : WordMode) (w : SWo
               else put cur out t
             | .arrKeys name idx => if each idx then putAll cur out p (arrayKeyList cur name) else put cur out t
             | _ => put cur out t
+    if mode matches .plain && out.blankField && out.named then out := { out with done := out.done.dropLast }
     pure (cur, .ok out)
 
 def expandWordsFuel (fuel : Nat) (s : ReplState) (ws : List SWord)
