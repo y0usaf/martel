@@ -1038,7 +1038,23 @@ def scriptCases : List (String × String) :=
     ("read: a separator at the end of the last field", "for t in x:y: x:: x:y:z: 'x: y :' x: x::y: y; do IFS=: read a b <<< \"$t\"; IFS=: read c <<< \"$t\"; echo \"[$a][$b][$c]\"; done; IFS=': ' read a b <<< 'x y : '; echo \"[$b]\"; IFS=: read -r a b <<< 'x:y\\:'; echo \"[$b]\"; read a b <<< '  p  q  r  '; echo \"[$b]\""),
     ("set and wc: layout", "x='a b' y=c; set | grep '^[xy]='; printf 'a b\\nc\\n' > f; wc f; wc -lw f; wc -l f") ]
 
-def allCases : List (String × String) := argCases ++ cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases ++ appendCases ++ exitTrapCases ++ arithErrorCases ++ modeCases ++ timeCases ++ processCases ++ quitCases ++ nameCases ++ printfCases ++ quoteCases ++ allexportCases ++ subscriptCases ++ keptCases ++ smallCases ++ readSignalCases ++ errexitCases ++ failedWriteCases ++ orderCases ++ noclobberCases ++ ambiguousCases ++ umaskCases ++ wordCases ++ procSubCases.map (fun (name, script) => (name, eachMode script)) ++ operatorCases ++ wholeTextCases ++ aliasCases ++ placeCases ++ refusedCases ++ scriptCases
+def listingCases : List (String × String) :=
+  [ ("lists after every word", ": > a.c; printf '<%s>' *.c $(: > b.c)"),
+    ("lists around a quoted substitution", ": > a.c; printf '<%s>' *.c \"$(: > b.c)\" *.c"),
+    ("lists after a removal", ": > a.c; printf '<%s>' *.c $(rm a.c)"),
+    ("lists after defaults, subscripts and arithmetic", ": > a.c; n=(); printf '<%s>' ./* ${x:-$(: > b.c)} *.c ${n[$(: > c.c; echo 0)]} *.c $(($(: > d.c; echo 1)+1))"),
+    ("lists split and braced words late", ": > a.c; f='*.c'; printf '<%s>' $f {a,b}*.c $(: > b.c)"),
+    ("lists a loop's words late", ": > a.c; for f in *.c $(: > b.c); do echo $f; done"),
+    ("lists an array's words late", ": > a.c; a=(*.c $(: > b.c)); printf '<%s>' \"${a[@]}\"; a+=([9]=$(: > c.c) *.c); declare -p a; declare -a d=([1]=x *.c $(: > d.c)); declare -p d"),
+    ("failglob fails after every word", "shopt -s failglob; echo *.d $(: > z.d); echo *.e $(echo ran > out); echo no"),
+    ("an expansion error comes before failglob", "shopt -s failglob; echo *.d ${u:?boo}; echo no"),
+    ("nullglob after every word", "shopt -s nullglob; printf '<%s>' *.d $(: > z.d) end; : > a.c; printf '<%s>' *.c $(rm a.c) end; set -f; printf '<%s>' *.d $(set +f) end"),
+    ("a pattern operator on a lone empty argument in a default", "IFS=:; set -- ''; printf '<%s>' ${u:-${@#$(echo r >> out)}} ${u-x${@%%$(echo s >> out)}}; a=(''); printf '<%s>' ${u:-${a[@]#$(echo t >> out)}}"),
+    ("a required list in a default", "IFS=:; set -- ''; printf '<%s>' ${u:-${@:?}}; echo no"),
+    ("an open brace inside a default counts", "b=(z); i=0; printf '<%s>' {a,${b[i]-{}}c {a,${n[i]-{}}c q{a,${x-{}}c} ${x-{}{a,b} ${x-{}}{a,b}"),
+    ("braces after an open brace in a default", "x=1; printf '<%s>' ${x#{}{a,b} ${x/{/}{a,b} \"${y-{}\"{a,b} ${y-\\{}{a,b} ${y-'{'}{a,b} ${y-${z-{}}{a,b} ${y-{}{a,b}}{c,d} {a,b}${y-{}{c,d} {a..c}${y-{}}") ]
+
+def allCases : List (String × String) := argCases ++ listingCases ++ cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases ++ appendCases ++ exitTrapCases ++ arithErrorCases ++ modeCases ++ timeCases ++ processCases ++ quitCases ++ nameCases ++ printfCases ++ quoteCases ++ allexportCases ++ subscriptCases ++ keptCases ++ smallCases ++ readSignalCases ++ errexitCases ++ failedWriteCases ++ orderCases ++ noclobberCases ++ ambiguousCases ++ umaskCases ++ wordCases ++ procSubCases.map (fun (name, script) => (name, eachMode script)) ++ operatorCases ++ wholeTextCases ++ aliasCases ++ placeCases ++ refusedCases ++ scriptCases
 
 def interruptCases : List (String × String × String) :=
   [ ("external command", "sleep @", "130"),
