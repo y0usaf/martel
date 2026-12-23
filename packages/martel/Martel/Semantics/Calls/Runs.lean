@@ -162,7 +162,8 @@ def flatStep (s : State Virtual) : Reached (State Virtual) :=
   if h : pc < func.insts.size then
     let inst := func.insts[pc]
     match eval p m 0 func.callArgs regs.read inst with
-    | .ok (.enter callee args) => flatEnter p m callee (⟨f, pc, 0, 0, regs⟩ :: callers) args
+    | .ok (.enter callee args) =>
+      if lockedCountFull p m inst args then .halt (.stuck .badOperand) else flatEnter p m callee (⟨f, pc, 0, 0, regs⟩ :: callers) args
     | .ok (.tail callee args) => flatEnter p m callee callers args
     | .ok action => (perform p (virtualFiles p) quietChoice m f inst pc 0 0 regs callers action).reached
     | .error e => .halt (.stuck e)
@@ -350,6 +351,9 @@ theorem flat_step {align : Nat} {l : Launch} {room bound : Nat} (flat : p.flat =
           perform_above c m f _ pc base top regs callers action noEnter noTail lower e⟩
       cases action with
       | enter g args =>
+        dsimp only [State.flat, Frame.flat]
+        split
+        · exact .inr ⟨rfl, fun _ e => by cases e⟩
         refine flat_enter flat rooms enough fair m g base (⟨f, pc, base, top, regs⟩ :: callers) args above.1 ?_
         intro frame mem
         rcases List.mem_cons.mp mem with rfl | mem

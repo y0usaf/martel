@@ -49,9 +49,9 @@ def closureWithEight : Program := exampleProgram #[
   { params := paramList 8, retTy := .i64, vregClasses := .replicate 8 .gpr
     insts := #[.ret (some (⟨0⟩, .gpr))] }]
 
-theorem mainWithSeven_supported : Supported mainWithSeven := ⟨by decide +kernel, by decide +kernel, by decide +kernel⟩
-theorem calleeWithEight_supported : Supported calleeWithEight := ⟨by decide +kernel, by decide +kernel, by decide +kernel⟩
-theorem closureWithEight_supported : Supported closureWithEight := ⟨by decide +kernel, by decide +kernel, by decide +kernel⟩
+theorem mainWithSeven_supported : Supported mainWithSeven := ⟨by decide +kernel, by decide +kernel, by decide +kernel, rfl⟩
+theorem calleeWithEight_supported : Supported calleeWithEight := ⟨by decide +kernel, by decide +kernel, by decide +kernel, rfl⟩
+theorem closureWithEight_supported : Supported closureWithEight := ⟨by decide +kernel, by decide +kernel, by decide +kernel, rfl⟩
 
 theorem unknown_function {align : Nat} {p : Program} {c : Choice} {m : Memory} {f : FnId} {top : Nat} {callers : List (Frame Virtual)}
     {args : Array Word} (unknown : ¬ f.toNat < p.funcs.size) :
@@ -133,7 +133,7 @@ theorem call_with_one_undefined {p : Program} (noRc : p.rc = none) (wide : ∀ f
     · exact ⟨why, by simp only [eval, show (1 : UInt8).toNat = 1 from rfl, e, bind, Except.bind]⟩
     · obtain ⟨why, h⟩ := stuck g w
       exact ⟨why, by
-        simp only [eval, show (1 : UInt8).toNat = 1 from rfl, e, bind, Except.bind, noRc, rcCallArgs, isRcCall, unpackCtorArgs, pure,
+        simp only [eval, show (1 : UInt8).toNat = 1 from rfl, e, bind, Except.bind, noRc, rcCallArgs, isRcCall, unpackCtorArgs, lockedCountFull, pure,
           Except.pure, Bool.false_eq_true, ↓reduceIte, h]⟩
   · cases target : readWord regs.read v with
     | error why => exact ⟨why, by simp only [eval, target, bind, Except.bind]⟩
@@ -145,7 +145,8 @@ theorem call_with_one_undefined {p : Program} (noRc : p.rc = none) (wide : ∀ f
             simp only [eval, target, show (1 : UInt8).toNat = 1 from rfl, e, bind, Except.bind, found, throw, throwThe, MonadExceptOf.throw]⟩
         | some g =>
           obtain ⟨why, h⟩ := stuck g w
-          exact ⟨why, by simp only [eval, target, show (1 : UInt8).toNat = 1 from rfl, e, bind, Except.bind, found, pure, Except.pure, h]⟩
+          exact ⟨why, by simp only [eval, target, show (1 : UInt8).toNat = 1 from rfl, e, bind, Except.bind, found, pure, Except.pure, h,
+            lockedCountFull, noRc, Bool.false_eq_true, ↓reduceIte]⟩
 
 theorem starts_in_main {p : Program} {n : Nat} (size : p.funcs.size = 2) (small : ∀ f, p.stackSize f = 0) (wide : 6 < (p.func 1).params.size)
     (body : ∀ l regs, StuckWithin (meaning 8 p l) wideChoice n (.next ⟨l.memory, ⟨⟨0, 0, l.stackTop, l.stackTop, regs⟩, []⟩⟩)) :
@@ -236,7 +237,7 @@ def firstArgument : Program := exampleProgram #[
   { params := paramList 3, retTy := .i64, vregClasses := .replicate 4 .gpr
     insts := #[.load ⟨3⟩ .i64 { base := ⟨1⟩ }, .ret (some (⟨3⟩, .gpr))] }]
 
-theorem firstArgument_supported : Supported firstArgument := ⟨by decide +kernel, by decide +kernel, by decide +kernel⟩
+theorem firstArgument_supported : Supported firstArgument := ⟨by decide +kernel, by decide +kernel, by decide +kernel, rfl⟩
 
 theorem part_page_loses_argument : ¬ PreservedAt 8 firstArgument (assemble firstArgument (martelAllocations firstArgument) entryOps (siteOps none))
     placeWords (argumentsOnPartPage argumentPage) := by
@@ -262,8 +263,8 @@ def shiftedWords : ReturnWords where
   word place := placeWords.word place + 1
   place w := placeWords.place (w - 1)
 
-theorem shiftedWords_distinct {p : Program} {code : Code} {main : FnId} (h : placeWords.Distinct p code main) :
-    shiftedWords.Distinct p code main := fun block i op at_ returns => by
+theorem shiftedWords_distinct {code : Code} {main : FnId} (h : placeWords.Distinct code main) :
+    shiftedWords.Distinct code main := fun block i op at_ returns => by
   show placeWords.place (placeWords.word _ + 1 - 1) = _
   rw [UInt64.add_sub_cancel]
   exact h block i op at_ returns
@@ -283,69 +284,5 @@ theorem lost_page_is_refused : ¬ GoodLaunch withoutPages := by
   obtain ⟨i, inside, _, _, _, enough, _⟩ := good.stack
   cases Nat.lt_one_iff.mp inside
   exact absurd enough (by decide : ¬ 41 * 4096 ≤ 0 * pageBytes)
-
-def flipTagTest : Op → Op
-  | .callRc unlessTagged dec r => .callRc (!unlessTagged) dec r
-  | op => op
-
-def flipTagTests (code : Code) : Code :=
-  { code with
-    entry := fun f => (code.entry f).map flipTagTest
-    site := fun f pc => (code.site f pc).map fun (ops, next) => (ops.map flipTagTest, next) }
-
-theorem flipTagTest_returns (op : Op) : (flipTagTest op).returns = op.returns := by cases op <;> rfl
-
-theorem flipTagTests_ops (p : Program) (code : Code) (main : FnId) (block : Spot) :
-    (flipTagTests code).ops p main block = (code.ops p main block).map flipTagTest := by
-  cases block with
-  | start => rfl
-  | entry f => rfl
-  | site f pc => simp only [Code.ops, flipTagTests]; cases code.site f pc <;> rfl
-  | rc dec r =>
-    simp only [Code.ops]
-    cases p.rc with
-    | none => rfl
-    | some stubs => cases dec <;> rfl
-  | ctor => simp only [Code.ops]; cases p.rc <;> rfl
-
-theorem flipTagTests_distinct {words : ReturnWords} {p : Program} {code : Code} {main : FnId} :
-    words.Distinct p (flipTagTests code) main ↔ words.Distinct p code main := by
-  constructor <;> intro h block i op at_ returns
-  · exact h block i (flipTagTest op) (by rw [flipTagTests_ops, List.getElem?_map, at_]; rfl) (by rw [flipTagTest_returns, returns])
-  · rw [flipTagTests_ops, List.getElem?_map] at at_
-    obtain ⟨o, here, rfl⟩ := Option.map_eq_some_iff.mp at_
-    exact h block i o here (by rw [← flipTagTest_returns, returns])
-
-theorem flipTagTests_step (p : Program) (code : Code) (words : ReturnWords) (main : FnId) (c : Choice) (s : Mach) :
-    s.step p (flipTagTests code) words main c = s.step p code words main c := by
-  unfold Mach.step
-  rw [flipTagTests_ops, List.getElem?_map]
-  cases (code.ops p main s.place.block)[s.place.at_]? with
-  | some op => cases op <;> rfl
-  | none =>
-    dsimp only [Option.map_none]
-    split
-    · rfl
-    · rfl
-    · simp only [flipTagTests]
-      cases code.site _ _ <;> rfl
-    · rfl
-    · rfl
-
-theorem flipped_tag_test_accepted {align : Nat} {compile : Program → Option Code} (h : CallsPreserved align compile) :
-    CallsPreserved align fun p => (compile p).map flipTagTests := by
-  intro p supported
-  obtain ⟨code, e, exists_, all⟩ := h p supported
-  refine ⟨flipTagTests code, congrArg (Option.map flipTagTests) e, fun main => ?_, fun words l distinct good => ?_⟩
-  · obtain ⟨words, distinct⟩ := exists_ main
-    exact ⟨words, flipTagTests_distinct.mpr distinct⟩
-  · have same : machine p (flipTagTests code) words l = machine p code words l := by
-      unfold machine
-      congr 1
-      funext c s
-      exact flipTagTests_step p code words l.main c s
-    unfold PreservedAt
-    rw [same]
-    exact all words l (flipTagTests_distinct.mp distinct) good
 
 end Martel.Semantics

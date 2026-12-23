@@ -4,40 +4,43 @@ namespace Martel.Semantics
 
 open Martel.Ir
 
-def heldAt (block : Spot) (ops : List Op) : Bool :=
+def heldAt (words : ReturnWords) (block : Spot) (ops : List Op) : Bool :=
   (List.range ops.length).all fun i =>
-    !((ops[i]?.map Op.returns).getD false) || decide (placeWords.place (placeWords.word ⟨block, i + 1⟩) = some ⟨block, i + 1⟩)
+    !((ops[i]?.map Op.returns).getD false) || decide (words.place (words.word ⟨block, i + 1⟩) = some ⟨block, i + 1⟩)
 
-theorem heldAt_get {block : Spot} {ops : List Op} (h : heldAt block ops = true) {i : Nat} {op : Op} (e : ops[i]? = some op)
-    (returns : op.returns = true) : placeWords.place (placeWords.word ⟨block, i + 1⟩) = some ⟨block, i + 1⟩ := by
+theorem heldAt_get {words : ReturnWords} {block : Spot} {ops : List Op} (h : heldAt words block ops = true) {i : Nat} {op : Op} (e : ops[i]? = some op)
+    (returns : op.returns = true) : words.place (words.word ⟨block, i + 1⟩) = some ⟨block, i + 1⟩ := by
   have lt : i < ops.length := (List.getElem?_eq_some_iff.mp e).1
   have one := List.all_eq_true.mp h i (List.mem_range.mpr lt)
   simp only [e, Option.map_some, Option.getD_some, returns, Bool.not_true, Bool.false_or, decide_eq_true_eq] at one
   exact one
 
-def allHeld (p : Program) (code : Code) (main : FnId) : Bool :=
-  heldAt .start [.call main] && (List.range p.funcs.size).all fun f =>
-    heldAt (.entry f.toUInt32) (code.entry f.toUInt32) && (List.range (p.func f.toUInt32).insts.size).all fun pc =>
-      heldAt (.site f.toUInt32 pc) (code.ops p main (.site f.toUInt32 pc))
+def allHeld (words : ReturnWords) (p : Program) (code : Code) (main : FnId) : Bool :=
+  heldAt words .start [.call main] && heldAt words .slow code.helpers.slow && (List.range p.funcs.size).all fun f =>
+    heldAt words (.entry f.toUInt32) (code.entry f.toUInt32) && (List.range (p.func f.toUInt32).insts.size).all fun pc =>
+      heldAt words (.site f.toUInt32 pc) (code.ops main (.site f.toUInt32 pc))
 
-def bent (entry : IrFunc → Allocation → List Op) (site : List Op → List Op) (p : Program) : Option Code :=
-  some (assemble p (martelAllocations p) entry fun func a pc => (siteOps p.rc func a pc).map fun (ops, next) => (site ops, next))
+def bent (entry : IrFunc → Allocation → List Op) (site : List Op → List Op)
+    (helpers : Option RtStubs → Helpers := martelHelpers) (p : Program) : Option Code :=
+  some (assemble p (martelAllocations p) entry (fun func a pc => (siteOps p.rc func a pc).map fun (ops, next) => (site ops, next)) helpers)
 
 theorem siteOps_past (rc : Option RtStubs) (func : IrFunc) (a : Allocation) {pc : Nat} (h : func.insts.size ≤ pc) :
     siteOps rc func a pc = none := by
   unfold siteOps arrGetD
   rw [dite_eq_right (Nat.not_lt.mpr h)]
 
-theorem bent_distinct {p : Program} {main : FnId} {entry : IrFunc → Allocation → List Op} {site : List Op → List Op} {code : Code}
-    (e : bent entry site p = some code) (noRc : p.rc = none) (outside : (entry {} default).all (!·.returns) = true)
-    (held : allHeld p code main = true) : placeWords.Distinct p code main := by
+theorem bent_distinct {words : ReturnWords} {p : Program} {main : FnId} {entry : IrFunc → Allocation → List Op}
+    {site : List Op → List Op} {helpers : Option RtStubs → Helpers} {code : Code}
+    (e : bent entry site helpers p = some code) (one : (helpers p.rc).OneCall) (outside : (entry {} default).all (!·.returns) = true)
+    (held : allHeld words p code main = true) : words.Distinct code main := by
   cases e
   simp only [allHeld, Bool.and_eq_true] at held
   intro block i op at_ returns
   cases block with
-  | start => exact heldAt_get held.1 at_ returns
-  | rc dec r => simp [Code.ops, noRc] at at_
-  | ctor => simp [Code.ops, noRc] at at_
+  | start => exact heldAt_get held.1.1 at_ returns
+  | slow => exact heldAt_get held.1.2 at_ returns
+  | rc dec r => exact absurd ((one.rc dec r).below 0 i op at_ returns) (Nat.not_lt_zero _)
+  | ctor => exact absurd (one.ctor.below 0 i op at_ returns) (Nat.not_lt_zero _)
   | entry f =>
     by_cases known : f.toNat < p.funcs.size
     · have one := (Bool.and_eq_true _ _ ▸ List.all_eq_true.mp held.2 f.toNat (List.mem_range.mpr known)).1
@@ -81,7 +84,7 @@ theorem shows_exactly {b : Behaviour} {w : Word} (h : b.Shows (.stops [] (.retur
       rw [same]
 
 theorem refuted {align : Nat} {compile : Program → Option Code} {p : Program} {code : Code} {words : ReturnWords} {l : Launch} {w : Word}
-    (supported : Supported p) (good : GoodLaunch l) (e : compile p = some code) (distinct : words.Distinct p code l.main)
+    (supported : Supported p) (good : GoodLaunch l) (e : compile p = some code) (distinct : words.Distinct code l.main)
     (means : ∀ b, (meaning align p l).Behaves (FairStack p l) b → b = .stops [] (.returned (some w)))
     {b : Behaviour} (runs : (machine p code words l).Behaves (fun _ => True) b) (wrong : b ≠ .stops [] (.returned (some w))) :
     ¬ CallsPreserved align compile := by
@@ -159,11 +162,11 @@ def crossed : Program := exampleProgram #[
   { params := paramList 2, retTy := .i64, vregClasses := .replicate 4 .gpr
     insts := #[.ibinImm ⟨2⟩ .mul ⟨0⟩ 10, .ibin ⟨3⟩ .sub ⟨2⟩ ⟨1⟩, .ret (some (⟨3⟩, .gpr))] }]
 
-theorem seventh_supported : Supported seventh := ⟨by decide +kernel, by decide +kernel, by decide +kernel⟩
-theorem kept_supported : Supported kept := ⟨by decide +kernel, by decide +kernel, by decide +kernel⟩
-theorem closure_supported : Supported closure := ⟨by decide +kernel, by decide +kernel, by decide +kernel⟩
+theorem seventh_supported : Supported seventh := ⟨by decide +kernel, by decide +kernel, by decide +kernel, rfl⟩
+theorem kept_supported : Supported kept := ⟨by decide +kernel, by decide +kernel, by decide +kernel, rfl⟩
+theorem closure_supported : Supported closure := ⟨by decide +kernel, by decide +kernel, by decide +kernel, rfl⟩
 
-theorem crossed_supported : Supported crossed := ⟨by decide +kernel, by decide +kernel, by decide +kernel⟩
+theorem crossed_supported : Supported crossed := ⟨by decide +kernel, by decide +kernel, by decide +kernel, rfl⟩
 
 theorem rooms {p : Program} {room : Nat} (h : (List.range p.funcs.size).all (fun f => frameRoom p f.toUInt32 ≤ room) = true) :
     ∀ f : FnId, f.toNat < p.funcs.size → frameRoom p f ≤ room := by
@@ -210,38 +213,48 @@ theorem kept_allocated : martelAllocations kept = keptAllocations := by decide +
 theorem closure_allocated : martelAllocations closure = closureAllocations := by decide +kernel
 theorem crossed_allocated : martelAllocations crossed = crossedAllocations := by decide +kernel
 
-def bentCode (entry : IrFunc → Allocation → List Op) (site : List Op → List Op) (p : Program) (allocations : Allocations) : Code :=
-  assemble p allocations entry fun func a pc => (siteOps p.rc func a pc).map fun (ops, next) => (site ops, next)
+def bentCode (entry : IrFunc → Allocation → List Op) (site : List Op → List Op) (p : Program) (allocations : Allocations)
+    (helpers : Option RtStubs → Helpers := martelHelpers) : Code :=
+  assemble p allocations entry (fun func a pc => (siteOps p.rc func a pc).map fun (ops, next) => (site ops, next)) helpers
 
-def ending (code : Code) (p : Program) : Option Outcome :=
-  let sys := machine p code placeWords exampleLaunch
-  sys.follow exampleChoice 200 (sys.start exampleChoice)
+def endingOf (code : Code) (p : Program) (l : Launch) : Option Outcome :=
+  let sys := machine p code placeWords l
+  sys.follow exampleChoice 400 (sys.start exampleChoice)
 
 def goesWrong (entry : IrFunc → Allocation → List Op) (site : List Op → List Op) (p : Program)
-    (allocations : Allocations) (w : Word) : Bool :=
-  (entry {} default).all (!·.returns) && allHeld p (bentCode entry site p allocations) 0 &&
-    match ending (bentCode entry site p allocations) p with
+    (allocations : Allocations) (w : Word) (l : Launch := exampleLaunch) (helpers : Option RtStubs → Helpers := martelHelpers) : Bool :=
+  let code := bentCode entry site p allocations helpers
+  (entry {} default).all (!·.returns) && allHeld placeWords p code l.main &&
+    match endingOf code p l with
     | some outcome => decide (outcome ≠ .returned (some w))
     | none => false
 
-theorem refutes {align : Nat} {p : Program} {w : Word} {allocations : Allocations} (supported : Supported p) (noRc : p.rc = none)
-    (allocated : martelAllocations p = allocations)
-    (means : ∀ {b}, (meaning align p exampleLaunch).Behaves (FairStack p exampleLaunch) b → b = .stops [] (.returned (some w)))
-    {entry : IrFunc → Allocation → List Op} {site : List Op → List Op} (h : goesWrong entry site p allocations w = true) :
-    ¬ CallsPreserved align (bent entry site) := by
+theorem refutesAt {align : Nat} {p : Program} {w : Word} {allocations : Allocations} {l : Launch} (supported : Supported p)
+    (good : GoodLaunch l) (allocated : martelAllocations p = allocations)
+    (means : ∀ {b}, (meaning align p l).Behaves (FairStack p l) b → b = .stops [] (.returned (some w)))
+    {entry : IrFunc → Allocation → List Op} {site : List Op → List Op} {helpers : Option RtStubs → Helpers}
+    (one : (helpers p.rc).OneCall) (h : goesWrong entry site p allocations w l helpers = true) :
+    ¬ CallsPreserved align (bent entry site helpers) := by
   subst allocated
   simp only [goesWrong, Bool.and_eq_true] at h
   have ⟨⟨outside, held⟩, ends⟩ := h
-  cases e : ending (bentCode entry site p (martelAllocations p)) p with
+  cases e : endingOf (bentCode entry site p (martelAllocations p) helpers) p l with
   | none => rw [e] at ends; cases ends
   | some outcome =>
     rw [e] at ends
-    refine refuted supported exampleLaunch_good (code := bentCode entry site p (martelAllocations p)) rfl
-      (bent_distinct (entry := entry) (site := site) rfl noRc outside held) (fun _ => means)
-      (System.follow_behaves (c := exampleChoice) trivial 200 e) ?_
+    refine refuted supported good (code := bentCode entry site p (martelAllocations p) helpers) rfl
+      (bent_distinct (entry := entry) (site := site) (helpers := helpers) rfl one outside held) (fun _ => means)
+      (System.follow_behaves (c := exampleChoice) trivial 400 e) ?_
     intro same
     cases same
     exact of_decide_eq_true ends rfl
+
+theorem refutes {align : Nat} {p : Program} {w : Word} {allocations : Allocations} (supported : Supported p)
+    (allocated : martelAllocations p = allocations)
+    (means : ∀ {b}, (meaning align p exampleLaunch).Behaves (FairStack p exampleLaunch) b → b = .stops [] (.returned (some w)))
+    {entry : IrFunc → Allocation → List Op} {site : List Op → List Op} (h : goesWrong entry site p allocations w = true) :
+    ¬ CallsPreserved align (bent entry site) :=
+  refutesAt supported exampleLaunch_good allocated means (martelHelpers_one_call p.rc) h
 
 def everyOp (f : Op → Op) (ops : List Op) : List Op := ops.map f
 
@@ -296,40 +309,40 @@ def movesInOrder (ops : List Op) : List Op :=
   else ops
 
 theorem swapped_arguments_refused : ¬ CallsPreserved 8 (bent entryOps (everyOp swapFirstTwo)) :=
-  refutes crossed_supported rfl crossed_allocated crossed_means (by decide +kernel)
+  refutes crossed_supported crossed_allocated crossed_means (by decide +kernel)
 
 theorem clobbered_saved_register_refused : ¬ CallsPreserved 8 (bent dropSaves dropRestores) :=
-  refutes kept_supported rfl kept_allocated kept_means (by decide +kernel)
+  refutes kept_supported kept_allocated kept_means (by decide +kernel)
 
 theorem lost_stack_argument_refused : ¬ CallsPreserved 8 (bent entryOps loseStackArguments) :=
-  refutes seventh_supported rfl seventh_allocated seventh_means (by decide +kernel)
+  refutes seventh_supported seventh_allocated seventh_means (by decide +kernel)
 
 theorem overwritten_return_address_refused : ¬ CallsPreserved 8 (bent writeOverReturn id) :=
-  refutes seventh_supported rfl seventh_allocated seventh_means (by decide +kernel)
+  refutes seventh_supported seventh_allocated seventh_means (by decide +kernel)
 
 theorem result_in_wrong_register_refused : ¬ CallsPreserved 8 (bent entryOps (everyOp resultInRcx)) :=
-  refutes crossed_supported rfl crossed_allocated crossed_means (by decide +kernel)
+  refutes crossed_supported crossed_allocated crossed_means (by decide +kernel)
 
 theorem arguments_left_on_stack_refused : ¬ CallsPreserved 8 (bent entryOps keepArguments) :=
-  refutes seventh_supported rfl seventh_allocated seventh_means (by decide +kernel)
+  refutes seventh_supported seventh_allocated seventh_means (by decide +kernel)
 
 theorem restore_order_refused : ¬ CallsPreserved 8 (bent entryOps (everyOp restoreInWrongOrder)) :=
-  refutes kept_supported rfl kept_allocated kept_means (by decide +kernel)
+  refutes kept_supported kept_allocated kept_means (by decide +kernel)
 
 theorem huge_frame_refused : ¬ CallsPreserved 8 (bent hugeFrame id) :=
-  refutes crossed_supported rfl crossed_allocated crossed_means (by decide +kernel)
+  refutes crossed_supported crossed_allocated crossed_means (by decide +kernel)
 
 theorem stack_argument_off_by_one_refused : ¬ CallsPreserved 8 (bent stackArgumentOffByOne id) :=
-  refutes seventh_supported rfl seventh_allocated seventh_means (by decide +kernel)
+  refutes seventh_supported seventh_allocated seventh_means (by decide +kernel)
 
 theorem tail_call_keeping_frame_refused : ¬ CallsPreserved 8 (bent entryOps tailKeepsFrame) :=
-  refutes closure_supported rfl closure_allocated closure_means (by decide +kernel)
+  refutes closure_supported closure_allocated closure_means (by decide +kernel)
 
 theorem closure_in_wrong_register_refused : ¬ CallsPreserved 8 (bent entryOps (everyOp closureInWrongRegister)) :=
-  refutes closure_supported rfl closure_allocated closure_means (by decide +kernel)
+  refutes closure_supported closure_allocated closure_means (by decide +kernel)
 
 theorem moves_in_order_refused : ¬ CallsPreserved 8 (bent entryOps movesInOrder) :=
-  refutes crossed_supported rfl crossed_allocated crossed_means (by decide +kernel)
+  refutes crossed_supported crossed_allocated crossed_means (by decide +kernel)
 
 theorem refusing_everything_refused : ¬ CallsPreserved 8 (fun _ => none) := by
   intro holds
@@ -337,7 +350,7 @@ theorem refusing_everything_refused : ¬ CallsPreserved 8 (fun _ => none) := by
   cases e
 
 def jumpsToItself (p : Program) : Code :=
-  { allocations := martelAllocations p, entry := fun f => [.jump f], site := fun _ _ => none }
+  { allocations := martelAllocations p, entry := fun f => [.jump f], site := fun _ _ => none, helpers := martelHelpers none }
 
 theorem jump_stays {p : Program} {s : Mach} (known : 0 < p.funcs.size) (here : s.place = ⟨.entry 0, 0⟩) :
     (machine p (jumpsToItself p) placeWords exampleLaunch).step exampleChoice s = .next s := by
@@ -369,20 +382,21 @@ theorem jumps_forever {p : Program} (known : 0 < p.funcs.size) (enters : entersI
     · cases enters
   · cases enters
 
-theorem jumps_distinct {p : Program} (noRc : p.rc = none) : placeWords.Distinct p (jumpsToItself p) 0 := by
+theorem jumps_distinct {p : Program} : placeWords.Distinct (jumpsToItself p) 0 := by
   intro block i op at_ returns
   cases block with
-  | start => exact heldAt_get (ops := [.call 0]) (by decide +kernel) at_ returns
+  | start => exact heldAt_get (words := placeWords) (ops := [.call 0]) (by decide +kernel) at_ returns
   | entry f =>
     cases i with
     | zero => cases at_; cases returns
     | succ _ => cases at_
   | site _ _ => cases at_
-  | rc dec r => simp [Code.ops, noRc] at at_
-  | ctor => simp [Code.ops, noRc] at at_
+  | rc _ _ => cases at_
+  | slow => cases at_
+  | ctor => cases at_
 
 theorem never_returning_refused : ¬ CallsPreserved 8 (fun p => some (jumpsToItself p)) :=
-  refuted crossed_supported exampleLaunch_good rfl (jumps_distinct rfl) (fun _ => crossed_means)
+  refuted crossed_supported exampleLaunch_good rfl jumps_distinct (fun _ => crossed_means)
     (jumps_forever (by decide) (by decide +kernel)) nofun
 
 theorem crowded : ∀ (n : Nat) (f : Nat → Nat), (∀ i, i ≤ n → f i < n) →
@@ -407,9 +421,9 @@ theorem crowded : ∀ (n : Nat) (f : Nat → Nat), (∀ i, i ≤ n → f i < n) 
 def tooManyCalls : List Op := .replicate (2 ^ 64 + 1) (.call 0)
 
 def loopsForever (p : Program) : Code :=
-  { allocations := martelAllocations p, entry := fun f => .jump f :: tooManyCalls, site := fun _ _ => none }
+  { allocations := martelAllocations p, entry := fun f => .jump f :: tooManyCalls, site := fun _ _ => none, helpers := martelHelpers none }
 
-theorem loopsForever_never_distinct (words : ReturnWords) (p : Program) (main : FnId) : ¬ words.Distinct p (loopsForever p) main := by
+theorem loopsForever_never_distinct (words : ReturnWords) (p : Program) (main : FnId) : ¬ words.Distinct (loopsForever p) main := by
   intro distinct
   have back : ∀ i, i ≤ 2 ^ 64 → words.place (words.word ⟨.entry 0, i + 2⟩) = some ⟨.entry 0, i + 2⟩ := fun i le =>
     distinct (.entry 0) (i + 1) (.call 0)
@@ -472,8 +486,8 @@ theorem stackLowBits_means {align : Nat} {mask : UInt32} (zero : ∀ base : Nat,
       · trivial) h
   rw [e, same]
 
-theorem lowBits8_supported : Supported (stackLowBits 7) := ⟨by decide +kernel, by decide +kernel, by decide +kernel⟩
-theorem lowBits16_supported : Supported (stackLowBits 15) := ⟨by decide +kernel, by decide +kernel, by decide +kernel⟩
+theorem lowBits8_supported : Supported (stackLowBits 7) := ⟨by decide +kernel, by decide +kernel, by decide +kernel, rfl⟩
+theorem lowBits16_supported : Supported (stackLowBits 15) := ⟨by decide +kernel, by decide +kernel, by decide +kernel, rfl⟩
 
 def misalignFrame (func : IrFunc) (a : Allocation) : List Op := entryOps func { a with frameBytes := a.frameBytes + 4 }
 
@@ -482,17 +496,17 @@ def misalignReturn : Op → Op
   | op => op
 
 theorem misaligned_stack_refused : ¬ CallsPreserved 8 (bent misalignFrame (everyOp misalignReturn)) :=
-  refutes lowBits8_supported rfl (allocations := lowBitsAllocations) (by decide +kernel)
+  refutes lowBits8_supported (allocations := lowBitsAllocations) (by decide +kernel)
     (stackLowBits_means (mask := 7) (fun _ h => low_bits_zero (k := 3) h (by decide)) (by decide +kernel)) (by decide +kernel)
 
 theorem martelCalls_bent : bent entryOps id = martelCalls := by
   funext p
-  show some (assemble _ _ _ fun func a pc => (siteOps p.rc func a pc).map fun (ops, next) => (id ops, next)) = _
+  show some (assemble _ _ _ (fun func a pc => (siteOps p.rc func a pc).map fun (ops, next) => (id ops, next)) _) = _
   simp only [id_eq, Option.map_id']
   rfl
 
 theorem martel_refused_at_sixteen : ¬ CallsPreserved 16 martelCalls :=
-  martelCalls_bent ▸ refutes lowBits16_supported rfl (allocations := lowBitsAllocations) (by decide +kernel)
+  martelCalls_bent ▸ refutes lowBits16_supported (allocations := lowBitsAllocations) (by decide +kernel)
     (stackLowBits_means (mask := 15) (fun _ h => low_bits_zero (k := 4) h (by decide)) (by decide +kernel)) (by decide +kernel)
 
 theorem seventh_runs : (machine seventh (bentCode entryOps id seventh seventhAllocations) placeWords exampleLaunch).Behaves (fun _ => True)
@@ -511,7 +525,7 @@ theorem crossed_runs : (machine crossed (bentCode entryOps id crossed crossedAll
     (.stops [] (.returned (some 88))) :=
   System.follow_behaves (c := exampleChoice) trivial 200 (by decide +kernel)
 
-theorem kept_words_distinct : placeWords.Distinct kept (bentCode entryOps id kept keptAllocations) 0 :=
-  bent_distinct (entry := entryOps) (site := id) (kept_allocated ▸ rfl) rfl (by decide +kernel) (by decide +kernel)
+theorem kept_words_distinct : placeWords.Distinct (bentCode entryOps id kept keptAllocations) 0 :=
+  bent_distinct (p := kept) (entry := entryOps) (site := id) (helpers := martelHelpers) (kept_allocated ▸ rfl) (martelHelpers_one_call none) (by decide +kernel) (by decide +kernel)
 
 end Martel.Semantics

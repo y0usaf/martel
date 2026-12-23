@@ -124,16 +124,17 @@ def siteOps (rc : Option RtStubs) (func : IrFunc) (a : Allocation) (pc : Nat) : 
   | _ => none
 
 def assemble (p : Program) (allocations : Allocations) (entry : IrFunc → Allocation → List Op)
-    (site : IrFunc → Allocation → Nat → Option (List Op × Nat)) : Code where
+    (site : IrFunc → Allocation → Nat → Option (List Op × Nat)) (helpers : Option RtStubs → Helpers := martelHelpers) : Code where
   allocations
   entry f := entry (p.func f) (arrGetD allocations f.toNat default)
   site f pc := site (p.func f) (arrGetD allocations f.toNat default) pc
+  helpers := helpers p.rc
 
 def martelAllocations (p : Program) : Allocations := p.funcs.map (allocate p.rc)
 
 def martelCalls (p : Program) : Option Code := some (assemble p (martelAllocations p) entryOps (siteOps p.rc))
 
-def Op.emit : Op → AsmM Unit
+def Op.emit (over : Nat → Nat) : Op → AsmM Unit
   | .mov d s => movRR d s
   | .const d v => movImmI64 d v
   | .load d b off => movRM64 d (Mem.at b off)
@@ -154,10 +155,41 @@ def Op.emit : Op → AsmM Unit
       emitList [0x75, 5]
     callLabel (rtRc + (if dec then 16 else 0) + r.toNat).toUInt32
   | .callCtor => callLabel rtActor.toUInt32
-  | .unpack => pure ()
+  | .skipNull r n => do
+    testRR r r
+    emit2 0x74 (over n).toUInt8
+  | .skipCount dec r free last => do
+    memOp false [0x83] 7 (Mem.at r 0)
+    X86.emit (if dec then 1 else 0)
+    if dec then
+      emit2 0x72 (2 + over free).toUInt8
+      emit2 0x74 (over last).toUInt8
+    else emit2 0x74 (over free).toUInt8
+  | .skipThreads flag n => do
+    cmpRipI8 true .bss flag 0
+    emit2 0x75 (over n).toUInt8
+  | .count dec r => memOp false [0xff] (if dec then 1 else 0) (Mem.at r 0)
+  | .countLocked r => do
+    X86.emit 0xf0
+    memOp false [0xff] 0 (Mem.at r 0)
+  | .jumpSlow => jmpLabel (rtRcSlow + 1).toUInt32
+  | .low32 d s => movRR32 d s
+  | .shiftRight r n => shrRI r n.toUInt8
+  | .lowByte d s => movzxRR 0xb6 d s
+
+def Op.bytes (op : Op) : Nat :=
+  match op.emit (fun _ => 0) (Asm.new rtLabelCount 1) with
+  | .ok _ a => a.code.data.size
+  | .error .. => 0
+
+def emitOps : List Op → AsmM Unit
+  | [] => pure ()
+  | op :: rest => do
+    op.emit fun n => ((rest.take n).map Op.bytes).sum
+    emitOps rest
 
 def Emits {α : Type} (real : AsmM α) (ops : List Op) (result : α → Prop) : Prop :=
-  ∀ before : Asm, ∃ x after model, real before = .ok x after ∧ ops.forM Op.emit before = .ok () model ∧
+  ∀ before : Asm, ∃ x after model, real before = .ok x after ∧ emitOps ops before = .ok () model ∧
     after.code.data = model.code.data ∧ after.fixups = model.fixups ∧ after.base = model.base ∧ result x
 
 def callable (func : IrFunc) : Bool :=
@@ -170,7 +202,21 @@ def callable (func : IrFunc) : Bool :=
         len ≤ 6 && (List.range len.toNat).all fun k => (arrGetD func.callArgs (start.toNat + k) (VReg.none, .gpr)).2 == .gpr
       | _ => true
 
+def helperBlocks (helpers : Helpers) (used : UInt64) : List (Nat × List Op) :=
+  ((List.range 32).filterMap fun k =>
+      if used &&& ((1 : UInt64) <<< k.toUInt64) != 0 then some (rtRc + k, helpers.rc (16 ≤ k) (k % 16).toUInt8) else none) ++
+    (if used &&& ((1 : UInt64) <<< 32) != 0 then [(rtActor, helpers.ctor)] else []) ++
+    if (used >>> 16) &&& 0xffff != 0 then [(rtRcSlow + 1, helpers.slow)] else []
+
+def emitBlocks (blocks : List (Nat × List Op)) : AsmM Unit := blocks.forM fun (name, ops) => do label name; emitOps ops
+
+def HelpersEmitted (stubs : RtStubs) (used : UInt64) (blocks : List (Nat × List Op)) : Prop :=
+  ∀ before : Asm, before.rtLabels.size = rtLabelCount → ∃ after model, emitRtStubs stubs used before = .ok () after ∧
+    emitBlocks blocks before = .ok () model ∧ after.code.data = model.code.data ∧ after.fixups = model.fixups ∧
+    after.base = model.base ∧ after.rtLabels = model.rtLabels
+
 def EmittedByMartel : Prop :=
+  (∀ stubs used, HelpersEmitted stubs used (helperBlocks (martelHelpers (some stubs)) used)) ∧
   ∀ (rc : Option RtStubs) (func : IrFunc), callable func = true → checkAllocation rc func (allocate rc func) = true →
     let a := allocate rc func
     let places := paramPlaces func a
@@ -181,10 +227,37 @@ def EmittedByMartel : Prop :=
 
 def Program.small (p : Program) : Bool := p.funcs.size ≤ 0x200000 && p.funcs.all (·.insts.size ≤ 0x4000000)
 
+def incFunction (flag : UInt32) : Array Inst := #[
+  .branchICmpImm .eq ⟨0⟩ 0 0, .branchTestImm ⟨0⟩ 1 false 0, .load ⟨2⟩ .u32 { base := ⟨0⟩ }, .branchICmpImm .eq ⟨2⟩ 0 0,
+  .leaBss ⟨3⟩ flag, .load ⟨4⟩ .i64 { base := ⟨3⟩ }, .branchICmpImm .ne ⟨4⟩ 0 1,
+  .ibin ⟨5⟩ .add ⟨2⟩ ⟨1⟩, .store .u32 { base := ⟨0⟩ } ⟨5⟩, .ret none,
+  .label 1, .mov ⟨6⟩ ⟨1⟩ false, .atomicAdd { base := ⟨0⟩ } ⟨6⟩, .label 0, .ret none]
+
+def decFunctionStart (flag : UInt32) : Array Inst := #[
+  .label 0, .branchICmpImm .eq ⟨0⟩ 0 1, .branchTestImm ⟨0⟩ 1 false 1, .load ⟨2⟩ .u8 { base := ⟨0⟩, disp := 7 },
+  .load ⟨3⟩ .u32 { base := ⟨0⟩ }, .branchICmpImm .eq ⟨3⟩ 0 1,
+  .leaBss ⟨4⟩ flag, .load ⟨5⟩ .i64 { base := ⟨4⟩ }, .branchICmpImm .ne ⟨5⟩ 0 3, .branchICmp .ule ⟨3⟩ ⟨1⟩ 2,
+  .ibin ⟨6⟩ .sub ⟨3⟩ ⟨1⟩, .store .u32 { base := ⟨0⟩ } ⟨6⟩, .ret none]
+
+def Program.opensWith (p : Program) (f : FnId) (start : Array Inst) (back : UInt32) : Bool :=
+  let func := p.func f
+  let out := arrGetD (arrGetD p.labels f.toNat #[]) back.toNat func.insts.size
+  func.params.toList.map (·.1) == [⟨0⟩, ⟨1⟩] && func.stackBytes == 0 && func.insts.toList.take start.size == start.toList &&
+    func.insts[out]? == some (.label back) && func.insts[out + 1]? == some (.ret none)
+
+def Program.countsAsUsual (p : Program) : Bool :=
+  let calls (kind : UInt8) := p.funcs.any (·.insts.any (rcThunkKind p.rc · == some kind))
+  match p.rc with
+  | none => true
+  | some stubs =>
+    (!calls 0 || p.opensWith stubs.inc (incFunction stubs.mtBss) 0 && (p.func stubs.inc).insts.size == 15) &&
+      (!calls 1 || p.opensWith stubs.dec (decFunctionStart stubs.mtBss) 1)
+
 structure Supported (p : Program) : Prop where
   small : p.small = true
   callable : p.funcs.all callable = true
   accepted : checkProgram p (martelAllocations p) = true
+  counts : p.countsAsUsual = true
 
 def mostArguments (p : Program) : Nat :=
   p.funcs.foldl (fun n func => func.insts.foldl (fun n inst => match inst with
@@ -211,8 +284,8 @@ structure GoodLaunch (l : Launch) : Prop where
     ∀ j, ∀ h : j < l.memory.regions.size, j ≠ i →
       l.memory.regions[j].overlaps l.memory.stackLow (l.memory.stackHigh - l.memory.stackLow) = false
 
-def ReturnWords.Distinct (words : ReturnWords) (p : Program) (code : Code) (main : FnId) : Prop :=
-  ∀ block i op, (code.ops p main block)[i]? = some op → op.returns = true →
+def ReturnWords.Distinct (words : ReturnWords) (code : Code) (main : FnId) : Prop :=
+  ∀ block i op, (code.ops main block)[i]? = some op → op.returns = true →
     words.place (words.word ⟨block, i + 1⟩) = some ⟨block, i + 1⟩
 
 def PreservedAt (align : Nat) (p : Program) (code : Code) (words : ReturnWords) (l : Launch) : Prop :=
@@ -221,8 +294,8 @@ def PreservedAt (align : Nat) (p : Program) (code : Code) (words : ReturnWords) 
     ∃ before why, (meaning align p l).Behaves (FairStack p l) (.stops before (.stuck why)) ∧ b.Reaches before
 
 def PreservedFor (align : Nat) (compile : Program → Option Code) (p : Program) : Prop :=
-  ∃ code, compile p = some code ∧ (∀ main, ∃ words : ReturnWords, words.Distinct p code main) ∧
-    ∀ (words : ReturnWords) (l : Launch), words.Distinct p code l.main → GoodLaunch l → PreservedAt align p code words l
+  ∃ code, compile p = some code ∧ (∀ main, ∃ words : ReturnWords, words.Distinct code main) ∧
+    ∀ (words : ReturnWords) (l : Launch), words.Distinct code l.main → GoodLaunch l → PreservedAt align p code words l
 
 def CallsPreserved (align : Nat) (compile : Program → Option Code) : Prop := ∀ p, Supported p → PreservedFor align compile p
 

@@ -75,6 +75,12 @@ def Result.reached {R : Type} : Result R → Reached (State R)
 section
 variable (align : Nat) (p : Program)
 
+def lockedCountFull (m : Memory) (inst : Inst) (args : Array Word) : Bool :=
+  match p.rc, rcThunkKind p.rc inst with
+  | some stubs, some 0 =>
+    m.load (arrGetD args 0 0) 4 == some 0xffffffff && (m.load (p.bssBase + stubs.mtBss.toUInt64) 8).any (· != 0)
+  | _, _ => false
+
 def enterAligned (c : Choice) (m : Memory) (callee : FnId) (top : Nat) (callers : List (Frame Virtual)) (args : Array Word) :
     Reached (State Virtual) :=
   if callee.toNat < p.funcs.size then
@@ -96,7 +102,9 @@ def meaningStep (c : Choice) (s : State Virtual) : Reached (State Virtual) :=
   if h : pc < func.insts.size then
     let inst := func.insts[pc]
     match eval p m stackBase func.callArgs regs.read inst with
-    | .ok (.enter callee args) => enterAligned align p c m callee stackBase (⟨f, pc, stackBase, stackTop, regs⟩ :: callers) args
+    | .ok (.enter callee args) =>
+      if lockedCountFull p m inst args then .halt (.stuck .badOperand)
+      else enterAligned align p c m callee stackBase (⟨f, pc, stackBase, stackTop, regs⟩ :: callers) args
     | .ok (.tail callee args) => enterAligned align p c (m.closeFrame (p.stackSize f)) callee stackTop callers args
     | .ok action => (perform p (virtualFiles p) c m f inst pc stackBase stackTop regs callers action).reached
     | .error e => .halt (.stuck e)

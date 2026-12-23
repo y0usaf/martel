@@ -12,6 +12,7 @@ def placeWords : ReturnWords where
       | .site f pc => (2, f.toNat, pc)
       | .rc dec r => (3, if dec then 1 else 0, r.toNat)
       | .ctor => (4, 0, 0)
+      | .slow => (5, 0, 0)
     (tag <<< 61 ||| f <<< 40 ||| pc <<< 14 ||| place.at_).toUInt64
   place w :=
     let w := w.toNat
@@ -23,6 +24,7 @@ def placeWords : ReturnWords where
       | 2 => some (.site f.toUInt32 pc)
       | 3 => some (.rc (f == 1) pc.toUInt8)
       | 4 => some .ctor
+      | 5 => some .slow
       | _ => none
     block.map (⟨·, w % 16384⟩)
 
@@ -277,42 +279,68 @@ theorem placeWords_site {f : FnId} {pc at_ : Nat} (hf : f.toNat < 2097152) (hp :
   simp only [placeWords, a, b, c, d, Option.map_some]
   rw [show f.toNat.toUInt32 = f from UInt32.ofNat_toNat]
 
-theorem placeWords_rc {dec : Bool} {r : UInt8} {at_ : Nat} (ha : at_ < 16384) :
-    placeWords.place (placeWords.word ⟨.rc dec r, at_⟩) = some ⟨.rc dec r, at_⟩ := by
-  have small := r.toNat_lt
-  obtain ⟨a, b, c, d⟩ := unpacked (tag := 3) (f := if dec then 1 else 0) (pc := r.toNat) (by decide) (by split <;> decide)
-    (by omega) ha
-  simp only [placeWords, a, b, c, d, Option.map_some]
-  rw [show r.toNat.toUInt8 = r from UInt8.ofNat_toNat]
-  cases dec <;> rfl
+theorem placeWords_slow {at_ : Nat} (ha : at_ < 16384) : placeWords.place (placeWords.word ⟨.slow, at_⟩) = some ⟨.slow, at_⟩ := by
+  obtain ⟨a, _, _, d⟩ := unpacked (tag := 5) (f := 0) (pc := 0) (by decide) (by decide) (by decide) ha
+  simp only [placeWords, a, d, Option.map_some]
 
-theorem martelCalls_words_distinct {p : Program} (small : p.small = true) {code : Code} (e : martelCalls p = some code) (main : FnId) :
-    placeWords.Distinct p code main := by
+theorem rcOps_quiet (stubs : RtStubs) (dec : Bool) (r : UInt8) : Quiet (rcOps stubs dec r) := by
+  intro op mem
+  cases dec <;> simp [rcOps] at mem <;> rcases mem with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> rfl
+
+theorem ctorOps_quiet (stubs : RtStubs) : Quiet (ctorOps stubs) := by
+  intro op mem
+  simp [ctorOps] at mem
+  rcases mem with rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> rfl
+
+structure Helpers.OneCall (h : Helpers) : Prop where
+  rc : ∀ dec r, Quiet (h.rc dec r)
+  ctor : Quiet h.ctor
+  slow : ∃ n, n < 100 ∧ ∀ i op, h.slow[i]? = some op → op.returns = true → i = n
+
+theorem one_call_when {rc : Bool → UInt8 → List Op} {slow ctor : List Op} (n : Nat) (small : n < 100)
+    (hr : ∀ dec r, Quiet (rc dec r)) (hc : Quiet ctor)
+    (one : (List.range slow.length).all (fun i => !((slow[i]?.map Op.returns).getD false) || i == n) = true) :
+    Helpers.OneCall ⟨rc, slow, ctor⟩ where
+  rc := hr
+  ctor := hc
+  slow := ⟨n, small, fun i op at_ returns => by
+    have here := List.all_eq_true.mp one i (List.mem_range.mpr (List.getElem?_eq_some_iff.mp at_).1)
+    simpa only [at_, Option.map_some, Option.getD_some, returns, Bool.not_true, Bool.false_or, beq_iff_eq] using here⟩
+
+theorem martelHelpers_one_call (rc : Option RtStubs) : (martelHelpers rc).OneCall := by
+  cases rc with
+  | none => exact ⟨fun _ _ => .nil, .nil, 0, by decide, nofun⟩
+  | some stubs => exact one_call_when 9 (by decide) (rcOps_quiet stubs) (ctorOps_quiet stubs) rfl
+
+theorem helpers_share_one_return {code : Code} (one : code.helpers.OneCall) : ∃ n, n < 100 ∧
+    ∀ {main : FnId} {block : Spot} {i : Nat} {op : Op}, (code.ops main block)[i]? = some op → op.returns = true →
+    (block = .slow ∧ i = n) ∨ block = .start ∨ (∃ f, block = .entry f) ∨ ∃ f pc, block = .site f pc := by
+  obtain ⟨n, small, only⟩ := one.slow
+  refine ⟨n, small, fun {main block i op} at_ returns => ?_⟩
+  cases block with
+  | start => exact .inr (.inl rfl)
+  | entry f => exact .inr (.inr (.inl ⟨f, rfl⟩))
+  | site f pc => exact .inr (.inr (.inr ⟨f, pc, rfl⟩))
+  | slow => exact .inl ⟨rfl, only i op at_ returns⟩
+  | rc dec r => exact absurd ((one.rc dec r).below 0 i op at_ returns) (Nat.not_lt_zero _)
+  | ctor => exact absurd (one.ctor.below 0 i op at_ returns) (Nat.not_lt_zero _)
+
+def martelWith (helpers : Option RtStubs → Helpers) (p : Program) : Option Code :=
+  some (assemble p (martelAllocations p) entryOps (siteOps p.rc) helpers)
+
+theorem martelWith_words_distinct {helpers : Option RtStubs → Helpers} {p : Program} (small : p.small = true)
+    (one : (helpers p.rc).OneCall) {code : Code} (e : martelWith helpers p = some code) (main : FnId) :
+    placeWords.Distinct code main := by
   cases e
   simp only [Program.small, Bool.and_eq_true, decide_eq_true_eq] at small
   intro block i op at_ returns
-  cases block with
-  | start =>
-    have : i < 1 := (List.getElem?_eq_some_iff.mp at_).1
+  obtain ⟨n, few, only⟩ := helpers_share_one_return (code := assemble p (martelAllocations p) entryOps (siteOps p.rc) helpers) one
+  rcases only at_ returns with ⟨rfl, rfl⟩ | rfl | ⟨f, rfl⟩ | ⟨f, pc, rfl⟩
+  · exact placeWords_slow (by omega)
+  · have : i < 1 := (List.getElem?_eq_some_iff.mp at_).1
     exact placeWords_start (by omega)
-  | entry f => exact absurd ((entryOps_quiet _ _).below 0 i op at_ returns) (Nat.not_lt_zero _)
-  | rc dec r =>
-    have short : i < 22 := by
-      cases rc : p.rc with
-      | none => simp [Code.ops, rc] at at_
-      | some stubs =>
-        have inside := (List.getElem?_eq_some_iff.mp at_).1
-        simp only [Code.ops, rc, Option.map_some, Option.getD_some] at inside
-        exact Nat.lt_of_lt_of_eq inside (by cases dec <;> rfl)
-    exact placeWords_rc (by omega)
-  | ctor =>
-    cases rc : p.rc with
-    | none => simp [Code.ops, rc] at at_
-    | some stubs =>
-      simp only [Code.ops, rc, Option.map_some, Option.getD_some] at at_
-      exact absurd (Quiet.below (.cons rfl (.cons rfl .nil)) 0 i op at_ returns) (Nat.not_lt_zero _)
-  | site f pc =>
-    simp only [Code.ops, assemble] at at_
+  · exact absurd ((entryOps_quiet _ _).below 0 i op at_ returns) (Nat.not_lt_zero _)
+  · simp only [Code.ops, assemble] at at_
     cases site : siteOps p.rc (p.func f) (arrGetD (martelAllocations p) f.toNat default) pc with
     | none => simp [site] at at_
     | some found =>
@@ -331,5 +359,9 @@ theorem martelCalls_words_distinct {p : Program} (small : p.small = true) {code 
       have same : p.func f = p.funcs[f.toNat] := dite_eq_left known
       rw [same] at inside
       exact placeWords_site (by omega) (by omega) (by omega)
+
+theorem martelCalls_words_distinct {p : Program} (small : p.small = true) {code : Code} (e : martelCalls p = some code) (main : FnId) :
+    placeWords.Distinct code main :=
+  martelWith_words_distinct (helpers := martelHelpers) small (martelHelpers_one_call p.rc) e main
 
 end Martel.Semantics

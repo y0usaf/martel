@@ -22,7 +22,15 @@ inductive Op where
   | ret
   | callRc (unlessTagged dec : Bool) (r : UInt8)
   | callCtor
-  | unpack
+  | skipNull (r : UInt8) (over : Nat)
+  | skipCount (dec : Bool) (r : UInt8) (free last : Nat)
+  | skipThreads (flag : UInt32) (over : Nat)
+  | count (dec : Bool) (r : UInt8)
+  | countLocked (r : UInt8)
+  | jumpSlow
+  | low32 (dst src : UInt8)
+  | shiftRight (r : UInt8) (bits : Nat)
+  | lowByte (dst src : UInt8)
   deriving BEq, DecidableEq, Inhabited, Repr
 
 def Op.returns : Op → Bool
@@ -34,6 +42,7 @@ inductive Spot where
   | entry (f : FnId)
   | site (f : FnId) (pc : Nat)
   | rc (dec : Bool) (r : UInt8)
+  | slow
   | ctor
   deriving BEq, DecidableEq, Inhabited, Repr
 
@@ -42,10 +51,16 @@ structure CodePlace where
   at_ : Nat
   deriving BEq, DecidableEq, Inhabited, Repr
 
+structure Helpers where
+  rc : Bool → UInt8 → List Op
+  slow : List Op
+  ctor : List Op
+
 structure Code where
   allocations : Allocations
   entry : FnId → List Op
   site : FnId → Nat → Option (List Op × Nat)
+  helpers : Helpers
 
 structure ReturnWords where
   word : CodePlace → Word
@@ -65,15 +80,26 @@ def argumentRegisters : List UInt8 := [7, 6, 2, 1, 8, 9]
 def savedAroundRc : List UInt8 := [0, 1, 2, 6, 8, 9, 10, 11]
 
 def rcOps (stubs : RtStubs) (dec : Bool) (r : UInt8) : List Op :=
-  [.push 7, .mov 7 r] ++ savedAroundRc.map .push ++ [.const 6 1, .call (if dec then stubs.dec else stubs.inc)] ++
-    savedAroundRc.reverse.map .pop ++ [.pop 7, .ret]
+  [.skipNull r 3, .skipCount dec r 2 3, .skipThreads stubs.mtBss 2, .count dec r, .ret] ++
+    if dec then [.push 7, .mov 7 r, .jumpSlow] else [.countLocked r, .ret]
 
-def Code.ops (p : Program) (code : Code) (main : FnId) : Spot → List Op
+def slowOps (stubs : RtStubs) : List Op :=
+  savedAroundRc.map .push ++ [.const 6 1, .call stubs.dec] ++ savedAroundRc.reverse.map .pop ++ [.pop 7, .ret]
+
+def ctorOps (stubs : RtStubs) : List Op :=
+  [.low32 2 7, .shiftRight 2 16, .low32 6 7, .shiftRight 6 8, .lowByte 6 6, .lowByte 7 7, .jump stubs.allocCtor]
+
+def martelHelpers : Option RtStubs → Helpers
+  | some stubs => ⟨rcOps stubs, slowOps stubs, ctorOps stubs⟩
+  | none => ⟨fun _ _ => [], [], []⟩
+
+def Code.ops (code : Code) (main : FnId) : Spot → List Op
   | .start => [.call main]
   | .entry f => code.entry f
   | .site f pc => ((code.site f pc).map (·.1)).getD []
-  | .rc dec r => (p.rc.map fun stubs => rcOps stubs dec r).getD []
-  | .ctor => (p.rc.map fun stubs => [.unpack, .jump stubs.allocCtor]).getD []
+  | .rc dec r => code.helpers.rc dec r
+  | .slow => code.helpers.slow
+  | .ctor => code.helpers.ctor
 
 def Memory.whole (m : Memory) : Memory := { m with frames := [(m.stackLow, m.stackHigh)] }
 
@@ -96,6 +122,8 @@ def Mach.setReg (s : Mach) (r : UInt8) (w : Word) : Mach := { s with gpr := vset
 def Mach.sp (s : Mach) : Word := vget s.gpr rsp
 def Mach.go (s : Mach) (block : Spot) (at_ : Nat) : Mach := { s with place := ⟨block, at_⟩ }
 
+def Mach.skip (s : Mach) (n : Nat) : Mach := s.go s.place.block (s.place.at_ + n)
+
 def orBadAddress (o : Option Mach) : Reached Mach :=
   match o with
   | some s => .next s
@@ -109,6 +137,12 @@ def Mach.push (s : Mach) (w : Word) (k : Mach → Reached Mach) : Reached Mach :
     match s.memory.put s.sp 8 w with
     | some memory => k { s with memory }
     | none => .halt (.stuck .badAddress)
+
+def Mach.recount (s : Mach) (r : UInt8) (f : Word → Word) : Reached Mach :=
+  orBadAddress do
+    let c ← s.memory.whole.load (s.reg r) 4
+    let memory ← s.memory.put (s.reg r) 4 (f c)
+    pure { s with memory }
 
 section
 variable (p : Program) (code : Code) (words : ReturnWords) (main : FnId)
@@ -148,11 +182,24 @@ def Mach.exec (s : Mach) (op : Op) : Reached Mach :=
       match words.place w with
       | some ⟨block, at_⟩ => .next (((s.leaving p).setReg 4 (s.sp + 8)).go block at_)
       | none => .halt (.stuck .badFunction)
-  | .callRc _ dec r => s.push back fun s => .next (s.go (.rc dec r) 0)
+  | .callRc unlessTagged dec r =>
+    if unlessTagged && s.reg r &&& 1 != 0 then .next s else s.push back fun s => .next (s.go (.rc dec r) 0)
   | .callCtor => s.push back fun s => .next (s.go .ctor 0)
-  | .unpack =>
-    let w := s.reg 7
-    .next (((s.setReg 2 ((w &&& 0xffffffff) >>> 16)).setReg 6 ((w >>> 8) &&& 0xff)).setReg 7 (w &&& 0xff))
+  | .skipNull r n => .next (if s.reg r == 0 then s.skip n else s)
+  | .skipCount dec r free last =>
+    match s.memory.whole.load (s.reg r) 4 with
+    | some c => .next (if c == 0 then s.skip free else if dec && c == 1 then s.skip last else s)
+    | _ => .halt (.stuck .badAddress)
+  | .skipThreads flag n =>
+    match s.memory.whole.load (p.bssBase + flag.toUInt64) 8 with
+    | some w => .next (if w != 0 then s.skip n else s)
+    | none => .halt (.stuck .badAddress)
+  | .count dec r => s.recount r fun c => if dec then c - 1 else c + 1
+  | .countLocked r => s.recount r (· + 1)
+  | .jumpSlow => .next (s.go .slow 0)
+  | .low32 d r => .next (s.setReg d (s.reg r &&& 0xffffffff))
+  | .shiftRight r n => .next (s.setReg r (s.reg r >>> n.toUInt64))
+  | .lowByte d r => .next (s.setReg d (s.reg r &&& 0xff))
 
 def Code.placement : Placement := ⟨p, code.allocations⟩
 
@@ -206,7 +253,7 @@ def Mach.body (c : Choice) (s : Mach) (f : FnId) (pc : Nat) : Reached Mach :=
   else .halt (.stuck .endOfFunction)
 
 def Mach.step (c : Choice) (s : Mach) : Reached Mach :=
-  match (code.ops p main s.place.block)[s.place.at_]? with
+  match (code.ops main s.place.block)[s.place.at_]? with
   | some op => s.exec p words op
   | none =>
     match s.place.block with
@@ -219,7 +266,7 @@ def Mach.step (c : Choice) (s : Mach) : Reached Mach :=
       match code.site f pc with
       | some (_, next) => .next (s.go (.site f next) 0)
       | none => s.body p code c f pc
-    | .rc .. | .ctor => .halt (.stuck .badFunction)
+    | .rc .. | .slow | .ctor => .halt (.stuck .badFunction)
 
 def Mach.resume (c : Choice) (s : Mach) (request : Request) (reply : Reply) : Reached Mach :=
   match s.place.block with
