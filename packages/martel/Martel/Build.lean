@@ -226,7 +226,8 @@ def computeAllModHashes (dag : ModDag) (leanVersion : String) : Array String := 
     for d in deps do
       let dm := arrGetD dag.mods d default
       depPairs := depPairs.push (dm.name, arrGetD hashes d "")
-    let h := computeModuleHash leanVersion m.pkgName m.name depPairs m.srcBytes
+    let recorded := if m.name == "MartelPins" then MartelPins.text.toUTF8 else ByteArray.empty
+    let h := computeModuleHash leanVersion m.pkgName m.name depPairs (m.srcBytes ++ recorded)
     hashes := arrSet hashes u h
   return hashes
 
