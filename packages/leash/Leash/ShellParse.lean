@@ -1021,6 +1021,11 @@ def scanIdentEnd (st : PSt) : PSt :=
   go (loopFuel st) st
 where
   sized (name : String) : SPart := if name == "@" || name == "*" then .param "#" "" [] else .param name "#len" []
+  sliced (inDq : Bool) (whole : String → List SPart → SPart) (spec : List SPart) : SPart :=
+    let spec := spec.map fun p => match p with | .sq t => .lit (if inDq then t else "'" ++ t ++ "'") | p => p
+    match whole ":sub" spec with
+    | .param name _ (_ :: _) => .substr name spec
+    | p => if spec.isEmpty then .each (whole "" []) ":" [] [] else p
 
 def scanDigitsEnd (st : PSt) : PSt :=
   let rec go : Nat → PSt → PSt
@@ -1369,8 +1374,7 @@ def scanParamBraceF : Nat → Bool → PSt → Except SynErr (SPart × PSt)
     | some c@'-' | some c@'=' | some c@'+' | some c@'?' => orElse (":" ++ String.singleton c) (pAdv s2b 2)
     | _ =>
       let (spec, s3) ← scanBraceExprF f true (fun _ => false) (pAdv s2b 1)
-      let spec := spec.map fun p => match p with | .sq t => .lit (if inDq then t else "'" ++ t ++ "'") | p => p
-      close (if spec.isEmpty then .each (whole "" []) ":" [] [] else if idxOpt.isSome then whole ":sub" spec else .substr name spec) s3
+      close (scanIdentEnd.sliced inDq whole spec) s3
   | some c@'-' | some c@'=' | some c@'+' | some c@'?' => orElse (String.singleton c) (pAdv s2b 1)
   | some c@'%' | some c@'#' | some c@'^' | some c@',' =>
     let op := if pPeekAt s2b 1 == some c then String.ofList [c, c] else String.singleton c

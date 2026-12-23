@@ -256,7 +256,7 @@ def replaceModeChars (mode : Nat) (all : Bool) (pat : List Char) (rep : List Cha
       match ((List.range n).reverse.map (· + 1)).find? (fun k => globMatchChars (folded pat) (folded (v.take k)) ext) with
       | some k => rep (v.take k) ++ v.drop k
       | none =>
-        if globMatchChars (folded pat) [] ext then rep [] ++ v else v
+        if (n != 0 || pat.head? == some '*') && globMatchChars (folded pat) [] ext then rep [] ++ v else v
   else if mode == 2 then
     if pat.isEmpty then v ++ rep []
     else
@@ -265,7 +265,7 @@ def replaceModeChars (mode : Nat) (all : Bool) (pat : List Char) (rep : List Cha
       | some k => v.take k ++ rep (v.drop k)
       | none =>
         if globMatchChars (folded pat) [] ext then v ++ rep [] else v
-  else if v.isEmpty && !pat.isEmpty && globMatchChars (folded pat) [] ext then rep []
+  else if v.isEmpty && pat.head? == some '*' && globMatchChars (folded pat) [] ext then rep []
   else
     replaceChars all pat rep v ext anyCase
 
