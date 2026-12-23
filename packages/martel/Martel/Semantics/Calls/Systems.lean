@@ -78,7 +78,8 @@ variable (align : Nat) (p : Program)
 def lockedCountFull (m : Memory) (inst : Inst) (args : Array Word) : Bool :=
   match p.rc, rcThunkKind p.rc inst with
   | some stubs, some 0 =>
-    m.load (arrGetD args 0 0) 4 == some 0xffffffff && (m.load (p.bssBase + stubs.mtBss.toUInt64) 8).any (· != 0)
+    arrGetD args 0 0 != 0 && arrGetD args 0 0 &&& 1 == 0 && m.load (arrGetD args 0 0) 4 == some 0xffffffff &&
+      (m.load (p.bssBase + stubs.mtBss.toUInt64) 8).any (· != 0)
   | _, _ => false
 
 def enterAligned (c : Choice) (m : Memory) (callee : FnId) (top : Nat) (callers : List (Frame Virtual)) (args : Array Word) :

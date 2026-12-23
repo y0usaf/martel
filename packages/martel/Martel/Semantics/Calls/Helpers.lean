@@ -220,4 +220,15 @@ theorem full_count_helper_differs_from_function :
       endingOf (bentCode entryOps id (fullCount 2) fullCountAllocations) (fullCount 2) helperLaunch = some (.returned (some 1)) := by
   decide +kernel
 
+def taggedNumber : Program := withHelperFunctions #[
+  .leaBss ⟨9⟩ 0, .storeImm .i64 ⟨9⟩ VReg.none 1 0 1, .leaBss ⟨3⟩ 65, .storeImm .u32 ⟨3⟩ VReg.none 1 0 (-1),
+  .call VReg.none .vec 1 0 1, .ret (some (⟨0⟩, .gpr))]
+
+theorem only_an_object_has_a_full_count :
+    (meaning 8 taggedNumber helperLaunch).follow wideChoice 400 ((meaning 8 taggedNumber helperLaunch).start wideChoice) =
+        some (.returned (some 2)) ∧
+      (meaning 8 (fullCount 1) helperLaunch).follow wideChoice 400 ((meaning 8 (fullCount 1) helperLaunch).start wideChoice) =
+        some (.stuck .badOperand) := by
+  decide +kernel
+
 end Martel.Semantics

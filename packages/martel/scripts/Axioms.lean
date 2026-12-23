@@ -58,3 +58,4 @@ import Martel.Semantics.Calls.Helpers
 #print axioms Martel.Semantics.martel_helper_bytes
 #print axioms Martel.Semantics.wrong_helpers_contradict_emission
 #print axioms Martel.Semantics.full_count_helper_differs_from_function
+#print axioms Martel.Semantics.only_an_object_has_a_full_count

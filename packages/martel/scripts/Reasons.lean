@@ -56,7 +56,7 @@ unproven Martel.Semantics.instReprCodePlace.repr | printing Lean derives, for er
 unproven Martel.Semantics.instReprSpot.repr | printing Lean derives, for error messages of the test program
 unproven Martel.Semantics.loadArguments | part of the machine model, not code martel emits: the launch puts main's arguments in registers
 unproven Martel.Semantics.locOf | looks up the register or slot of a value
-unproven Martel.Semantics.lockedCountFull | part of the meaning, not code martel emits: raising a count of 4,294,967,295 while threads may run is undefined, because there the helper and the increment function differ; full_count_helper_differs_from_function shows it
+unproven Martel.Semantics.lockedCountFull | part of the meaning, not code martel emits: raising an object's count of 4,294,967,295 while threads may run is undefined, because there the helper and the increment function differ; full_count_helper_differs_from_function shows it
 unproven Martel.Semantics.machine | part of the machine model, not code martel emits: the whole machine
 unproven Martel.Semantics.martelHelpers | lists what martel should emit; EmittedByMartel says so and is unproven, `martel-semantics calls` compares it with the real bytes: the three kinds of helper, or none
 unproven Martel.Semantics.meaning | part of the meaning a call is compared with: the whole run
