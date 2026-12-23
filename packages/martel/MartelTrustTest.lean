@@ -146,6 +146,17 @@ def unwritableOutput (t : Toy) : IO (Option String) := do
   if left.any (fun e => (e.fileName.splitOn ".tmp").length > 1) then return some "a temporary file was left"
   return none
 
+def ownName (t : Toy) : IO (Option String) := do
+  t.clean
+  let pkg := t.dir / "packages" / "hello"
+  let main := pkg / "Hello" / "Main.lean"
+  IO.FS.writeFile (pkg / "MartelDigest.lean") "def MartelDigest.word : String := \"right\"\n"
+  IO.FS.writeFile main "import MartelDigest\n\ndef main : IO UInt32 := do\n  IO.println MartelDigest.word\n  return 0\n"
+  try right t (← t.build)
+  finally
+    IO.FS.removeFile (pkg / "MartelDigest.lean")
+    IO.FS.writeFile main (program "right")
+
 def otherLean (t : Toy) : IO (Option String) := do
   t.fresh
   let fake := t.dir / "not-a-lean"
@@ -164,7 +175,8 @@ def tests : List (String × (Toy → IO (Option String))) :=
    ("output not runnable", notRunnable),
    ("chmod that lies", lyingChmod),
    ("output that cannot be written", unwritableOutput),
-   ("--lean that is no Lean install", otherLean)]
+   ("--lean that is no Lean install", otherLean),
+   ("a module named like one of martel's", ownName)]
 
 end MartelTrustTest
 

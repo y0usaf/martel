@@ -348,7 +348,8 @@ def runExport (args : List String) : IO UInt32 := do
     if mods.isEmpty || entries.isEmpty || outPath.isEmpty then
       IO.eprintln "usage: martel-ir-export --module <Mod> [--module ...] --entry <Fn> [--entry ...] [--with-inits] -o <out.lir>"
       return 1
-    initSearchPath (← findSysroot) [(← IO.appDir) / ".." / "lib" / "lean"]
+    let given := ((← IO.getEnv "LEAN_PATH").map System.SearchPath.parse).getD []
+    initSearchPath (← findSysroot) (given ++ [(← IO.appDir) / ".." / "lib" / "lean"])
     let imports := mods.map fun m => ({ module := m : Import })
     let env ← importModules imports {}
     let mut inits : Array Name := #[]
