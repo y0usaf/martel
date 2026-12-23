@@ -5181,11 +5181,11 @@ def applyPatOp (expandPart : ReplState → SPart → IO (ReplState × Except Str
 
 mutual
 def expandPartsFlatFuel (fuel : Nat) (s : ReplState) (ps : List SPart)
-    (psRefOpt : Option (IO.Ref (List UInt32)) := none) (quoted : Bool := false) :
+    (psRefOpt : Option (IO.Ref (List UInt32)) := none) (quoted assigns : Bool := false) :
     IO (ReplState × Except String String) :=
   match fuel with
   | 0 => do pure (← limitHit s, .error "")
-  | f + 1 => expandPartsFlatM (fun st p => expandPartFlatFuel f st p psRefOpt quoted) s "" ps
+  | f + 1 => expandPartsFlatM (fun st p => expandPartFlatFuel f st p psRefOpt quoted assigns) s "" ps
 
 def expandCondPatFuel (fuel : Nat) (s : ReplState) (w : SWord) (esc : String → String)
     (psRefOpt : Option (IO.Ref (List UInt32)) := none) :
@@ -5292,7 +5292,7 @@ def evalCondExprFuel (fuel : Nat) (s : ReplState) (e : CondExpr)
           | .ok (s4, ri) => pure (s4, .ok ((intTestOp op li ri).getD false))
 
 def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
-    (psRefOpt : Option (IO.Ref (List UInt32)) := none) (quoted : Bool := false) :
+    (psRefOpt : Option (IO.Ref (List UInt32)) := none) (quoted assigns : Bool := false) :
     IO (ReplState × Except String String) :=
   match fuel with
   | 0 => do pure (← limitHit s, .error "")
@@ -5302,7 +5302,7 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
     let choose := fun (s : ReplState) (name : String) (key : Option String) (op : String) (arg : List SPart) (valOpt : Option String) (missing : Bool) =>
       let v := valOpt.getD ""
       let useVal := !missing
-      let expArg := expandPartsFlatFuel f s arg psRefOpt quoted
+      let expArg := expandPartsFlatFuel f s arg psRefOpt quoted assigns
       match op with
       | ":-" | "-" => if useVal then pure (s, .ok v) else expArg
       | ":=" | "=" | ":?" | "?" => if useVal then pure (s, .ok v) else do assignTarget.instead name key op (← expArg)
@@ -5342,7 +5342,7 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
       let s := if s.x.place.on && (name == "RANDOM" || name == "SRANDOM") then getSpecialParam.roll s else s
       let s ← if s.x.shared && name == "BASHPID" then ownProcess s else pure s
       let valOpt := if s.posArgs.isEmpty && (name == "@" || name == "*") then none else lookupParamVal s name
-      let missing := if op == ":=" && (name == "@" || name == "*") && !quoted then valOpt.isNone else !paramUseVal op valOpt
+      let missing := if (op == ":=" || (assigns && !(name == "*" && getShellVar s "IFS" == some ""))) && (name == "@" || name == "*") && !quoted then valOpt.isNone else !paramUseVal op valOpt
       if s.nounset && valOpt.isNone && !isNounsetExempt name && !opAllowsUnset op then
         pure (s, .error s!"\x01{name}: unbound variable")
       else
@@ -5367,7 +5367,7 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
               | .ok (s3, vs) => pure (s3, .ok (String.intercalate (if quoted && idxStr == "@" then apart s3 else joinSep) vs))
           | _ =>
             let valOpt := if elems.isEmpty then none else some (String.intercalate joinSep elems)
-            let missing := if (op == ":=" || op == ":?") && !quoted then valOpt.isNone else !paramUseVal op valOpt
+            let missing := if (op == ":=" || op == ":?" || assigns) && !quoted then valOpt.isNone else !paramUseVal op valOpt
             choose s1 name (some idxStr) op arg valOpt missing
         else
           let er : Except Failed (ReplState × Option String) :=
@@ -5443,14 +5443,14 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
       let (s, r) ← assignTarget.follow (fun ask => expandPartFlatFuel f s ask psRefOpt) s p
       match r with
       | .error e => pure (s, .error e)
-      | .ok q => expandPartFlatFuel f s q psRefOpt quoted
+      | .ok q => expandPartFlatFuel f s q psRefOpt quoted assigns
 
 def expandWordToStrFuel (fuel : Nat) (s : ReplState) (w : SWord)
-    (psRefOpt : Option (IO.Ref (List UInt32)) := none) :
+    (psRefOpt : Option (IO.Ref (List UInt32)) := none) (assigns : Bool := false) :
     IO (ReplState × Except String String) :=
   match fuel with
   | 0 => do pure (← limitHit s, .error "")
-  | f + 1 => expandPartsFlatFuel f s w psRefOpt
+  | f + 1 => expandPartsFlatFuel f s w psRefOpt false assigns
 
 def expandWordFieldsFuel (fuel : Nat) (s : ReplState) (mode : WordMode) (w : SWord) (start : WordFields)
     (psRefOpt : Option (IO.Ref (List UInt32)) := none) :
@@ -5648,7 +5648,7 @@ def expandWordsFuel (fuel : Nat) (s : ReplState) (ws : List SWord)
       let (cur, r) ← match w, declared w with
         | [.lit t], _ => pure (st, .ok (if t.isEmpty then {} else { cur := [(t, false)], edge := .inside }))
         | _, some (name, value) => do
-          let (cur, r) ← expandPartsFlatFuel f st value psRefOpt
+          let (cur, r) ← expandPartsFlatFuel f st value psRefOpt false true
           pure (cur, r.map fun v => { cur := [(if name.isEmpty then v else name ++ "=" ++ v, true)], edge := .inside })
         | _, none => expandWordFieldsFuel f st .plain w {} psRefOpt
       match r with
@@ -5719,7 +5719,7 @@ def applyRedirsFuel (fuel : Nat) (s : ReplState) (redirs : List SRedir)
   match fuel with
   | 0 => do pure (← limitHit s, .error "")
   | f + 1 =>
-    applyRedirsLoop (fun st w => expandWordToStrFuel f st w psRefOpt) (fun st w => expandWordsFuel f st [w] psRefOpt) (expandHeredocBodyFuel f) saved s redirs
+    applyRedirsLoop (fun st w => expandWordToStrFuel f st w psRefOpt true) (fun st w => expandWordsFuel f st [w] psRefOpt) (expandHeredocBodyFuel f) saved s redirs
 
 def callFunctionFuel (fuel : Nat) (s : ReplState) (name bodySrc : String) (args : List String)
     (stdinOpt : Option String) : IO (ReplState × EvalResult) :=
@@ -6503,7 +6503,7 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
                   let mut traceStr := ""
                   let mut assignErr : Option String := none
                   for (k, vw) in assigns do
-                    let (cur1, vr) ← expandWordToStrFuel f cur vw (some psRef)
+                    let (cur1, vr) ← expandWordToStrFuel f cur vw (some psRef) true
                     cur := cur1
                     match vr with
                     | .error e =>
@@ -6537,7 +6537,7 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
                     for (k, _) in locked do
                       writeErr (encode s!"{(Leash.ShellParse.appendName k).getD k}: readonly variable\n")
                     let usable := if locked.isEmpty then assigns else assigns.filter (!prefixReadonly sArg ·.1)
-                    let (cur, er) ← evalCmdEnvM (fun st w => expandWordToStrFuel f st w (some psRef)) sArg sArg.env usable
+                    let (cur, er) ← evalCmdEnvM (fun st w => expandWordToStrFuel f st w (some psRef) true) sArg sArg.env usable
                     match er with
                     | .error e => pure (fault cur e)
                     | .ok cmdEnv =>
@@ -6748,7 +6748,7 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
             | .error e => pure (fault s1 e)
             | .ok idxStr =>
               if let some m := getAssocArr s1 name then
-                let (s3, vr) ← withProcSubs fun psRef => expandWordToStrFuel f s1 valW (some psRef)
+                let (s3, vr) ← withProcSubs fun psRef => expandWordToStrFuel f s1 valW (some psRef) true
                 match vr with
                 | .error e => return (fault s3 e)
                 | .ok val =>
@@ -6758,7 +6758,7 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
               match evalArithInt s1 idxStr with
               | .error (s2, e) => pure (fault s2 (tagSubscript e))
               | .ok (s2, idx) =>
-                let (s3, vr) ← withProcSubs fun psRef => expandWordToStrFuel f s2 valW (some psRef)
+                let (s3, vr) ← withProcSubs fun psRef => expandWordToStrFuel f s2 valW (some psRef) true
                 match vr with
                 | .error e => pure (fault s3 e)
                 | .ok val =>
