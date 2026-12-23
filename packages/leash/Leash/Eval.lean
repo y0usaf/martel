@@ -977,7 +977,7 @@ def getSpecialParam (s : ReplState) (name : String) : Option String :=
     let sep := match ifs.toList with | c :: _ => String.singleton c | [] => ""
     some (String.intercalate sep s.posArgs)
   | "$" => some (toString s.pid)
-  | "BASHPID" => some (toString (if s.x.jobPid == 0 then s.pid else s.x.jobPid))
+  | "BASHPID" => if s.x.place.plain.contains name then getShellVar s name else some (toString (if s.x.jobPid == 0 then s.pid else s.x.jobPid))
   | "PPID" => some (toString s.ppid)
   | "0" => some ((lookupAssoc "BASH_ARGV0" s.vars).getD s.x.place.arg0)
   | "-" => some (optFlagsStr s)
@@ -1004,6 +1004,7 @@ def getSpecialParam (s : ReplState) (name : String) : Option String :=
           | none =>
             let p := s.x.place
             let live := fun (v : String) => if p.on then some v else none
+            if p.plain.contains name then none else
             match name with
             | "LINENO" => live (toString p.line)
             | "SECONDS" => live (toString ((p.now - p.started) / 1000000000))
@@ -1036,7 +1037,7 @@ where
     { s with x.place.seed := (if t < 0 then t + 2147483647 else t).toNat % 4294967296 }
   face (seed : Nat) : Nat := ((seed >>> 16) ^^^ (seed &&& 65535)) &&& 32767
   rolled (s : ReplState) (raw : String) : ReplState × String :=
-    if !s.x.place.on || !containsSubstr raw "RANDOM" || (lookupAssoc "RANDOM" s.vars).isSome then (s, raw)
+    if !s.x.place.on || !containsSubstr raw "RANDOM" || (lookupAssoc "RANDOM" s.vars).isSome || s.x.place.plain.contains "RANDOM" then (s, raw)
     else
       let go := raw.toList.foldl (fun (acc : ReplState × List Char × List Char) c =>
         let (st, out, word) := acc
@@ -1055,14 +1056,14 @@ where
 def arrive (s : ReplState) (line : Nat) (text : String) (now : Int) :
     { r : ReplState // r.x.place.line = line ∧ r.x.place.on = true ∧ r.lastExit = s.lastExit } :=
   let p := s.x.place
-  let given := fun (name : String) => (lookupAssoc name s.vars).map (fun v => (v.trimAscii.toString.toInt?).getD 0)
+  let owned := ["LINENO", "SECONDS", "RANDOM"].filter (!p.plain.contains ·)
+  let given := fun (name : String) => (if owned.contains name then lookupAssoc name s.vars else none).map (fun v => (v.trimAscii.toString.toInt?).getD 0)
   let started := match given "SECONDS" with
     | some v => now - v * 1000000000
     | none => p.started
   let seed := match given "RANDOM" with
     | some v => (v % 4294967296).toNat
     | none => if p.reseed then ((now / 1000).toNat + s.pid * 7919 + p.seed * 31) % 4294967296 else p.seed
-  let owned := ["LINENO", "SECONDS", "RANDOM"]
   ⟨{ s with
       vars := if s.vars.any (owned.contains ·.1) then s.vars.filter (!owned.contains ·.1) else s.vars
       x.place := { p with
@@ -3003,25 +3004,26 @@ def redirKeep (saved : IO.Ref (List (UInt32 × Option UInt32))) : IO Unit := do
   for (_, copy) in entries do
     if let some c := copy then closeFd c
 
-def redirInstall (saved : IO.Ref (List (UInt32 × Option UInt32))) (source : UInt32) (targets : List UInt32) : IO Unit := do
+def redirInstall (source : UInt32) (targets : List UInt32) : IO Unit := do
   for fd in targets do
-    redirSave saved fd
     let _ ← Posix.dup2 source fd
   closeFd source
 
-def redirOpen (saved : IO.Ref (List (UInt32 × Option UInt32))) (s : ReplState) (target : String)
+def redirOpen (saved : IO.Ref (List (UInt32 × Option UInt32))) (named : Bool) (s : ReplState) (target : String)
     (how : Option IO.FS.Mode) (permissions : Nat) (targets : List UInt32) : IO (Except String Unit) := do
   let resolved ← if how matches some .read then resolveSandboxPath s target else resolveWritePath s target
   match resolved with
   | .error e => pure (.error e)
   | .ok full =>
     try
+      if !named then
+        for fd in targets do redirSave saved fd
       let source ← match how with
         | some mode => do
           if mode matches .readWrite then openRaw full 0o2000102 0o666 else openHigh full mode
         | none => do
           openRaw full 0o2000001 (USize.ofNat permissions)
-      redirInstall saved source targets
+      redirInstall source targets
       pure (.ok ())
     catch e =>
       pure (.error s!"{target}: {ioErrorText e}")
@@ -3036,85 +3038,261 @@ where
         | _ => .permissionDenied none 13 "permission denied")
     moveHigh fd.toUInt32
 
+def sameVars (old s : ReplState) : ReplState :=
+  { s with vars := old.vars, env := old.env, arrays := old.arrays, x.assocs := old.x.assocs, lastBgPid := old.lastBgPid }
+
+theorem sameVars_reads (old s : ReplState) (k : String) (h : s.x.namerefs = old.x.namerefs) :
+    getShellVar (sameVars old s) k = getShellVar old k ∧ (sameVars old s).lastExit = s.lastExit := by
+  simp [getShellVar, getShellVarRaw, refName, sameVars, h]
+
+def fileUse : SRedirOp → Option (Bool × FileRules.Op)
+  | .outT => some (false, .replace)
+  | .outForce => some (false, .force)
+  | .outA => some (false, .append)
+  | .bothT => some (true, .replace)
+  | .bothA => some (true, .append)
+  | _ => none
+
+theorem fileUse_some (op : SRedirOp) : (fileUse op).isSome = true ↔ op = .outT ∨ op = .outForce ∨ op = .outA ∨ op = .bothT ∨ op = .bothA := by
+  cases op <;> simp [fileUse]
+
+def nameOf : Option SPart → Option String
+  | some (.param n _ _) | some (.arrElem n _ _ _) => some n
+  | _ => none
+
+theorem nameOf_some (p : Option SPart) (n : String) :
+    nameOf p = some n ↔ (∃ op args, p = some (.param n op args)) ∨ ∃ i op args, p = some (.arrElem n i op args) := by
+  unfold nameOf
+  split <;> simp_all
+
+def ambiguousText (r : SRedir) (words : List String) : String :=
+  let shown := match nameOf r.into, r.target with
+    | some name, _ => name
+    | _, [.param name "" _] => "$" ++ name
+    | _, [.lit text] => text
+    | _, _ => String.intercalate " " words
+  shown ++ ": ambiguous redirect"
+
+theorem ambiguousText_named (r : SRedir) (words : List String) (n : String) (h : nameOf r.into = some n) :
+    ambiguousText r words = n ++ ": ambiguous redirect" := by
+  simp [ambiguousText, h]
+
+inductive CopyUse where
+  | shut
+  | copy (n : Nat)
+  | file (path : String)
+  | refuse
+  | nothing
+
+def copyUse (move mayOpen : Bool) : List String → CopyUse
+  | [w] =>
+    if w == "-" then .shut
+    else if w.isEmpty then .nothing
+    else if w.all Char.isDigit then .copy (w.toNat?.getD 0)
+    else if mayOpen && !move then .file w else .refuse
+  | _ => if move then .shut else .refuse
+
+theorem copyUse_file (move mayOpen : Bool) (words : List String) (p : String) :
+    copyUse move mayOpen words = .file p ↔
+      words = [p] ∧ mayOpen = true ∧ move = false ∧ p ≠ "-" ∧ p.isEmpty = false ∧ p.all Char.isDigit = false := by
+  unfold copyUse
+  split
+  · split
+    · simp_all
+    · split
+      · simp_all
+      · split
+        · simp_all
+        · split <;> simp_all; intro h; simp_all
+  · rename_i h
+    split <;> simp <;> intro e <;> exact absurd e (h p)
+
+def streamAt (fd : Nat) : Option {s : FileRules.Stream // fd = if s = .out then 1 else 2} :=
+  if h : fd = 1 then some ⟨.out, by simp [h]⟩ else if h : fd = 2 then some ⟨.err, by simp [h]⟩ else none
+
+def closingFd (text : String) : Option {n : Nat // n ≤ 0x7fffffff} :=
+  let text := text.trimAscii.toString
+  let digits := if text.startsWith "+" then (text.drop 1).toString else text
+  if digits.all Char.isDigit then digits.toNat?.bind fun n => if h : n ≤ 0x7fffffff then some ⟨n, h⟩ else none else none
+
+@[inline] def aimAt (land : ReplState → SPart → String → IO (ReplState × Except String Unit)) (stay : Bool)
+    (saved : IO.Ref (List (UInt32 × Option UInt32))) (undo : IO.Ref (Option (ReplState × UInt32 × Option String))) (r : SRedir) (st : ReplState)
+    (go : ReplState → SRedir → IO (ReplState × FileRules.Item String SRedir)) : IO (ReplState × FileRules.Item String SRedir) := do
+  let some p := r.into | go st r
+  let name := (nameOf r.into).getD ""
+  if isReadonly st (refName st name) then return (st, .settled (.error (name ++ ": readonly variable")))
+  let n ← moveHigh (← memfd)
+  let (st', landed) ← land st p (toString n)
+  let late := match landed with
+    | .ok () => none
+    | .error e => some e
+  undo.set (some (st, n, late))
+  if !stay && late.isNone then saved.modify ((n, none) :: ·)
+  let (after, item) ← go st' { r with fd := n.toNat }
+  match late, item with
+  | some e, .settled (.ok ()) => pure (after, .settled (.error e))
+  | _, _ => pure (after, item)
+
+theorem aimAt_plain land stay saved undo (r : SRedir) (st : ReplState) go (h : r.into = none) :
+    aimAt land stay saved undo r st go = go st r := by
+  simp [aimAt, h]
+
+theorem aimAt_readonly land stay saved undo (r : SRedir) (st : ReplState) go (n : String) (h : nameOf r.into = some n)
+    (locked : isReadonly st (refName st n) = true) :
+    aimAt land stay saved undo r st go = pure (st, .settled (.error (n ++ ": readonly variable"))) := by
+  cases hp : r.into with
+  | none => simp [hp, nameOf] at h
+  | some p => rw [hp] at h; simp [aimAt, hp, h, locked]
+
+def closeTarget (expandWord : ReplState → SWord → IO (ReplState × Except String String)) (st : ReplState) (r : SRedir) :
+    IO (ReplState × Option Nat) := do
+  let some p := r.into | return (st, some r.fd)
+  let (st, found) ← expandWord st [match p with | .param n _ _ => .param n "-" [] | .arrElem n i _ _ => .arrElem n i "-" [] | p => p]
+  let whole := match p with | .arrElem n [.lit i] _ _ => (i == "@" || i == "*") && !isAssocName st n | _ => false
+  pure (st, if whole then none else (closingFd (found.toOption.getD "")).map (·.1))
+
+theorem closeTarget_plain expandWord (st : ReplState) (r : SRedir) (h : r.into = none) :
+    closeTarget expandWord st r = pure (st, some r.fd) := by
+  simp [closeTarget, h]
+
+@[inline] def suppliedText (expandWord : ReplState → SWord → IO (ReplState × Except String String))
+    (expandHd : ReplState → String → IO (ReplState × String)) (st : ReplState) (r : SRedir) : IO (ReplState × Except String String) := do
+  let .heredoc _ body expand := r.op | do
+    let (st, found) ← expandWord st r.target
+    match found with
+    | .ok text => return (st, .ok (text ++ "\n"))
+    | .error e => return (st, .error (tagExpansion e))
+  if !expand then return (st, .ok body)
+  let (st, text) ← expandHd st body
+  if st.x.abort.isSome then return (st, .error "")
+  if !st.x.bodyFault.isEmpty then return ({ st with x.bodyFault := "" }, .error st.x.bodyFault)
+  return (st, .ok text)
+
+theorem suppliedText_quoted expandWord expandHd (st : ReplState) (r : SRedir) delim (body : String) (h : r.op = .heredoc delim body false) :
+    suppliedText expandWord expandHd st r = pure (st, .ok body) := by
+  simp [suppliedText, h]
+
+def lateResult (opened : Except String Unit) : Option (ReplState × UInt32 × Option String) → Except String Unit
+  | some (_, _, some e) => opened.bind fun _ => .error e
+  | _ => opened
+
+theorem lateResult_ok (opened : Except String Unit) (late : Option (ReplState × UInt32 × Option String)) :
+    lateResult opened late = .ok () ↔ opened = .ok () ∧ ∀ st n e, late ≠ some (st, n, some e) := by
+  unfold lateResult
+  split
+  · cases opened <;> simp [Except.bind]
+  · rename_i no
+    exact ⟨fun h => ⟨h, fun st n e eq => no st n e eq⟩, And.left⟩
+
+def supplyAt (saved : IO.Ref (List (UInt32 × Option UInt32))) (text : String) (st : ReplState) (r : SRedir) :
+    IO (ReplState × FileRules.Item String SRedir) := do
+  try
+    if r.into.isNone then redirSave saved (UInt32.ofNat r.fd)
+    redirInstall (← dataFd (encode text)) [UInt32.ofNat r.fd]
+    pure (st, .settled (.ok ()))
+  catch e =>
+    if (leftCode e).isSome then throw e
+    pure (st, .settled (.error s!"here-document: {e}"))
+
+theorem supplyAt_named (saved other : IO.Ref (List (UInt32 × Option UInt32))) (text : String) (st : ReplState) (r : SRedir)
+    (h : r.into.isSome = true) : supplyAt saved text st r = supplyAt other text st r := by
+  cases hp : r.into with
+  | none => simp [hp] at h
+  | some p => simp [supplyAt, hp]
+
 def applyRedirsLoop
     (expandWord : ReplState → SWord → IO (ReplState × Except String String))
     (expandFields : ReplState → SWord → IO (ReplState × Except String (List String)))
     (expandHd : ReplState → String → IO (ReplState × String))
+    (land : ReplState → SPart → String → IO (ReplState × Except String Unit)) (stay : Bool)
     (saved : IO.Ref (List (UInt32 × Option UInt32)))
     (s : ReplState) (redirs : List SRedir) : IO (ReplState × Except String Unit) := do
   if redirs.isEmpty then return (s, .ok ())
-  let ambiguous := fun (r : SRedir) (words : List String) =>
-    let shown := match r.target with
-      | [.param name "" _] => "$" ++ name
-      | [.lit text] => text
-      | _ => String.intercalate " " words
-    s!"{shown}: ambiguous redirect"
-  let duplicate := fun (saved : IO.Ref (List (UInt32 × Option UInt32))) (to n : UInt32) => do
-    if !(← isOpen n) then pure (if to == n then .ok () else .error s!"{n}: Bad file descriptor")
+  let badFd := fun (n : Nat) => s!"{n}: Bad file descriptor"
+  let duplicate := fun (named : Bool) (to n : UInt32) => do
+    if to == n then pure (.ok ())
+    else if !(← isOpen n) then pure (.error (badFd n.toNat))
     else
-      redirSave saved to
+      if !named then redirSave saved to
       let _ ← Posix.dup2 n to
       pure (.ok ())
-  FileRules.openAll {
+  let undo ← IO.mkRef (none : Option (ReplState × UInt32 × Option String))
+  let opening := FileRules.openAll {
     look := fun p => do
       match ← resolveWritePath s p with
       | .error _ => pure .missing
       | .ok full => try pure (if (← System.FilePath.metadata full).type matches .file then .regular else .other) catch _ => pure .missing
     opens := fun r o =>
-      redirOpen saved s o.1.path (FileRules.modeFor o.1) o.1.mode (match o.1.which, r.fd with | .both, _ => [1, 2] | _, 1 => [1] | _, 2 => [2] | _, fd => [UInt32.ofNat fd])
+      if r.into.isNone then redirOpen saved false s o.1.path (FileRules.modeFor o.1) o.1.mode (if o.1.which = .both then [1, 2] else [UInt32.ofNat r.fd])
+      else do
+        let done ← redirOpen saved true s o.1.path (FileRules.modeFor o.1) o.1.mode (if o.1.which = .both then [1, 2] else [UInt32.ofNat r.fd])
+        return lateResult done (← undo.get)
     again := fun r w => do
       let fd := match w with | .both => 1 | _ => UInt32.ofNat r.fd
       try pure (if (← System.FilePath.metadata (fdPath fd)).type matches .file then .regular else .other) catch _ => pure .regular
-    join := fun a b => duplicate saved (match a with | .out => 1 | .err => 2) (match b with | .out => 1 | .err => 2)
+    join := fun a b => duplicate false (match a with | .out => 1 | .err => 2) (match b with | .out => 1 | .err => 2)
     why := fun r file => fun
       | some p => s!"{p}: cannot overwrite existing file"
-      | none => ambiguous r file.words } s.x.noclobber (fun (cur : ReplState) (r : SRedir) => do
-    let fd := UInt32.ofNat r.fd
-    let supply := fun (st : ReplState) (text : String) => do
-      try
-        redirInstall saved (← dataFd (encode text)) [fd]
-        pure (st, .settled (.ok ()))
-      catch e =>
-        if (leftCode e).isSome then throw e
-        pure (st, .settled (.error s!"here-document: {e}"))
-    let how : Except IO.FS.Mode (Bool × FileRules.Op) ← match r.op with
-      | .heredoc _ body expand =>
-        if !expand then return ← supply cur body
-        let (cur', expanded) ← expandHd cur body
-        if cur'.x.abort.isSome then return (cur', .settled (.error ""))
-        if !cur'.x.bodyFault.isEmpty then return ({ cur' with x.bodyFault := "" }, .settled (.error cur'.x.bodyFault))
-        return ← supply cur' expanded
-      | .herestr =>
-        let (cur', tr) ← expandWord cur r.target
-        match tr with
-        | .error e => return (cur', .settled (.error (tagExpansion e)))
-        | .ok txt => return ← supply cur' (txt ++ "\n")
-      | .closeFd =>
-        redirSave saved fd
-        closeFd fd
-        return (cur, .settled (.ok ()))
-      | .dupOut n | .dupIn n =>
-        match r.fd, n with
-        | 1, 1 => return (cur, .step (.join .out .out) r)
-        | 1, 2 => return (cur, .step (.join .out .err) r)
-        | 2, 1 => return (cur, .step (.join .err .out) r)
-        | 2, 2 => return (cur, .step (.join .err .err) r)
-        | _, _ => return (cur, .settled (← duplicate saved fd (UInt32.ofNat n)))
-      | .inp => pure (.error .read)
-      | .inout => pure (.error .readWrite)
-      | .outT => pure (.ok (false, .replace))
-      | .outForce => pure (.ok (false, .force))
-      | .outA => pure (.ok (false, .append))
-      | .bothT => pure (.ok (true, .replace))
-      | .bothA => pure (.ok (true, .append))
-    let (cur', tr) ← expandFields cur r.target
-    match tr with
-    | .error e => pure (cur', .settled (.error (tagExpansion e)))
-    | .ok words =>
-      match how, words with
-      | .error mode, [path] => pure (cur', .settled (← redirOpen saved cur' path (some mode) 0 [fd]))
-      | .error _, _ => pure (cur', .settled (.error (ambiguous r words)))
-      | .ok (both, op), _ => pure (cur', .step (.file ⟨if both then .both else if r.fd == 2 then .err else .out, op, words⟩) r)) s redirs
+      | none => ambiguousText r file.words } s.x.noclobber (fun (cur : ReplState) (r : SRedir) => do
+    undo.set none
+    if let (none, [.lit "1"], .dupOut 1) := (r.into, r.target, r.op) then
+      if r.fd == 2 then return (cur, .step (.join .err .out) r)
+    if r.into.isNone then
+      if let some (both, op) := fileUse r.op then
+        let (cur', tr) ← expandFields cur r.target
+        return match tr with
+          | .error e => (cur', .settled (.error (tagExpansion e)))
+          | .ok words => (cur', .step (.file ⟨if both then .both else if r.fd == 2 then .err else .out, op, words⟩) r)
+    let aim := aimAt land stay saved undo r
+    let supply := fun (st : ReplState) (text : String) =>
+      if r.into.isNone then supplyAt saved text st r else aim st (supplyAt saved text)
+    let shut := fun (st : ReplState) => do
+      let (st, known) ← closeTarget expandWord st r
+      let some n := known | return (st, .settled (.error (ambiguousText r [])))
+      redirSave saved (UInt32.ofNat n)
+      closeFd (UInt32.ofNat n)
+      pure (st, .settled (.ok ()))
+    let copy := fun (st : ReplState) (n : Nat) (move : Bool) => do
+      if let (true, false, some ⟨a, _⟩, some ⟨b, _⟩) := (r.into.isNone, move, streamAt r.fd, streamAt n) then return (st, .step (.join a b) r)
+      if n > 0x7fffffff then return (st, .settled (.error (badFd n)))
+      if r.into.isSome && !(← isOpen (UInt32.ofNat n)) then return (st, .settled (.error (badFd n)))
+      aim st fun st r => do
+        let done ← duplicate r.into.isSome (UInt32.ofNat r.fd) (UInt32.ofNat n)
+        if move && r.fd != n && done matches .ok () && (r.into.isNone || ((← undo.get).bind (·.2.2)).isNone) then
+          redirSave saved (UInt32.ofNat n)
+          closeFd (UInt32.ofNat n)
+        pure (st, .settled done)
+    match r.op with
+    | .heredoc .. | .herestr =>
+      let (cur', tr) ← suppliedText expandWord expandHd cur r
+      match tr with
+      | .error e => pure (cur', .settled (.error e))
+      | .ok text => supply cur' text
+    | .closeFd => shut cur
+    | .dupOut n | .dupIn n => copy cur n false
+    | op =>
+      let (cur', tr) ← expandFields cur r.target
+      match tr, op with
+      | .error e, _ => pure (cur', .settled (.error (tagExpansion e)))
+      | .ok words, .dup out move =>
+        match copyUse move (out && r.fd == 1 && r.into.isNone) words with
+        | .shut => shut cur'
+        | .copy n => copy cur' n move
+        | .file path => pure (cur', .step (.file ⟨.both, .replace, [path]⟩) r)
+        | .refuse => pure (cur', .settled (.error (ambiguousText r words)))
+        | .nothing => pure (cur', .settled (.error ": Bad file descriptor"))
+      | .ok words, op =>
+        match fileUse op, words with
+        | none, [path] => aim cur' fun st r => do pure (st, .settled (← redirOpen saved r.into.isSome cur' path (some (if op matches .inout then .readWrite else .read)) 0 [UInt32.ofNat r.fd]))
+        | some (both, op), [_] => aim cur' fun st r => pure (st, .step (.file ⟨if both then .both else if r.fd == 2 then .err else .out, op, words⟩) r)
+        | _, _ => pure (cur', .settled (.error (ambiguousText r words)))) s redirs
+  let (st, done) ← opening
+  let .error e := done | return (st, done)
+  writeErr (encode (errRes e).stderr)
+  let quiet : Except String Unit := .error (if tagged e then (e.take 1).toString else "")
+  let some (old, n, _) ← undo.get | pure (st, quiet)
+  closeFd n
+  pure (old, quiet)
 
 def emitRes (r : ReplState × EvalResult) (argv : List String := []) : IO (ReplState × EvalResult) := do
   if r.2.stdout.isEmpty && r.2.stderr.isEmpty && r.2.mixed.isEmpty then return r
@@ -3137,8 +3315,23 @@ def stageStdin (s : ReplState) (piped : Bool) : SCmd → Nat
   | .simple _ _ _ | .at _ _ (.simple _ _ _) => s.x.jobStdin
   | _ => if piped then 2 else s.x.jobStdin
 
+def steadyPart : SPart → Bool
+  | .lit _ | .sq _ => true
+  | .param _ op _ => op.isEmpty
+  | .dq ps => ps.attach.all fun ⟨p, _⟩ => steadyPart p
+  | _ => false
+
+def steady (s : ReplState) (r : SRedir) : Bool :=
+  r.into.isNone && match r.target with
+    | [] | [.lit _] => true
+    | [.param _ op _] | [.dq [.param _ op _]] => op.isEmpty && s.x.namerefs.isEmpty
+    | ps => s.x.namerefs.isEmpty && ps.all steadyPart
+
+theorem steady_named (s : ReplState) (r : SRedir) (h : r.into.isSome = true) : steady s r = false := by
+  cases hp : r.into <;> simp_all [steady]
+
 def readsStdin (rs : List SRedir) : Bool :=
-  rs.any (fun r => r.fd == 0 && match r.op with | .outT | .outForce | .outA | .bothT | .bothA => false | _ => true)
+  rs.any (fun r => r.fd == 0 && r.into.isNone && (fileUse r.op).isNone)
 
 def keptTraps (s : ReplState) : List (String × String) :=
   s.traps.filter (fun (k, cmd) => cmd.isEmpty || (k == "ERR" && s.x.errtrace) || (k == "DEBUG" && s.x.functrace))
@@ -5304,15 +5497,19 @@ def applyPatOp (expandPart : ReplState → SPart → IO (ReplState × Except Str
       cur := cur'
       shown := text :: shown
     return (cur, .ok (finish shown.reverse))
+  let locale := (["LC_ALL", "LC_CTYPE", "LANG"].findSome? fun k => (getShellVar s k).filter (!·.isEmpty)).getD ""
+  let wide := ["utf-8", "utf8"].any (containsSubstr (toLowerStr locale))
+  let shift := fun (up : Bool) (c : Char) => if wide || c.toNat < 0x80 then shiftCase up c else c
+  let cased := fun (op pat v : String) => Leash.ShellGlob.caseModStr op v pat shift
   let done : Except String (List String) := match if op.startsWith "@" then op else (op.take 1).toString with
     | "%" => .ok (items.map fun v => String.ofList (Leash.ShellGlob.trimSuffixChars (op == "%%") pat.toList v.toList s.x.extglob))
     | "#" => .ok (items.map fun v => String.ofList (Leash.ShellGlob.trimPrefixChars (op == "##") pat.toList v.toList s.x.extglob))
     | "/" => .ok (items.map fun v => String.ofList (Leash.ShellGlob.replaceModeChars
         (if op == "/#" then 1 else if op == "/%" then 2 else 0) (op == "//") pat.toList (fill rep.toList) v.toList s.x.extglob s.x.nocasematch))
-    | "^" | "," => .ok (if pat.isEmpty && patPs.any (· matches .dq _ | .sq _) then items else items.map (Leash.ShellGlob.caseModStr op · pat))
-    | "@U" => .ok (items.map (Leash.ShellGlob.caseModStr "^^" ·))
-    | "@L" => .ok (items.map (Leash.ShellGlob.caseModStr ",," ·))
-    | "@u" => .ok (items.map (Leash.ShellGlob.caseModStr "^" ·))
+    | "^" | "," => .ok (if pat.isEmpty && patPs.any (· matches .dq _ | .sq _) then items else items.map (cased op pat))
+    | "@U" => .ok (items.map (cased "^^" ""))
+    | "@L" => .ok (items.map (cased ",," ""))
+    | "@u" => .ok (items.map (cased "^" ""))
     | "@Q" => .ok (items.map quote)
     | "@E" => .ok (items.map Leash.ShellParse.decodeAnsiC)
     | "@a" => .ok (if isList then items.map (fun _ => flagsOf ()) else [flagsOf ()])
@@ -5911,7 +6108,7 @@ def runCmdSubFuel (fuel : Nat) (s : ReplState) (src : String) : IO (String × Re
       let body : SCmd := match cmd with
         | .simple [] [] [r] =>
           match r.op with
-          | .inp => .redir (.simple [] [[.lit "cat"]] []) [r]
+          | .inp => if r.fd == 0 && r.into.isNone then .redir (.simple [] [[.lit "cat"]] []) [r] else cmd
           | _ => cmd
         | _ => cmd
       let ((subAfter, res), raw) ← captureOut (intMask s) <| withinShell sub do
@@ -5927,12 +6124,27 @@ def runCmdSubFuel (fuel : Nat) (s : ReplState) (src : String) : IO (String × Re
 
 def applyRedirsFuel (fuel : Nat) (s : ReplState) (redirs : List SRedir)
     (saved : IO.Ref (List (UInt32 × Option UInt32)))
-    (psRefOpt : Option (IO.Ref (List UInt32)) := none) :
+    (psRefOpt : Option (IO.Ref (List UInt32)) := none) (stay : Bool := true) :
     IO (ReplState × Except String Unit) :=
   match fuel with
   | 0 => do pure (← limitHit s, .error "")
-  | f + 1 =>
-    applyRedirsLoop (fun st w => expandWordToStrFuel f st w psRefOpt true) (fun st w => expandGlobPattern (expandWordsFuel f st [w] psRefOpt)) (expandHeredocBodyFuel f) saved s redirs
+  | f + 1 => do
+    if redirs.isEmpty then return (s, .ok ())
+    let s ← if s.x.shared && redirs.any (fun r => r.fd > 9 || r.into.isSome || r.op matches .dup _ true) then ownProcess s else pure s
+    let land := fun (st : ReplState) (p : SPart) (text : String) => do
+      let (st, name, key) ← match p with
+        | .arrElem name idx _ _ => do
+          if !isAssocName st name && idx matches [.lit "@"] | [.lit "*"] then return (st, .error s!"{name}: bad array subscript")
+          let (st, found) ← expandPartsFlatFuel f st (assignTarget.subscript st name idx) none true
+          match found with
+          | .error e => return (st, .error e)
+          | .ok key => pure (st, name, some key)
+        | .param name _ _ => pure (st, name, none)
+        | _ => pure (st, "", none)
+      match assignTarget st name key text with
+      | .error (st, e) => pure (st, .error e)
+      | .ok st => pure (st, .ok ())
+    applyRedirsLoop (fun st w => expandWordToStrFuel f st w psRefOpt true) (fun st w => expandGlobPattern (expandWordsFuel f st [w] psRefOpt)) (expandHeredocBodyFuel f) land stay saved s redirs
 
 def callFunctionFuel (fuel : Nat) (s : ReplState) (name bodySrc : String) (args : List String)
     (stdinOpt : Option String) : IO (ReplState × EvalResult) :=
@@ -6080,9 +6292,13 @@ def evalArgvFuel (fuel : Nat) (s : ReplState) (cmdEnv : List (String × String))
                 st := unsetFunc st name
               else if unsetRef && (st.x.namerefs.find? (·.2.1 == name)).isSome then
                 st := { st with x.namerefs := st.x.namerefs.filter (·.2.1 != name) }
+              else if ["UID", "EUID", "PPID"].contains (refName st name) then
+                missing := missing ++ s!"unset: {name}: cannot unset: readonly variable\n"
               else
                 match unsetVarChecked st name with
                 | .ok st' =>
+                  let own := refName st name
+                  let st' := if ["RANDOM", "SRANDOM", "SECONDS", "LINENO", "BASHPID", "EPOCHSECONDS", "EPOCHREALTIME", "BASH_COMMAND", "BASH_SUBSHELL"].contains own && !st.locals.any (·.any (·.1 == own)) && !st.x.place.plain.contains own then { st' with x.place.plain := own :: st.x.place.plain } else st'
                   st := unsetAssocArr (unsetArray (unsetFunc (dropAttrs st' [refName st' name]) name) name) name
                   if !st.x.toExport.isEmpty then st := { st with x.toExport := st.x.toExport.filter (· != name) }
                   if name == "FUNCNAME" then st := { st with x.callNames := [] }
@@ -6696,10 +6912,11 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
                 if args.isEmpty then
                   let finish := fun (st : ReplState) (base : EvalResult) => do
                     let before ← psRef.get
+                    let named := readsStdin redirs || redirs.any (·.into.isSome)
                     let opening := do
-                      let opened ← applyRedirsFuel f st redirs saved (some psRef)
+                      let (after, opened) ← applyRedirsFuel f st redirs saved (some psRef) (!named)
                       closeRedirSubs psRef redirs before
-                      pure opened
+                      pure (if named then sameVars st after else after, opened)
                     FileRules.run (·.2.exitCode) (fun sR e => tagged e || sR.x.abort.isSome) opening
                       (fun sR e => pure ⟨arithFault sR e, arithFault_fails sR e⟩) fun sR => emitRes (sR, base)
                   let hasSub := assigns.any (fun (_, vw) => wordHasCmdSub vw)
@@ -6750,22 +6967,27 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
                         else ""
                       let before ← psRef.get
                       if !traceStr.isEmpty then writeErr (encode traceStr)
+                      let leaves := fun (_ : Unit) => match argv with
+                        | "command" :: name :: _ => !name.startsWith "-" && runsOutside cur name
+                        | _ => runsOutside cur (argv.headD "")
+                      let outside := redirs.any (!steady cur ·) && leaves ()
                       let opening := do
-                        let (sR, opened) ← applyRedirsFuel f cur redirs saved (some psRef)
+                        let (sR, opened) ← applyRedirsFuel f cur redirs saved (some psRef) (!outside)
+                        let sR := if outside && opened matches .ok () then sameVars cur sR else sR
                         let tail := tail && ((s.x.jobPid != 0 && !(cur.x.replies && sR.jobs.any (·.drains))) || (← psRef.get).isEmpty)
                         closeRedirSubs psRef redirs before
                         pure ((sR, tail), opened)
                       let refuse := fun (at_ : ReplState × Bool) (e : String) => do
                         let sR := at_.1
                         redirRestore saved
-                        if runsOutside sR (argv.headD "") then
+                        if leaves () then
                           let code := if tagged e && e.startsWith "\x01" && sR.x.oneShot && !sR.x.inner && !sR.errexit then 127 else 1
                           pure ⟨(setLastExit { sR with vars := cur.vars, env := cur.env, arrays := cur.arrays, x.assocs := cur.x.assocs } code, errRes e code),
                             fun h => by simp only [Bool.or_eq_false_iff] at h; simp [code, h.1, errRes]⟩
                         else pure ⟨arithFault sR e, arithFault_fails sR e⟩
                       FileRules.run (·.2.exitCode) (fun at_ e => tagged e || at_.1.x.abort.isSome) opening refuse fun (sR, tail) => do
                         match argv with
-                        | ["exec"] | ["command", "exec"] =>
+                        | ["exec"] | ["command", "exec"] | ["builtin", "exec"] =>
                           redirKeep saved
                           closeProcSubs psRef
                           let (_, res) ← emitRes (sR, okRes)
@@ -6820,18 +7042,21 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
         | .redir inner rs =>
           let psRef ← IO.mkRef ([] : List UInt32)
           let saved ← IO.mkRef ([] : List (UInt32 × Option UInt32))
+          let apart := inner matches .subshell _
+          let assigns := apart && rs.any (fun r => r.into.isSome || r.op matches .heredoc _ _ true || r.target.any (!· matches .lit _))
+          let named := (inner matches .arrAssign _ _ _ | .arrElemAssign _ _ _ _) && (readsStdin rs || rs.any (·.into.isSome))
           try
             let opening := do
-              let opened ← applyRedirsFuel f s rs saved (some psRef)
+              let (after, opened) ← applyRedirsFuel f s rs saved (some psRef) (!(apart || named))
               closeRedirSubs psRef rs []
-              pure opened
+              pure (if named then sameVars s after else after, opened)
             let refuse := fun (sR : ReplState) (e : String) =>
-              let back := if inner matches .subshell _ then { sR with vars := s.vars, env := s.env, arrays := s.arrays, x.assocs := s.x.assocs } else sR
+              let back := if apart then sameVars s sR else sR
               pure ⟨arithFault back e, fun h => arithFault_fails back e (by simp only [back]; split <;> exact h)⟩
             FileRules.run (·.2.exitCode) (fun sR e => tagged e || sR.x.abort.isSome) opening refuse fun sR => do
               let runSt := if rs.isEmpty then sR else { sR with interactiveTty := false, x.jobStdin := if readsStdin rs then 2 else 0 }
               let (sAfter0, res) ← evalSCmdFuel f runSt inner stdinOpt suppressErrexit
-              let sAfter := { sAfter0 with interactiveTty := sR.interactiveTty, x.jobStdin := sR.x.jobStdin }
+              let sAfter := { (if assigns then sameVars s sAfter0 else sAfter0) with interactiveTty := sR.interactiveTty, x.jobStdin := sR.x.jobStdin }
               pure (setLastExit sAfter res.exitCode, res)
           finally
             redirRestore saved

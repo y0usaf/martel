@@ -269,7 +269,8 @@ def replaceModeChars (mode : Nat) (all : Bool) (pat : List Char) (rep : List Cha
   else
     replaceChars all pat rep v ext anyCase
 
-def caseModStr (op : String) (v : String) (pat : String := "") : String :=
+def caseModStr (op : String) (v : String) (pat : String := "")
+    (shift : Bool → Char → Char := fun up c => if up then c.toUpper else c.toLower) : String :=
   let cs := v.toList
   let p := if pat.isEmpty then "?" else pat
   let matchC := fun (c : Char) => globMatch p (String.singleton c)
@@ -277,15 +278,15 @@ def caseModStr (op : String) (v : String) (pat : String := "") : String :=
   | "^" =>
     match cs with
     | [] => ""
-    | c :: rest => String.ofList ((if matchC c then c.toUpper else c) :: rest)
+    | c :: rest => String.ofList ((if matchC c then shift true c else c) :: rest)
   | "^^" =>
-    String.ofList (cs.map (fun c => if matchC c then c.toUpper else c))
+    String.ofList (cs.map (fun c => if matchC c then shift true c else c))
   | "," =>
     match cs with
     | [] => ""
-    | c :: rest => String.ofList ((if matchC c then c.toLower else c) :: rest)
+    | c :: rest => String.ofList ((if matchC c then shift false c else c) :: rest)
   | ",," =>
-    String.ofList (cs.map (fun c => if matchC c then c.toLower else c))
+    String.ofList (cs.map (fun c => if matchC c then shift false c else c))
   | _ => v
 
 theorem caseModStr_lower_all : caseModStr ",," "HeLLo" = "hello" := by decide

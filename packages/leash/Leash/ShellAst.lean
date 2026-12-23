@@ -69,6 +69,7 @@ inductive SRedirOp where
   | inp
   | dupOut (n : Nat)
   | dupIn (n : Nat)
+  | dup (out move : Bool)
   | closeFd
   | heredoc (id : Nat) (body : String) (expand : Bool)
   | herestr
@@ -80,6 +81,7 @@ structure SRedir where
   fd : Nat
   op : SRedirOp
   target : SWord
+  into : Option SPart := none
 
 inductive CondExpr where
   | and (l r : CondExpr)
