@@ -793,19 +793,10 @@ def buildEnvOverrides (initEnv cmdEnv : List (String × String)) : Array (String
 def shouldInheritTty (interactiveTty : Bool) (stdinOpt : Option String) (cmd : String) : Bool :=
   interactiveTty && stdinOpt.isNone && cmd != "ls" && cmd != "grep" && cmd != "stat"
 
-def checkFilePerm (s : ReplState) (flag path : String) : IO Bool := do
+def checkFilePerm (s : ReplState) (mode : USize) (path : String) : IO Bool := do
   match ← resolveSandboxPath s path with
   | .error _ => pure false
-  | .ok full =>
-    try
-      let out ← IO.Process.output {
-        cmd := "test"
-        args := #[flag, full]
-        cwd := spawnDir s
-      }
-      pure (out.exitCode == 0)
-    catch _ =>
-      pure false
+  | .ok full => pathReachable full mode
 
 def findInPathExt (env : List (String × String)) (name : String)
     (sandboxRoot : Option String := none) (cwd : String := "/") : IO (Option String) := do
@@ -878,7 +869,7 @@ def spawnExternal (s : ReplState) (cmdEnv : List (String × String))
     if isD then
       return errRes s!"leash: {cmd}: is a directory\n" 126
     if cmd.contains '/' then
-      let isX ← checkFilePerm s "-x" resolved
+      let isX ← checkFilePerm s 1 resolved
       if !isX then
         return errRes s!"leash: {cmd}: permission denied\n" 126
     if s.x.execTail && s.traps.isEmpty then
@@ -910,7 +901,7 @@ def spawnExternal (s : ReplState) (cmdEnv : List (String × String))
     let exitCode ← child.wait
     if exitCode == 255 then
       if let some resolved ← findInPathExt cmdEnv cmd s.sandboxRoot s.cwd then
-        if !(← checkFilePerm s "-x" resolved) then
+        if !(← checkFilePerm s 1 resolved) then
           return errRes s!"leash: {cmd}: permission denied\n" 126
     let codeInt : Int := Int.ofNat exitCode.toNat
     pure { ok := exitCode == 0, exitCode := codeInt, stdout := "", stderr := "" }
@@ -923,8 +914,9 @@ where
     if (← (try (System.FilePath.mk path).isDir catch _ => pure true)) then return (cmd, args)
     let start ← try (← IO.FS.Handle.mk path .read).read 80 catch _ => return (cmd, args)
     let bytes := start.toList
-    if bytes.take 2 == [35, 33] || bytes.contains 0 || bytes.take 4 == [127, 69, 76, 70] || !(← checkFilePerm s "-x" path) then
+    if bytes.take 2 == [35, 33] || bytes.contains 0 || bytes.take 4 == [127, 69, 76, 70] then
       return (cmd, args)
+    if !(← checkFilePerm s 1 path) then return (cmd, args)
     pure (s.x.place.exe, path :: args)
 
 def helpText : String :=
@@ -1342,9 +1334,9 @@ def evalTestUnary (s : ReplState) (op arg : String) : IO (Option Bool) := do
           pure (some (m.type == .symlink))
         catch _ => pure (some false)
       | _ => pure none
-  | "-r" => pure (some (← checkFilePerm s "-r" arg))
-  | "-w" => pure (some (← checkFilePerm s "-w" arg))
-  | "-x" => pure (some (← checkFilePerm s "-x" arg))
+  | "-r" => pure (some (← checkFilePerm s 4 arg))
+  | "-w" => pure (some (← checkFilePerm s 2 arg))
+  | "-x" => pure (some (← checkFilePerm s 1 arg))
   | "-o" => pure (some ((optionStates s).lookup arg == some true))
   | "-R" => pure (some (s.x.namerefs.any (·.2.1 == arg)))
   | _ => pure none
@@ -4456,7 +4448,7 @@ def evalGrepFast (s : ReplState) (args : List String) : IO (Option EvalResult) :
   match pos.reverse with
   | [_] => return none
   | [pat, f] =>
-    if !fixed && !isPlainLiteralRegex pat then return none
+    if !fixed && !isPlainLiteralRegex pat || pat.contains '\n' || ci && pat.toList.any (fun (c : Char) => c.toNat > 127) then return none
     if f == "-" then return none
     match ← resolveSandboxPath s f with
     | .error e => return some (errRes s!"grep: {f}: {e}\n" 2)
