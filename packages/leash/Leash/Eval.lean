@@ -3303,12 +3303,15 @@ def stageStdin (s : ReplState) (piped : Bool) : SCmd → Nat
 
 def steadyPart : SPart → Bool
   | .lit _ | .sq _ => true
-  | .param name op _ => op.isEmpty && !name.startsWith "!"
+  | .param _ op _ => op.isEmpty
   | .dq ps => ps.attach.all fun ⟨p, _⟩ => steadyPart p
   | _ => false
 
 def steady (s : ReplState) (r : SRedir) : Bool :=
-  r.into.isNone && (r.target matches [] | [.lit _] || (s.x.namerefs.isEmpty && r.target.all steadyPart))
+  r.into.isNone && match r.target with
+    | [] | [.lit _] => true
+    | [.param _ op _] | [.dq [.param _ op _]] => op.isEmpty && s.x.namerefs.isEmpty
+    | ps => s.x.namerefs.isEmpty && ps.all steadyPart
 
 theorem steady_named (s : ReplState) (r : SRedir) (h : r.into.isSome = true) : steady s r = false := by
   cases hp : r.into <;> simp_all [steady]
