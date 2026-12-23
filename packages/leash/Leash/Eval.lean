@@ -3071,6 +3071,21 @@ def applyRedirsLoop
     why := fun r file => fun
       | some p => s!"{p}: cannot overwrite existing file"
       | none => ambiguous r file.words } s.x.noclobber (fun (cur : ReplState) (r : SRedir) => do
+    if let (none, [.lit "1"], .dupOut 1) := (r.into, r.target, r.op) then
+      if r.fd == 2 then return (cur, .step (.join .err .out) r)
+    if r.into.isNone then
+      let plain := match r.op with
+        | .outT => some (false, FileRules.Op.replace)
+        | .outForce => some (false, .force)
+        | .outA => some (false, .append)
+        | .bothT => some (true, .replace)
+        | .bothA => some (true, .append)
+        | _ => none
+      if let some (both, op) := plain then
+        let (cur', tr) ← expandFields cur r.target
+        return match tr with
+          | .error e => (cur', .settled (.error (tagExpansion e)))
+          | .ok words => (cur', .step (.file ⟨if both then .both else if r.fd == 2 then .err else .out, op, words⟩) r)
     undo.set none
     let aim := fun (st : ReplState) (go : ReplState → SRedir → IO (ReplState × FileRules.Item String SRedir)) => do
       let some p := r.into | go st r
@@ -6815,9 +6830,10 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
                         else ""
                       let before ← psRef.get
                       if !traceStr.isEmpty then writeErr (encode traceStr)
-                      let outside := !redirs.isEmpty && match argv with
+                      let leaves := fun (_ : Unit) => match argv with
                         | "command" :: name :: _ => !name.startsWith "-" && runsOutside cur name
                         | _ => runsOutside cur (argv.headD "")
+                      let outside := redirs.any (fun r => r.into.isSome || !(r.target matches [] | [.lit _])) && leaves ()
                       let opening := do
                         let (sR, opened) ← applyRedirsFuel f cur redirs saved (some psRef) (!outside)
                         let sR := if outside && opened matches .ok () then sameVars cur sR else sR
@@ -6827,7 +6843,7 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
                       let refuse := fun (at_ : ReplState × Bool) (e : String) => do
                         let sR := at_.1
                         redirRestore saved
-                        if outside then
+                        if leaves () then
                           let code := if tagged e && e.startsWith "\x01" && sR.x.oneShot && !sR.x.inner && !sR.errexit then 127 else 1
                           pure ⟨(setLastExit { sR with vars := cur.vars, env := cur.env, arrays := cur.arrays, x.assocs := cur.x.assocs } code, errRes e code),
                             fun h => by simp only [Bool.or_eq_false_iff] at h; simp [code, h.1, errRes]⟩
