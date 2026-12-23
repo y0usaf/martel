@@ -1062,7 +1062,7 @@ def expandAssignTilde (colons : Bool) (ps : List SPart) (start : Bool := true) (
         lit acc ++ .tilde (String.ofList user.reverse) :: go last cs (colons && c == ':') none [c]
       else if c.isAlphanum || c == '_' || c == '-' || c == '.' || c == '+' then go last cs false (some (c :: user)) acc
       else go last cs false none (c :: user ++ '~' :: acc)
-  let isElse := fun (op : String) => inner && (op.endsWith "-" || op.endsWith "+" || op.endsWith "=")
+  let isElse := fun (op : String) => inner && (op.endsWith "-" || op.endsWith "+")
   match ps with
   | [] => []
   | .lit s :: rest =>
@@ -1074,6 +1074,12 @@ def expandAssignTilde (colons : Bool) (ps : List SPart) (start : Bool := true) (
     if !colons then ps
     else .arrElem name idx op (if isElse op then expandAssignTilde true arg else arg) :: expandAssignTilde colons rest false inner
   | p :: rest => if colons then p :: expandAssignTilde colons rest false inner else ps
+
+def expandDefaultTilde (op : String) (arg : List SPart) : List SPart :=
+  let arg := expandAssignTilde false arg
+  if !op.endsWith "=" then arg else arg.map fun p => match p with
+    | .param _ _ _ | .arrElem _ _ _ _ => (expandAssignTilde true [p] false).headD p
+    | p => p
 
 def splitAssignEq (s : String) : Option (String × String) :=
   let rec go (acc : List Char) : List Char → Option (String × String)
@@ -1365,7 +1371,7 @@ def scanParamBraceF : Nat → Bool → PSt → Except SynErr (SPart × PSt)
   let orElse := fun (op : String) (s3 : PSt) => do
     let inDq := inDq && !op.endsWith "?"
     let (arg, s4) ← scanBraceExprF f inDq (fun _ => false) s3
-    close (whole op (if inDq then arg else expandAssignTilde false arg)) s4
+    close (whole op (if inDq then arg else expandDefaultTilde op arg)) s4
   match pPeek s2b with
   | none => throw { pos := st.pos, msg := "unterminated ${...}", incomplete := true }
   | some '}' => return (through (whole "" []), pAdv s2b)

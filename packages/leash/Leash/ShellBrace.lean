@@ -192,7 +192,7 @@ def scanBraceOpen (held : Nat) (prefixRev : List (SPart × Bool)) : List (SPart 
             match tryExpandSeq sw with
             | some _ => some (prefixRev.reverse, [single], false, after)
             | none =>
-              if looksSeq (single.map fun | (.lit s, true) => s.toList.headD ' ' | _ => ' ') then
+              if looksSeq (single.flatMap fun | (.lit s, true) => s.toList | (.sq t, _) | (.dq [.lit t], _) => ' ' :: t.toList ++ [' '] | _ => [' ']) then
                 some (prefixRev.reverse, [x :: single ++ [(.lit "}", true)]], false, after)
               else scanBraceOpen 0 (x :: prefixRev) rest
           | _ => scanBraceOpen 0 (x :: prefixRev) rest

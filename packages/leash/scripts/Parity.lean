@@ -1119,6 +1119,10 @@ def formCases : List (String × String) :=
     ("form: control letters and NUL in $'...'", shown ++ "s $'\\cA' $'\\c[' $'\\c?' $'x\\cay' $'\\c' $'a\\c\\\\b' | od -c; s $'a\\0b'c $'\\x00b' $'\\u0000b'd $'a\\0b\\tc'\"z\"; x='a\\0b'; s \"${x@E}\"; printf '%b' 'a\\0b' | od -c"),
     ("form: escaped quotes in backticks inside quotes", shown ++ "s \"`echo \\\"a  b\\\"`\" `echo \\\"a b\\\"` \"${u-`echo \\\"a\\\"`}\" \"`echo \\`echo \\\"a  b\\\"\\``\"; y=\"`x=\\\"a  b\\\"; echo \\\"$x\\\"`\"; s \"$y\"; cat <<<\"`echo \\\"a  b\\\"`\""),
     ("form: an escaped colon in a slice", shown ++ "c() { printf \"$1\"; echo c >&3; }; exec 3>&1; x=abcdef; (s ${x:1\\:2*$(c 1)}) 2>/dev/null; echo $?"),
+    ("form: brace: quoted dots in what looks like a sequence", shown ++ "s {1{\"..}\",y}..3}; s {1{'..',y}..3} {1{x,\"..}\"}..3}; s {1\"..\"{x,y}..3}{a,b}; s {1{\"}\",y}..3} {1{\"x\",y}..3}"),
+    ("form: tilde inside a default inside :=", shown ++ "HOME=/h; s ${a:=${v:-b:~}} \"$a\"; s ${b:=x:~:${v:-~:${w-c:~}}} ${c=${HOME:+b:~}}; s ${d:=${e:=b:~}}; y=${f:=b:~}; s \"$y\" \"$f\"; y=${v:-${g:=b:~}}; s \"$y\"; s ${v:-${w:-b:~}} ${k:=\"${v:-b:~}\"}"),
+    ("form: an unknown user under IFS", shown ++ "IFS=q; s ~qzq/a ~qzq ${u:-~qzq/a} k=~qzq"),
+    ("form: a cut of a plain variable read as a list with an empty IFS", shown ++ "IFS=; x='a b:c'; s ${x[@]%c} ${x[*]#a} k${x[@]%c}; y=${x[@]%c}; s \"$y\"; a=('a b:c' d); s ${a[@]%c}"),
     ("form: a name goes on after a quoted parameter in a quoted default", shown ++ "v=1; va=2; s \"${u-\"$v\"a}\" \"${u-x\"$v\"a}\" ${u-\"$v\"a} \"${u-\"${v}\"a}\" \"${u-\"$v\"-}\"") ]
 
 def listingCases : List (String × String) :=

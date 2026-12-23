@@ -3940,8 +3940,9 @@ where
     | [.param _ "" _] => idx
     | [.lit t] => if t.startsWith "~" && isAssocName s name then Leash.ShellParse.expandAssignTilde false idx else idx
     | _ => if isAssocName s name then Leash.ShellParse.expandAssignTilde false idx else counted 32 idx
-  stripsUnsplit (s : ReplState) (op : String) : Bool :=
-    (op.startsWith "#" || op.startsWith "%") && getShellVar s "IFS" == some ""
+  stripsUnsplit (s : ReplState) (op : String) : SPart → Bool
+    | .arrElem name _ _ _ => (op.startsWith "#" || op.startsWith "%") && getShellVar s "IFS" == some "" && (isAssocName s name || (getArray s name).isSome)
+    | _ => false
   which : SPart → String
     | .param n _ _ | .substr n _ | .each (.param n _ _) _ _ _ | .arrElem _ [.lit n] _ _ | .arrKeys _ n | .each (.arrElem _ [.lit n] _ _) _ _ _ => n
     | _ => ""
@@ -5607,7 +5608,7 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
       pure (s, .ok (String.intercalate (ifs.take 1).toString (arrayKeyList s name)))
     | .each target op _ _ =>
       let (cur, r) ← expandWordFieldsFuel f s .quoted [p] {} psRefOpt
-      let mark := if !quoted && target matches .arrElem _ [.lit "@"] _ _ && assignTarget.stripsUnsplit cur op then assignTarget.marked else id
+      let mark := if !quoted && target matches .arrElem _ [.lit "@"] _ _ && assignTarget.stripsUnsplit cur op target then assignTarget.marked else id
       let sep := if quoted || !["/", "^", ","].any (fun c => op.startsWith c) then apart cur else " "
       pure (cur, r.map fun o =>
         let fields := if o.edge matches .inside then o.cur :: o.done else o.done
@@ -5727,7 +5728,7 @@ def expandWordFieldsFuel (fuel : Nat) (s : ReplState) (mode : WordMode) (w : SWo
       | .sq t => out := if quoted then put cur out t else { keep out t with hadNull := out.hadNull || t.isEmpty }
       | .tilde u =>
         let home ← expandHome cur u
-        out := if !quoted && !u.isEmpty && home == "~" ++ u then put cur out home else keep out home
+        out := if !quoted && !(mode matches .plain) && !u.isEmpty && home == "~" ++ u then put cur out home else keep out home
       | .each target op _ _ =>
         let (cur', r) ← applyPatOp (expandPartFlatFuel f · · psRefOpt) (expandCondPatFuel f · · · psRefOpt) (expandHeredocBodyFuel f) cur p (quoted || (whole && which p == "@" && first cur != " ")) apart
         cur := cur'
@@ -5737,7 +5738,7 @@ def expandWordFieldsFuel (fuel : Nat) (s : ReplState) (mode : WordMode) (w : SWo
           let strips := op.startsWith "%" || op.startsWith "#" || ["@E", "@P", "@a"].contains op
           let null := quoted && !isList && ts == [""] && which p != "*" &&
             (!strips || match target with | .param name _ _ => lookupParamVal cur name != some "" | _ => false)
-          out := if isList && !quoted && !ts.isEmpty && target matches .arrElem _ _ _ _ && assignTarget.stripsUnsplit cur op then put cur out (" ".intercalate (ts.map assignTarget.marked))
+          out := if isList && !quoted && !ts.isEmpty && assignTarget.stripsUnsplit cur op target then put cur out (" ".intercalate (ts.map assignTarget.marked))
             else if isList then putAll cur out p ts else if null then keep out "" else put cur out (ts.headD "")
       | .keyed _ _ _ => pure ()
       | .dq ps =>
