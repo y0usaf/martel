@@ -75,6 +75,8 @@ def wrapWords (n : Node) : Node := n.add [("wrap", .str "word")]
 def exited (code : Nat) (n : Node) : Node := n.add [("exit", enc code)]
 def shrink (share : Nat) (n : Node) : Node := n.add [("shrink", enc share)]
 def numbered (path : String) (n : Node) : Node := n.add [("path", .str path), ("numbers", .bool true)]
+def arriving (n : Node) : Node := n.add [("stream", .bool true)]
+def aged (ms : Nat) (n : Node) : Node := n.add [("age", enc ms)]
 def noWrap (n : Node) : Node := n.add [("wrap", .str "none")]
 def hostChips (names : List String) (n : Node) : Node := n.add [("hostChips", enc names)]
 def headed (n head : Node) : Node := n.slot "head" (some head)
@@ -292,6 +294,12 @@ def heatmap (cells : List (List (Option Dec))) (rows : List String := []) (max :
     (summary : Option Text := none) : Node :=
   make "chart" ([("kind", enc ChartKind.heatmap)] ++ opt "summary" summary ++ opt "max" max ++
     [("cells", enc cells)] ++ some1 "rows" rows)
+
+def burst (t : Tone) : Node := make "spinner" [("style", .str "starburst"), ("tone", enc t)]
+
+def shimmer (t : Text) (low mid high : Token) : Node :=
+  make "shimmer" [("spans", enc t.spans), ("mode", .str "classic"),
+    ("palette", .obj [("low", .str low.word), ("mid", .str mid.word), ("high", .str high.word)])]
 
 def spinner (label : Option Text := none) : Node := make "spinner" (opt "label" label)
 
@@ -545,15 +553,25 @@ end
 
 end Node
 
+structure Past where
+  epoch : Nat := 0
+  first : Nat := 0
+  trees : Array Tree := #[]
+
+def Past.count (p : Past) : Nat := p.first + p.trees.size
+
 structure View where
   main : List Node
+  past : Past := {}
   dock : List Node := []
   layer : List Node := []
   focus : Option String := none
 
 def View.regions (v : View) : List Tree :=
-  [("main", v.main), ("dock", v.dock), ("layer", v.layer)].filterMap fun (id, nodes) =>
-    if nodes.isEmpty then none else some (.mk id "col" [] (Node.trees id {} 0 nodes))
+  [("main", v.past.count, v.main), ("dock", 0, v.dock), ("layer", 0, v.layer)].filterMap
+    fun (id, index, nodes) =>
+      if nodes.isEmpty && index == 0 then none
+      else some (.mk id "col" [] (Node.trees id {} index nodes))
 
 def View.tree (surface : String) (v : View) : Tree := .mk surface "col" [] v.regions
 

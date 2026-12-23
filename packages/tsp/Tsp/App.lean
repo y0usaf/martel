@@ -14,6 +14,8 @@ structure App (σ : Type) where
   tick : σ → Option Nat := fun _ => none
   fds : σ → List UInt32 := fun _ => []
   blobs : σ → List Blob := fun _ => []
+  drawn : σ → Nat → σ := fun s _ => s
+  mood : σ → String := fun _ => "idle"
 
 namespace App
 
@@ -32,6 +34,7 @@ structure Live (σ : Type) where
   chunk : Nat := 1
   due : Option Nat := none
   sent : List String := []
+  mood : String := ""
 
 def fuel : Nat := 1 <<< 40
 
@@ -108,13 +111,19 @@ def sendBlobs {σ : Type} (app : App σ) (l : Live σ) : IO (Live σ) :=
     let _ ← Sys.writeAll 1 (blobMessage l.limit l.chunk b)
     pure { l with sent := b.id :: l.sent, chunk := l.chunk + 1 }
 
+def tellMood {σ : Type} (app : App σ) (l : Live σ) : IO (Live σ) := do
+  let mood := app.mood l.state
+  if app.inline.isNone || mood == l.mood then return l
+  let _ ← Sys.writeAll 1 s!"\x1b]7501;state={mood}:app={app.name}\x1b\\".toUTF8
+  pure { l with mood }
+
 def draw {σ : Type} (app : App σ) (l : Live σ) : IO (Live σ) := do
-  let l ← sendBlobs app l
+  let l ← tellMood app (← sendBlobs app l)
   match l.session.flush (app.view l.state) with
   | (session, none) => pure { l with session }
   | (session, some frame) =>
     let _ ← Sys.writeAll 1 (message .frame l.limit l.chunk frame)
-    pure { l with session, chunk := l.chunk + 1 }
+    pure { l with session, chunk := l.chunk + 1, state := app.drawn l.state session.past.2 }
 
 def forward {σ : Type} (app : App σ) (l : Live σ) (e : Event) : IO (Option (Live σ)) := do
   pure ((← app.update l.state e).map fun state => { l with state })
@@ -189,8 +198,6 @@ def run {σ : Type} (app : App σ) (init : IO σ) : IO (Option σ) := do
     let some live := begun | return live.state
     let some live ← handleAll app live link.early | return live.state
     let live ← draw app live
-    if app.inline.isSome then
-      let _ ← Sys.writeAll 1 s!"\x1b]7501;state=idle:app={app.name}\x1b\\".toUTF8
     some <$> loop app link.signals fuel live
   finally
     let bye := message .close 65536 0 (.obj [("id", .str surface), ("keep", .bool false)])
