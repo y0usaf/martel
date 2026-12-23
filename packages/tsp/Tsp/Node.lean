@@ -466,12 +466,10 @@ structure Picker where
   actions : List PickerAction := []
 
 def picker (p : Picker) : Node :=
-  let shown := p.groups.flatMap (·.entries)
   make "picker" ([("noun", .str p.noun), ("size", enc p.size), ("layout", enc p.layout),
     ("density", .str "snug"), ("preview", .str "none"), ("query", .str p.query.text),
     ("cursor", enc p.query.offset), ("items", enc p.entries),
-    ("order", .arr (p.groups.flatMap EntryGroup.order)), ("total", enc p.entries.length),
-    ("window", .obj [("at", enc 0), ("size", enc shown.length)])] ++
+    ("order", .arr (p.groups.flatMap EntryGroup.order)), ("total", enc p.entries.length)] ++
     opt "icon" p.icon ++ opt "placeholder" p.placeholder ++ opt "empty" p.empty ++ opt "search" p.search ++
     (if p.overComposer then [("anchor", .str "composer")] else []) ++
     (if p.scopes.isEmpty then [] else [("scopes", enc p.scopes), ("scopeStyle", .str "rail")]) ++
