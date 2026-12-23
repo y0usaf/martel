@@ -18,8 +18,6 @@ unproven Martel.Analyze.report
 unproven Martel.Analyze.tok
 unproven Martel.Analyze.tyT
 unproven Martel.Analyze.var
-unproven Martel.Build.adjustUsizeAlt
-unproven Martel.Build.adjustUsizeBody
 unproven Martel.Build.buildSingleBinary
 unproven Martel.Build.compileLirAuto
 unproven Martel.Build.compileLirViaSubproc
@@ -50,11 +48,8 @@ unproven Martel.Build.runCheck
 unproven Martel.Build.runCmdCapture
 unproven Martel.Build.runCmdInherit
 unproven Martel.Build.runEnv
-unproven Martel.Build.scanUsizeCtorsAlt
-unproven Martel.Build.scanUsizeCtorsBody
 unproven Martel.Build.synthesizeByteArrayData
 unproven Martel.Build.synthesizeUintComplement
-unproven Martel.Build.uniqueUsizeScalarObjCount
 unproven Martel.BuildCache.binCachePath
 unproven Martel.BuildCache.bytesToHex
 unproven Martel.BuildCache.computeBinHash
