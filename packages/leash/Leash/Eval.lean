@@ -5370,15 +5370,19 @@ def applyPatOp (expandPart : ReplState → SPart → IO (ReplState × Except Str
       cur := cur'
       shown := text :: shown
     return (cur, .ok (finish shown.reverse))
+  let locale := (["LC_ALL", "LC_CTYPE", "LANG"].findSome? fun k => (getShellVar s k).filter (!·.isEmpty)).getD ""
+  let wide := ["utf-8", "utf8"].any (containsSubstr (toLowerStr locale))
+  let shift := fun (up : Bool) (c : Char) => if wide || c.toNat < 0x80 then shiftCase up c else c
+  let cased := fun (op pat v : String) => Leash.ShellGlob.caseModStr op v pat shift
   let done : Except String (List String) := match if op.startsWith "@" then op else (op.take 1).toString with
     | "%" => .ok (items.map fun v => String.ofList (Leash.ShellGlob.trimSuffixChars (op == "%%") pat.toList v.toList s.x.extglob))
     | "#" => .ok (items.map fun v => String.ofList (Leash.ShellGlob.trimPrefixChars (op == "##") pat.toList v.toList s.x.extglob))
     | "/" => .ok (items.map fun v => String.ofList (Leash.ShellGlob.replaceModeChars
         (if op == "/#" then 1 else if op == "/%" then 2 else 0) (op == "//") pat.toList (fill rep.toList) v.toList s.x.extglob s.x.nocasematch))
-    | "^" | "," => .ok (if pat.isEmpty && patPs.any (· matches .dq _ | .sq _) then items else items.map (Leash.ShellGlob.caseModStr op · pat))
-    | "@U" => .ok (items.map (Leash.ShellGlob.caseModStr "^^" ·))
-    | "@L" => .ok (items.map (Leash.ShellGlob.caseModStr ",," ·))
-    | "@u" => .ok (items.map (Leash.ShellGlob.caseModStr "^" ·))
+    | "^" | "," => .ok (if pat.isEmpty && patPs.any (· matches .dq _ | .sq _) then items else items.map (cased op pat))
+    | "@U" => .ok (items.map (cased "^^" ""))
+    | "@L" => .ok (items.map (cased ",," ""))
+    | "@u" => .ok (items.map (cased "^" ""))
     | "@Q" => .ok (items.map quote)
     | "@E" => .ok (items.map Leash.ShellParse.decodeAnsiC)
     | "@a" => .ok (if isList then items.map (fun _ => flagsOf ()) else [flagsOf ()])
