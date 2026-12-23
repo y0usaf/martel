@@ -3178,6 +3178,10 @@ def failLate (undo : IO.Ref (Option (ReplState × UInt32 × Option String))) (op
   | .ok (), some (_, _, some e) => return .error e
   | done, _ => return done
 
+theorem failLate_refused (undo : IO.Ref (Option (ReplState × UInt32 × Option String))) (e : String) :
+    failLate undo (pure (.error e)) = undo.get >>= fun _ => pure (.error e) := by
+  rfl
+
 def supplyAt (saved : IO.Ref (List (UInt32 × Option UInt32))) (text : String) (st : ReplState) (r : SRedir) :
     IO (ReplState × FileRules.Item String SRedir) := do
   try
@@ -3187,6 +3191,12 @@ def supplyAt (saved : IO.Ref (List (UInt32 × Option UInt32))) (text : String) (
   catch e =>
     if (leftCode e).isSome then throw e
     pure (st, .settled (.error s!"here-document: {e}"))
+
+theorem supplyAt_named (saved other : IO.Ref (List (UInt32 × Option UInt32))) (text : String) (st : ReplState) (r : SRedir)
+    (h : r.into.isSome = true) : supplyAt saved text st r = supplyAt other text st r := by
+  cases hp : r.into with
+  | none => simp [hp] at h
+  | some p => simp [supplyAt, hp]
 
 def applyRedirsLoop
     (expandWord : ReplState → SWord → IO (ReplState × Except String String))
