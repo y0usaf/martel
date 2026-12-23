@@ -924,20 +924,34 @@ def sameHelpers (stubs : RtStubs) (used : UInt64) : Bool :=
   | .ok (_, real), .ok (_, listed) => real == listed
   | _, _ => false
 
-def goodLaunch (l : Launch) : Bool := decide (
-  l.args.size ≤ 6 ∧ (l.memory.stackLow % 4096 = 0 ∧ 0 < l.memory.stackLow) ∧
-  (l.stackTop % 16 = 0 ∧ l.memory.stackLow ≤ l.stackTop ∧ l.stackTop ≤ l.memory.stackHigh ∧ l.memory.stackHigh < 2 ^ 64) ∧
-  (∀ frame ∈ l.memory.frames, l.stackTop ≤ frame.1 ∧ frame.2 ≤ l.memory.stackHigh) ∧
-  ∃ h : 0 < l.memory.regions.size,
-    l.memory.regions[0].base = l.memory.stackLow ∧ l.memory.regions[0].size = l.memory.stackHigh - l.memory.stackLow ∧
-    l.memory.regions[0].writable = true ∧ l.memory.regions[0].size ≤ l.memory.regions[0].pages.size * pageBytes ∧
-    (∀ page ∈ l.memory.regions[0].pages, page.size = 0 ∨ page.size = pageBytes) ∧
-    ∀ j, ∀ h : j < l.memory.regions.size, j ≠ 0 →
-      l.memory.regions[j].overlaps l.memory.stackLow (l.memory.stackHigh - l.memory.stackLow) = false)
+def goodStack (l : Launch) (h : 0 < l.memory.regions.size) : Bool :=
+  let r := l.memory.regions[0]
+  decide (r.base = l.memory.stackLow) && decide (r.size = l.memory.stackHigh - l.memory.stackLow) && r.writable &&
+    decide (r.size ≤ r.pages.size * pageBytes) && r.pages.all (fun page => decide (page.size = 0 ∨ page.size = pageBytes)) &&
+    (List.range l.memory.regions.size).all fun j => if h : j < l.memory.regions.size ∧ j ≠ 0 then
+      !l.memory.regions[j].overlaps l.memory.stackLow (l.memory.stackHigh - l.memory.stackLow) else true
 
-theorem goodLaunch_sound {l : Launch} (h : goodLaunch l = true) : GoodLaunch l :=
-  have ⟨arguments, low, top, frames, stack⟩ := of_decide_eq_true h
-  ⟨arguments, low, top, frames, 0, stack⟩
+def goodLaunch (l : Launch) : Bool :=
+  decide (l.args.size ≤ 6) && decide (l.memory.stackLow % 4096 = 0 ∧ 0 < l.memory.stackLow) &&
+    decide (l.stackTop % 16 = 0 ∧ l.memory.stackLow ≤ l.stackTop ∧ l.stackTop ≤ l.memory.stackHigh ∧ l.memory.stackHigh < 2 ^ 64) &&
+    l.memory.frames.all (fun frame => decide (l.stackTop ≤ frame.1 ∧ frame.2 ≤ l.memory.stackHigh)) &&
+    if h : 0 < l.memory.regions.size then goodStack l h else false
+
+theorem goodLaunch_sound {l : Launch} (h : goodLaunch l = true) : GoodLaunch l := by
+  simp only [goodLaunch, Bool.and_eq_true] at h
+  obtain ⟨⟨⟨⟨arguments, low⟩, top⟩, frames⟩, stack⟩ := h
+  refine ⟨of_decide_eq_true arguments, of_decide_eq_true low, of_decide_eq_true top,
+    fun frame mem => of_decide_eq_true (List.all_eq_true.mp frames frame mem), ?_⟩
+  split at stack
+  case isFalse => cases stack
+  case isTrue some =>
+    simp only [goodStack, Bool.and_eq_true] at stack
+    obtain ⟨⟨⟨⟨⟨base, size⟩, writable⟩, pages⟩, whole⟩, others⟩ := stack
+    refine ⟨0, some, of_decide_eq_true base, of_decide_eq_true size, writable, of_decide_eq_true pages,
+      fun page mem => of_decide_eq_true (Array.all_eq_true_iff_forall_mem.mp whole page mem), fun j lt other => ?_⟩
+    have one := List.all_eq_true.mp others j (List.mem_range.mpr lt)
+    rw [dite_eq_left ⟨lt, other⟩, Bool.not_eq_true'] at one
+    exact one
 
 def codeOf (p : Program) : Code := assemble p (martelAllocations p) entryOps (siteOps p.rc)
 
