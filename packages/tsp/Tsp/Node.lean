@@ -515,15 +515,17 @@ structure Picker where
   modal : Bool := true
   flowUp : Bool := false
   completion : Option String := none
+  snug : Bool := true
 
 def picker (p : Picker) : Node :=
   make "picker" ([("noun", .str p.noun), ("size", enc p.size), ("layout", enc p.layout),
-    ("density", .str "snug"), ("preview", .str (if p.side.isEmpty then "none" else "side")), ("query", .str p.query.text),
+    ("preview", .str (if p.side.isEmpty then "none" else "side")), ("query", .str p.query.text),
     ("cursor", enc p.query.offset), ("items", enc p.entries),
     ("order", .arr (p.groups.flatMap EntryGroup.order)), ("total", enc p.entries.length)] ++
     opt "icon" p.icon ++ opt "placeholder" p.placeholder ++ opt "empty" p.empty ++ opt "search" p.search ++
     (if p.overComposer then [("anchor", .str "composer")] else []) ++
     (if p.modal then [] else [("modal", .bool false)]) ++
+    (if p.snug then [("density", .str "snug")] else []) ++
     (if p.flowUp then [("flow", .str "up")] else []) ++ opt "completion" p.completion ++
     (if p.scopes.isEmpty then [] else ("scopes", enc p.scopes) :: (if p.rail then [("scopeStyle", .str "rail")] else [])) ++
     opt "scope" p.scope ++ some1 "columns" p.columns ++ opt "selected" p.selected ++
