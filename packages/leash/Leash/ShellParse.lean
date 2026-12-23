@@ -1345,23 +1345,6 @@ def scanParamBrace (st : PSt) (inDq : Bool := false) : Except SynErr (SPart × P
 def scanDoubleQuoteParts (st : PSt) : Except SynErr (List SPart × PSt) :=
   scanDoubleQuotePartsF (nestFuel st) st
 
-def grown (next : Option Char) (braced : Unit → Bool) (p : SPart) : SPart :=
-  match p with
-  | .param name "" [] =>
-    if name.toList.head?.any isIdentStart && (next == some '{' || ((next == some ',' || next == some '}') && braced ())) then .param name "" [.lit ""] else p
-  | p => p
-
-def homeAndColon (first second : Option Char) (text : Unit → String) (parts : List SPart) : Option (List SPart) :=
-  if first != some '~' || second != some ':' then none else
-  let head := (text ()).toList.takeWhile (· != '/')
-  if head.any "'\"\\".toList.contains then some parts
-  else if !head.any "$`".toList.contains || head.count '{' != head.count '}' || head.count '(' != head.count ')' || parts.any (fun p => match p with | .lit t => t.contains '{' | _ => false) then none
-  else
-    let after := match parts.dropWhile fun p => match p with | .lit t => !t.contains '/' | _ => true with
-      | .lit t :: rest => .lit (String.ofList (t.toList.dropWhile (· != '/'))) :: rest
-      | rest => rest
-    some (.tilde "" :: .sq (String.ofList (head.drop 1)) :: after)
-
 def readSWord (st : PSt) (value : Bool := false) (named : Bool := true) : Except SynErr (SWord × PSt) := do
   let start := st.pos
   let mut cur := st
@@ -1506,6 +1489,22 @@ def readSWord (st : PSt) (value : Bool := false) (named : Bool := true) : Except
     | none => pure ()
   | _ => pure ()
   return (expandAssignTilde false parts, cur)
+where
+  grown (next : Option Char) (braced : Unit → Bool) (p : SPart) : SPart :=
+    match p with
+    | .param name "" [] =>
+      if name.toList.head?.any isIdentStart && (next == some '{' || ((next == some ',' || next == some '}') && braced ())) then .param name "" [.lit ""] else p
+    | p => p
+  homeAndColon (first second : Option Char) (text : Unit → String) (parts : List SPart) : Option (List SPart) :=
+    if first != some '~' || second != some ':' then none else
+    let head := (text ()).toList.takeWhile (· != '/')
+    if head.any "'\"\\".toList.contains then some parts
+    else if !head.any "$`".toList.contains || head.count '{' != head.count '}' || head.count '(' != head.count ')' || parts.any (fun p => match p with | .lit t => t.contains '{' | _ => false) then none
+    else
+      let after := match parts.dropWhile fun p => match p with | .lit t => !t.contains '/' | _ => true with
+        | .lit t :: rest => .lit (String.ofList (t.toList.dropWhile (· != '/'))) :: rest
+        | rest => rest
+      some (.tilde "" :: .sq (String.ofList (head.drop 1)) :: after)
 
 def wordAsLit (w : SWord) : Option String :=
   match w with
