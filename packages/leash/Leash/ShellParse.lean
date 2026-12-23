@@ -2887,7 +2887,7 @@ def parseLines (src : String) (line : Option Nat := none) : Except SynErr (List 
   let st3 := pSkipHwsComment st2
   if !pEof st3 then
     throw { pos := st3.pos, msg := s!"unexpected token '{pPeek st3 |>.getD ' '}'", incomplete := false }
-  checkSubs (chars.length + 1) st3.subs
+  checkSubs (st3.cs.size + 1) st3.subs
   return cmds.map (patchHeredocs st2.bodies)
 where
   asksForPlace : Bool → List Char → Bool
@@ -2902,7 +2902,7 @@ where
 
 def parseScript (src : String) (line : Option Nat := none) : Except SynErr SCmd := do
   let (cmd, subs) ← parseBody src line
-  checkSubs (src.length + 1) subs
+  if !subs.isEmpty then checkSubs (src.length + 1) subs
   return cmd
 
 def isIncomplete (src : String) : Bool :=
