@@ -1074,6 +1074,12 @@ def expandAssignTilde (colons : Bool) (ps : List SPart) (start : Bool := true) (
     if !colons then ps
     else .arrElem name idx op (if isElse op then expandAssignTilde true arg else arg) :: expandAssignTilde colons rest false inner
   | p :: rest => if colons then p :: expandAssignTilde colons rest false inner else ps
+where
+  given (op : String) (arg : List SPart) : List SPart :=
+    let arg := expandAssignTilde false arg
+    if !op.endsWith "=" then arg else arg.map fun p => match p with
+      | .param _ _ _ | .arrElem _ _ _ _ => (expandAssignTilde true [p] false).headD p
+      | p => p
 
 def splitAssignEq (s : String) : Option (String × String) :=
   let rec go (acc : List Char) : List Char → Option (String × String)
@@ -1081,12 +1087,6 @@ def splitAssignEq (s : String) : Option (String × String) :=
     | '=' :: rest => some (String.ofList acc.reverse, String.ofList rest)
     | c :: rest => go (c :: acc) rest
   go [] s.toList
-where
-  given (op : String) (arg : List SPart) : List SPart :=
-    let arg := expandAssignTilde false arg
-    if !op.endsWith "=" then arg else arg.map fun p => match p with
-      | .param _ _ _ | .arrElem _ _ _ _ => (expandAssignTilde true [p] false).headD p
-      | p => p
 
 def appendName (k : String) : Option String :=
   if k.back == '+' then some (k.dropEnd 1).toString else none
@@ -1371,7 +1371,7 @@ def scanParamBraceF : Nat → Bool → PSt → Except SynErr (SPart × PSt)
   let orElse := fun (op : String) (s3 : PSt) => do
     let inDq := inDq && !op.endsWith "?"
     let (arg, s4) ← scanBraceExprF f inDq (fun _ => false) s3
-    close (whole op (if inDq then arg else splitAssignEq.given op arg)) s4
+    close (whole op (if inDq then arg else expandAssignTilde.given op arg)) s4
   match pPeek s2b with
   | none => throw { pos := st.pos, msg := "unterminated ${...}", incomplete := true }
   | some '}' => return (through (whole "" []), pAdv s2b)

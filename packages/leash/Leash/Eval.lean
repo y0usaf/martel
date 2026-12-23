@@ -3928,6 +3928,19 @@ where
       | [] => none
       | elems => some (" ".intercalate elems)
     | _ => none
+  direct (s : ReplState) (special : List Char → List Char) (w : SWord) : Option (List (String × List Char)) :=
+    let read : SPart → Option String := fun p => match p with
+      | .param name "" _ => if name == "@" || name == "*" then none else plain s p
+      | _ => none
+    let all := fun (ts : List String) => if ts.isEmpty then none else some (ts.map (·, []))
+    match w with
+    | [.dq [.param "@" "" _]] => all s.posArgs
+    | [.dq [.arrElem name [.lit "@"] "" _]] => all (arrayVals s name)
+    | [.dq [p]] => (read p).map fun t => [(t, [])]
+    | [p] => (read p).bind fun t =>
+      let ifs := (getShellVar s "IFS").getD " \t\n"
+      if t.isEmpty || t.any (fun (c : Char) => ifs.contains c) then none else some [(t, special t.toList)]
+    | _ => none
   counted : Nat → List SPart → List SPart
     | 0, ps => ps
     | n + 1, ps => ps.map fun p => match p with
@@ -3940,9 +3953,13 @@ where
     | [.param _ "" _] => idx
     | [.lit t] => if t.startsWith "~" && isAssocName s name then Leash.ShellParse.expandAssignTilde false idx else idx
     | _ => if isAssocName s name then Leash.ShellParse.expandAssignTilde false idx else counted 32 idx
-  stripsUnsplit (s : ReplState) (op : String) : SPart → Bool
-    | .arrElem name _ _ _ => (op.startsWith "#" || op.startsWith "%") && getShellVar s "IFS" == some "" && (isAssocName s name || (getArray s name).isSome)
-    | _ => false
+  homed (mode : WordMode) (put keep : WordFields → String → WordFields) (user home : String) (o : WordFields) : WordFields :=
+    if (mode matches .instead | .pieces) && !user.isEmpty && home == "~" ++ user then put o home else keep o home
+  cut (s : ReplState) (op : String) (p : SPart) (ts : List String) : Option (List String) := match p with
+    | .arrElem name _ _ _ =>
+      if ts.isEmpty || !(op.startsWith "#" || op.startsWith "%") || getShellVar s "IFS" != some "" then none
+      else some (if isAssocName s name || (getArray s name).isSome then ts.map (·.replace " " "\x01 ") else ts)
+    | _ => none
   which : SPart → String
     | .param n _ _ | .substr n _ | .each (.param n _ _) _ _ _ | .arrElem _ [.lit n] _ _ | .arrKeys _ n | .each (.arrElem _ [.lit n] _ _) _ _ _ => n
     | _ => ""
@@ -3955,7 +3972,6 @@ where
     | .substr "*" spec => .substr "@" spec
     | .each (.param "*" o arg) op pat rep => .each (.param "@" o arg) op pat rep
     | p => p
-  marked (t : String) : String := t.replace " " "\x01 "
   within (leaf : Bool → SPart → Bool) : Nat → Bool → List SPart → Bool
     | 0, _, _ => false
     | n + 1, inner, ps => ps.any fun p => leaf inner p || match p with
@@ -5608,11 +5624,11 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
       pure (s, .ok (String.intercalate (ifs.take 1).toString (arrayKeyList s name)))
     | .each target op _ _ =>
       let (cur, r) ← expandWordFieldsFuel f s .quoted [p] {} psRefOpt
-      let mark := if !quoted && target matches .arrElem _ [.lit "@"] _ _ && assignTarget.stripsUnsplit cur op target then assignTarget.marked else id
+      let mark := fun (ts : List String) => if !quoted && target matches .arrElem _ [.lit "@"] _ _ then (assignTarget.cut cur op target ts).getD ts else ts
       let sep := if quoted || !["/", "^", ","].any (fun c => op.startsWith c) then apart cur else " "
       pure (cur, r.map fun o =>
         let fields := if o.edge matches .inside then o.cur :: o.done else o.done
-        String.intercalate sep (fields.reverse.map fun ts => mark (String.join (ts.reverse.map (·.1)))))
+        String.intercalate sep (mark (fields.reverse.map fun ts => String.join (ts.reverse.map (·.1)))))
     | .substr name specPs =>
       let some v := lookupParamVal s name |
         pure (s, if s.nounset && !isNounsetExempt name then .error s!"\x01{name}: unbound variable" else .ok "")
@@ -5728,7 +5744,7 @@ def expandWordFieldsFuel (fuel : Nat) (s : ReplState) (mode : WordMode) (w : SWo
       | .sq t => out := if quoted then put cur out t else { keep out t with hadNull := out.hadNull || t.isEmpty }
       | .tilde u =>
         let home ← expandHome cur u
-        out := if !quoted && !(mode matches .plain) && !u.isEmpty && home == "~" ++ u then put cur out home else keep out home
+        out := assignTarget.homed mode (put cur) keep u home out
       | .each target op _ _ =>
         let (cur', r) ← applyPatOp (expandPartFlatFuel f · · psRefOpt) (expandCondPatFuel f · · · psRefOpt) (expandHeredocBodyFuel f) cur p (quoted || (whole && which p == "@" && first cur != " ")) apart
         cur := cur'
@@ -5738,8 +5754,10 @@ def expandWordFieldsFuel (fuel : Nat) (s : ReplState) (mode : WordMode) (w : SWo
           let strips := op.startsWith "%" || op.startsWith "#" || ["@E", "@P", "@a"].contains op
           let null := quoted && !isList && ts == [""] && which p != "*" &&
             (!strips || match target with | .param name _ _ => lookupParamVal cur name != some "" | _ => false)
-          out := if isList && !quoted && !ts.isEmpty && assignTarget.stripsUnsplit cur op target then put cur out (" ".intercalate (ts.map assignTarget.marked))
-            else if isList then putAll cur out p ts else if null then keep out "" else put cur out (ts.headD "")
+          out := if isList then (match if quoted then none else assignTarget.cut cur op target ts with
+              | some ts => put cur out (" ".intercalate ts)
+              | none => putAll cur out p ts)
+            else if null then keep out "" else put cur out (ts.headD "")
       | .keyed _ _ _ => pure ()
       | .dq ps =>
         if apart then
@@ -5841,6 +5859,7 @@ def expandWordsFuel (fuel : Nat) (s : ReplState) (ws : List SWord)
     let special := fun (cs : List Char) => if Leash.ShellGlob.hasGlobMeta cs || Leash.ShellGlob.hasExtOp cs then cs else []
     expandWordsM (fun st w => do
       if let [.lit t] := w then return (st, .ok (if t.isEmpty then [] else [(t, special t.toList)]))
+      if let some out := assignTarget.direct st special w then return (st, .ok out)
       let (cur, r) ← match w, declared w with
         | _, some (name, value) => do
           let (cur, r) ← expandPartsFlatFuel f st value psRefOpt false true

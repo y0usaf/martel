@@ -1123,6 +1123,7 @@ def formCases : List (String × String) :=
     ("form: tilde inside a default inside :=", shown ++ "HOME=/h; s ${a:=${v:-b:~}} \"$a\"; s ${b:=x:~:${v:-~:${w-c:~}}} ${c=${HOME:+b:~}}; s ${d:=${e:=b:~}}; y=${f:=b:~}; s \"$y\" \"$f\"; y=${v:-${g:=b:~}}; s \"$y\"; s ${v:-${w:-b:~}} ${k:=\"${v:-b:~}\"}"),
     ("form: an unknown user under IFS", shown ++ "IFS=q; s ~qzq/a ~qzq ${u:-~qzq/a} k=~qzq"),
     ("form: a cut of a plain variable read as a list with an empty IFS", shown ++ "IFS=; x='a b:c'; s ${x[@]%c} ${x[*]#a} k${x[@]%c}; y=${x[@]%c}; s \"$y\"; a=('a b:c' d); s ${a[@]%c}"),
+    ("form: one plain parameter or whole list as a word", shown ++ "set -- a '' 'b c' '*'; a=(1 '' '*' 'x y'); b=(); x='a:b'; e=; s \"$@\"; s \"${a[@]}\" \"${b[@]}\" \"${x[@]}\" \"${n[@]}\"; IFS=:; s $x \"$x\" $e \"$e\"; IFS=; y=' a b '; s $y \"$y\"; unset IFS; s $y \"$#\" $#; IFS=1; z=212; s $z \"$z\"; shift 4; s \"$@\"; (set -u; s \"$n\") 2>/dev/null; echo $?; (set -u; s \"$@\"); : > g1; g='g?'; IFS=' '; s $g \"$g\"; set -f; s $g"),
     ("form: a name goes on after a quoted parameter in a quoted default", shown ++ "v=1; va=2; s \"${u-\"$v\"a}\" \"${u-x\"$v\"a}\" ${u-\"$v\"a} \"${u-\"${v}\"a}\" \"${u-\"$v\"-}\"") ]
 
 def listingCases : List (String × String) :=
