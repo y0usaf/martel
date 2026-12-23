@@ -1174,11 +1174,13 @@ def expandGlobSegs (cwd : String) (isAbs : Bool) (segs0 : List (List Char))
   let segs := if trailing then segs0.dropLast else segs0
   let mut cur := initPaths
   let mut i := 0
+  let mut seen := false
   for seg in segs do
     i := i + 1
     if seg.isEmpty then
       continue
     if globstar && seg == ['*', '*'] then
+      seen := true
       let isLast := i == segs.length
       let mut nx : List String := []
       for base in cur do
@@ -1191,7 +1193,10 @@ def expandGlobSegs (cwd : String) (isAbs : Bool) (segs0 : List (List Char))
     if !(Leash.ShellGlob.hasUnescapedMeta seg || (ext && Leash.ShellGlob.hasExtOp seg)) then
       let lit := String.ofList (Leash.ShellGlob.unescapePat seg)
       cur := cur.map (fun p => if p == "/" then "/" ++ lit else if p.isEmpty then lit else p ++ "/" ++ lit)
+      if seen then
+        cur ← cur.filterM fun p => try (do discard (System.FilePath.mk (fsOf p)).symlinkMetadata; pure true) catch _ => pure false
     else
+      seen := true
       let patShowDot := seg.head? == some '.'
       let mut nextPaths : List String := []
       for base in cur do
