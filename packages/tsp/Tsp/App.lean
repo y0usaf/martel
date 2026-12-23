@@ -118,12 +118,12 @@ def tellMood {σ : Type} (app : App σ) (l : Live σ) : IO (Live σ) := do
   pure { l with mood }
 
 def draw {σ : Type} (app : App σ) (l : Live σ) : IO (Live σ) := do
-  let l ← tellMood app (← sendBlobs app l)
+  let l ← sendBlobs app l
   match l.session.flush (app.view l.state) with
-  | (session, none) => pure { l with session }
+  | (session, none) => tellMood app { l with session }
   | (session, some frame) =>
     let _ ← Sys.writeAll 1 (message .frame l.limit l.chunk frame)
-    pure { l with session, chunk := l.chunk + 1, state := app.drawn l.state }
+    tellMood app { l with session, chunk := l.chunk + 1, state := app.drawn l.state }
 
 def forward {σ : Type} (app : App σ) (l : Live σ) (e : Event) : IO (Option (Live σ)) := do
   pure ((← app.update l.state e).map fun state => { l with state })
