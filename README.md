@@ -85,6 +85,10 @@ packages/martel/.lake/build/bin/martel lean-build /tmp/cleanker.lir --auto-hooks
 
 Programs ignore `SIGPIPE`, as with stock Lean, so a write to a closed pipe fails with an error. With `--keep-sigpipe` a program keeps the setting it was started with, as C programs do: by default a closed pipe then ends it silently. With `--deep-stack` it runs on a 1 GiB stack that only takes memory when used; Cleanker needs it for `--strip-tests` on long string literals.
 
+`martel` stops with an error and writes no executable when the program it would emit has more than 2,097,152 functions or 67,108,864 instructions in one function; when a call, tail call, closure, thread start or signal handler gives a function fewer arguments than it takes; or when the functions that raise and lower reference counts are not the ones its lowering writes. The rules are in `packages/martel/Martel/Limits.lean`.
+
+Known limit: an object's reference count has 4 bytes. If a thread raises a count of 4,294,967,295 while other threads run, it wraps to zero and that object is never freed. An 8-byte helper would carry into the object's size field and corrupt it, so the helper stays as it is.
+
 ### Compare `martel` with the stock Lean compiler on random programs
 
 `DiffTest.lean` generates well-typed, terminating programs from fixed seeds, builds each with `martel` and with stock Lean's C backend, and compares stdout, stderr, exit code, crashes and memory growth. `cases` holds the smallest program for each mismatch it has found. `memory` runs a program under a small `ulimit -v` and expects `INTERNAL PANIC: out of memory` and exit status 1 for a failed heap chunk, large block and thread stack.
