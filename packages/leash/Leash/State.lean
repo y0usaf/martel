@@ -60,6 +60,7 @@ structure Place where
   exe : String := ""
   arg0 : String := "leash"
   subExits : List (Nat × Int) := []
+  plain : List String := []
 
 structure ShellExt where
   assocs : List (String × AssocArr) := []
@@ -865,7 +866,7 @@ def resetState (s : ReplState) : ReplState :=
     nullglob := false
     dotglob := false
     x := { s.x with assocs := [], localAssocs := [], namerefs := [], extglob := false, globstar := false, caseVars := [],
-                    functrace := false, errtrace := false, noclobber := false, pipeStatus := [0], place.subExits := [] } }
+                    functrace := false, errtrace := false, noclobber := false, pipeStatus := [0], place.subExits := [], place.plain := [] } }
 
 def transition {α : Type} (s : ReplState) (f : ReplState → Except String (ReplState × α)) :
     ReplState × Except String α :=

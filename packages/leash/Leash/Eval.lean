@@ -977,7 +977,7 @@ def getSpecialParam (s : ReplState) (name : String) : Option String :=
     let sep := match ifs.toList with | c :: _ => String.singleton c | [] => ""
     some (String.intercalate sep s.posArgs)
   | "$" => some (toString s.pid)
-  | "BASHPID" => some (toString (if s.x.jobPid == 0 then s.pid else s.x.jobPid))
+  | "BASHPID" => if s.x.place.plain.contains name then getShellVar s name else some (toString (if s.x.jobPid == 0 then s.pid else s.x.jobPid))
   | "PPID" => some (toString s.ppid)
   | "0" => some ((lookupAssoc "BASH_ARGV0" s.vars).getD s.x.place.arg0)
   | "-" => some (optFlagsStr s)
@@ -1004,6 +1004,7 @@ def getSpecialParam (s : ReplState) (name : String) : Option String :=
           | none =>
             let p := s.x.place
             let live := fun (v : String) => if p.on then some v else none
+            if p.plain.contains name then none else
             match name with
             | "LINENO" => live (toString p.line)
             | "SECONDS" => live (toString ((p.now - p.started) / 1000000000))
@@ -1036,7 +1037,7 @@ where
     { s with x.place.seed := (if t < 0 then t + 2147483647 else t).toNat % 4294967296 }
   face (seed : Nat) : Nat := ((seed >>> 16) ^^^ (seed &&& 65535)) &&& 32767
   rolled (s : ReplState) (raw : String) : ReplState × String :=
-    if !s.x.place.on || !containsSubstr raw "RANDOM" || (lookupAssoc "RANDOM" s.vars).isSome then (s, raw)
+    if !s.x.place.on || !containsSubstr raw "RANDOM" || (lookupAssoc "RANDOM" s.vars).isSome || s.x.place.plain.contains "RANDOM" then (s, raw)
     else
       let go := raw.toList.foldl (fun (acc : ReplState × List Char × List Char) c =>
         let (st, out, word) := acc
@@ -1055,14 +1056,14 @@ where
 def arrive (s : ReplState) (line : Nat) (text : String) (now : Int) :
     { r : ReplState // r.x.place.line = line ∧ r.x.place.on = true ∧ r.lastExit = s.lastExit } :=
   let p := s.x.place
-  let given := fun (name : String) => (lookupAssoc name s.vars).map (fun v => (v.trimAscii.toString.toInt?).getD 0)
+  let owned := ["LINENO", "SECONDS", "RANDOM"].filter (!p.plain.contains ·)
+  let given := fun (name : String) => (if owned.contains name then lookupAssoc name s.vars else none).map (fun v => (v.trimAscii.toString.toInt?).getD 0)
   let started := match given "SECONDS" with
     | some v => now - v * 1000000000
     | none => p.started
   let seed := match given "RANDOM" with
     | some v => (v % 4294967296).toNat
     | none => if p.reseed then ((now / 1000).toNat + s.pid * 7919 + p.seed * 31) % 4294967296 else p.seed
-  let owned := ["LINENO", "SECONDS", "RANDOM"]
   ⟨{ s with
       vars := if s.vars.any (owned.contains ·.1) then s.vars.filter (!owned.contains ·.1) else s.vars
       x.place := { p with
@@ -6160,9 +6161,13 @@ def evalArgvFuel (fuel : Nat) (s : ReplState) (cmdEnv : List (String × String))
                 st := unsetFunc st name
               else if unsetRef && (st.x.namerefs.find? (·.2.1 == name)).isSome then
                 st := { st with x.namerefs := st.x.namerefs.filter (·.2.1 != name) }
+              else if ["UID", "EUID", "PPID"].contains (refName st name) then
+                missing := missing ++ s!"unset: {name}: cannot unset: readonly variable\n"
               else
                 match unsetVarChecked st name with
                 | .ok st' =>
+                  let own := refName st name
+                  let st' := if ["RANDOM", "SRANDOM", "SECONDS", "LINENO", "BASHPID", "EPOCHSECONDS", "EPOCHREALTIME", "BASH_COMMAND", "BASH_SUBSHELL"].contains own && !st.locals.any (·.any (·.1 == own)) && !st.x.place.plain.contains own then { st' with x.place.plain := own :: st.x.place.plain } else st'
                   st := unsetAssocArr (unsetArray (unsetFunc (dropAttrs st' [refName st' name]) name) name) name
                   if !st.x.toExport.isEmpty then st := { st with x.toExport := st.x.toExport.filter (· != name) }
                   if name == "FUNCNAME" then st := { st with x.callNames := [] }
