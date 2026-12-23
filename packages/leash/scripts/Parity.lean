@@ -1175,11 +1175,14 @@ def knownDifferences : List (String × String) := [
     ("a readonly name in {a}> refuses before the file is created", "readonly a; exec {a}>f; echo $?; ls"),
     ("a write to a here-string descriptor reports no error", "echo 1<<<x; echo $?"),
     ("args: a tilde after a colon in a default", "p() { printf '<%s>' \"$@\"; echo; }; HOME=/h; v=q; p ${u:-~:$v} ${u:-~:$(echo ran >&2)}"),
+    ("args: a tilde in an argument under POSIXLY_CORRECT", "p() { printf '<%s>' \"$@\"; echo; }; HOME=/h; POSIXLY_CORRECT=1; p a=~")]
+
+def partialCases : List (String × String) :=
+  [ ("names: a name ending in part of a character ends", "mkdir a b c; touch a/$'z\\xf4' b/$'\\xf4' c/$'q\\xf4\\x8f'; for d in a b c; do cd $d; echo *; for f in *; do echo \"$f\"; done; cd ..; done | od -An -to1 -v"),
     ("args: a length glued to a name in a sum", "p() { printf '<%s>' \"$@\"; echo; }; x=abc k3=/; p {1..+3}$((k${#x}=5)) \"$k3\""),
-    ("args: a tilde in an argument under POSIXLY_CORRECT", "p() { printf '<%s>' \"$@\"; echo; }; HOME=/h; POSIXLY_CORRECT=1; p a=~"),
     ("args: a list index that changes its own variable", "p() { printf '<%s>' \"$@\"; echo; }; n=0 x='u w'; p $((n[n++]?0:x))")]
 
-def allCases : List (String × String) := argCases ++ listingCases ++ cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases ++ appendCases ++ exitTrapCases ++ arithErrorCases ++ modeCases ++ timeCases ++ processCases ++ quitCases ++ nameCases ++ printfCases ++ quoteCases ++ allexportCases ++ subscriptCases ++ keptCases ++ smallCases ++ readSignalCases ++ errexitCases ++ failedWriteCases ++ orderCases ++ noclobberCases ++ ambiguousCases ++ umaskCases ++ wordCases ++ procSubCases.map (fun (name, script) => (name, eachMode script)) ++ operatorCases ++ wholeTextCases ++ aliasCases ++ placeCases ++ refusedCases ++ scriptCases ++ restCases ++ formCases
+def allCases : List (String × String) := argCases ++ partialCases ++ listingCases ++ cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases ++ appendCases ++ exitTrapCases ++ arithErrorCases ++ modeCases ++ timeCases ++ processCases ++ quitCases ++ nameCases ++ printfCases ++ quoteCases ++ allexportCases ++ subscriptCases ++ keptCases ++ smallCases ++ readSignalCases ++ errexitCases ++ failedWriteCases ++ orderCases ++ noclobberCases ++ ambiguousCases ++ umaskCases ++ wordCases ++ procSubCases.map (fun (name, script) => (name, eachMode script)) ++ operatorCases ++ wholeTextCases ++ aliasCases ++ placeCases ++ refusedCases ++ scriptCases ++ restCases ++ formCases
 
 def interruptCases : List (String × String × String) :=
   [ ("external command", "sleep @", "130"),
