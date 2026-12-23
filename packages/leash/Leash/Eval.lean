@@ -5145,9 +5145,7 @@ def applyPatOp (expandPart : ReplState → SPart → IO (ReplState × Except Str
     | f + 1, c :: rest => do pure (String.singleton c ++ (← prompt f rest))
     | _, _ => pure ""
   let finish := fun (ts : List String) =>
-    if oneWord then (false, [String.intercalate (((getShellVar s "IFS").getD " ").take 1).toString ts])
-    else if isElem && isList && !quoted && !ts.isEmpty && assignTarget.stripsUnsplit s op then (false, [" ".intercalate (ts.map assignTarget.marked)])
-    else (isList, ts)
+    if oneWord then (false, [String.intercalate (((getShellVar s "IFS").getD " ").take 1).toString ts]) else (isList, ts)
   if op == "@P" then
     let mut cur := s
     let mut shown := []
@@ -5616,7 +5614,8 @@ def expandWordFieldsFuel (fuel : Nat) (s : ReplState) (mode : WordMode) (w : SWo
           let strips := op.startsWith "%" || op.startsWith "#" || ["@E", "@P", "@a"].contains op
           let null := quoted && !isList && ts == [""] && which p != "*" &&
             (!strips || match target with | .param name _ _ => lookupParamVal cur name != some "" | _ => false)
-          out := if isList then putAll cur out p ts else if null then keep out "" else put cur out (ts.headD "")
+          out := if isList && !quoted && !ts.isEmpty && target matches .arrElem _ _ _ _ && assignTarget.stripsUnsplit cur op then put cur out (" ".intercalate (ts.map assignTarget.marked))
+            else if isList then putAll cur out p ts else if null then keep out "" else put cur out (ts.headD "")
       | .keyed _ _ _ => pure ()
       | .dq ps =>
         if apart then
