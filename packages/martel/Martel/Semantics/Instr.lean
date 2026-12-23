@@ -367,7 +367,7 @@ def enterFrame (c : Choice) (m : Memory) (callee : FnId) (top : Nat) (callers : 
     | none => .halt (.exhausted .stack)
     | some base =>
       let size := p.stackSize callee
-      if base % 16 == 0 && m.stackLow ≤ base && base + size ≤ top && top ≤ m.stackHigh then
+      if base % 8 == 0 && m.stackLow ≤ base && base + size ≤ top && top ≤ m.stackHigh then
         match regs with
         | .ok regs => .next ⟨m.openFrame c.stale base size, ⟨⟨callee, 0, base, top, regs⟩, callers⟩⟩
         | .error e => .halt (.stuck e)
