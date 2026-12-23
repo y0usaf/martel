@@ -560,7 +560,6 @@ unproven Leash.ShellParse.pPeek
 unproven Leash.ShellParse.pPeekAt
 unproven Leash.ShellParse.pPipelineF
 unproven Leash.ShellParse.pPrefix
-unproven Leash.ShellParse.pSeq
 unproven Leash.ShellParse.pSeqF
 unproven Leash.ShellParse.pSimpleF
 unproven Leash.ShellParse.pSkipComment
@@ -617,7 +616,6 @@ unproven Leash.ShellParse.scanSqRaw
 unproven Leash.ShellParse.splitArithTriple
 unproven Leash.ShellParse.splitAssignEq
 unproven Leash.ShellParse.splitAssignWord
-unproven Leash.ShellParse.startsWord
 unproven Leash.ShellParse.stripLeadingTabs
 unproven Leash.ShellParse.takeOctalChars
 unproven Leash.ShellParse.tryParseArrSimple
