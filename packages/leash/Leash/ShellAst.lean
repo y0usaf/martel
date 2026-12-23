@@ -81,6 +81,7 @@ structure SRedir where
   fd : Nat
   op : SRedirOp
   target : SWord
+  into : Option SPart := none
 
 inductive CondExpr where
   | and (l r : CondExpr)
