@@ -118,7 +118,8 @@ def sendBlobs {σ : Type} (app : App σ) (l : Live σ) : IO (Live σ) :=
 def tellMood {σ : Type} (app : App σ) (l : Live σ) : IO (Live σ) := do
   let mood := app.mood l.state
   if app.inline.isNone || mood == l.mood then return l
-  let _ ← Sys.writeAll 1 s!"\x1b]7501;state={mood}:app={app.name}\x1b\\".toUTF8
+  let bell := if mood == "done" then "\x07" else ""
+  let _ ← Sys.writeAll 1 s!"{bell}\x1b]7501;state={mood}:app={app.name}\x1b\\".toUTF8
   pure { l with mood }
 
 def closing (id : String) : ByteArray :=
