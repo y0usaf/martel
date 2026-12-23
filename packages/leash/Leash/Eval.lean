@@ -6992,6 +6992,7 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
           let psRef ← IO.mkRef ([] : List UInt32)
           let saved ← IO.mkRef ([] : List (UInt32 × Option UInt32))
           let apart := inner matches .subshell _
+          let assigns := apart && rs.any (fun r => r.into.isSome || r.op matches .heredoc _ _ true || r.target.any (!· matches .lit _))
           let named := (inner matches .arrAssign _ _ _ | .arrElemAssign _ _ _ _) && (readsStdin rs || rs.any (·.into.isSome))
           try
             let opening := do
@@ -7004,7 +7005,7 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
             FileRules.run (·.2.exitCode) (fun sR e => tagged e || sR.x.abort.isSome) opening refuse fun sR => do
               let runSt := if rs.isEmpty then sR else { sR with interactiveTty := false, x.jobStdin := if readsStdin rs then 2 else 0 }
               let (sAfter0, res) ← evalSCmdFuel f runSt inner stdinOpt suppressErrexit
-              let sAfter := { (if apart then sameVars s sAfter0 else sAfter0) with interactiveTty := sR.interactiveTty, x.jobStdin := sR.x.jobStdin }
+              let sAfter := { (if assigns then sameVars s sAfter0 else sAfter0) with interactiveTty := sR.interactiveTty, x.jobStdin := sR.x.jobStdin }
               pure (setLastExit sAfter res.exitCode, res)
           finally
             redirRestore saved
