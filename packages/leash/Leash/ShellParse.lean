@@ -552,8 +552,8 @@ structure PSt where
   nextId : Nat := 0
   bodies : List (Nat × String) := []
   marks : Option (Nat × Nat) := none
-  sawCase : Bool := false
-  caseSubs : List String := []
+  recheck : Bool := false
+  subs : List String := []
 
 def pEof (st : PSt) : Bool := st.pos ≥ st.cs.size
 
@@ -926,7 +926,7 @@ def scanCmdSubBody (st : PSt) : Except SynErr (String × PSt) :=
     | some '<' =>
       if text then go f (pAdv s) stack hdQ
       else if pPeekAt s 1 != some '<' || top.place == .plain || top.place == .test then go f (pAdv s) (top.redirect :: rest) hdQ
-      else if pPeekAt s 2 == some '<' then go f (pAdv s 3) (top.redirect :: rest) hdQ
+      else if pPeekAt s 2 == some '<' then go f { pAdv s 3 with recheck := true } (top.redirect :: rest) hdQ
       else
         let (stripTabs, afterOp) :=
           if pPeekAt s 2 == some '-' then (true, pAdv s 3)
@@ -945,10 +945,10 @@ def scanCmdSubBody (st : PSt) : Except SynErr (String × PSt) :=
         if inDq || top.literal then go f (pAdv s) stack hdQ
         else do
           let (_, s') ← scanAnsiCRaw (pAdv s 2)
-          go f s' begun hdQ
+          go f { s' with recheck := true } begun hdQ
       | _ => go f (pAdv s) begun hdQ
     | some '(' =>
-      if text then go f (pAdv s) stack hdQ
+      if text then go f { pAdv s with recheck := true } stack hdQ
       else if top.place == .arm && !top.word then go f (pAdv s) ({ top with place := .pattern } :: rest) hdQ
       else if redirected then go f (pAdv s) ({} :: begun) hdQ
       else if (top.place == .start || top.place == .args || top.place == .loopVar) &&
@@ -957,12 +957,12 @@ def scanCmdSubBody (st : PSt) : Except SynErr (String × PSt) :=
         go f (pAdv s) ({ place := if arith then .plain else .start } :: { top with place := .start, word := false } :: rest) hdQ
       else go f (pAdv s) ({ place := .plain } :: { top with word := true } :: rest) hdQ
     | some ')' =>
-      if text then go f (pAdv s) stack hdQ
-      else if top.place == .pattern then go f { pAdv s with sawCase := true } ({ top with place := .start, word := false } :: rest) hdQ
+      if text then go f { pAdv s with recheck := true } stack hdQ
+      else if top.place == .pattern then go f { pAdv s with recheck := true } ({ top with place := .start, word := false } :: rest) hdQ
       else if top.cases > 0 then .error { pos := s.pos, msg := "syntax error near ')': expected 'esac'", incomplete := false }
       else if rest.isEmpty then
         let body := pSlice s start s.pos
-        .ok (body, { pAdv s with sawCase := false, caseSubs := if s.sawCase then body :: s.caseSubs else s.caseSubs })
+        .ok (body, { pAdv s with recheck := false, subs := if s.recheck then body :: s.subs else s.subs })
       else go f (pAdv s) rest hdQ
     | some '}' => go f (pAdv s) (if top.place == .brace && !inDq then rest else begun) hdQ
     | some ';' =>
@@ -2247,6 +2247,7 @@ where
       | .forArith _ _ _ _ => .at (lineAt p p.pos) head c
       | _ => .at (lineAt p p.pos) text c
 
+set_option maxHeartbeats 400000 in
 mutual
 
 def pSeqF (fuel : Nat) (stopFn : PSt → Bool) (st : PSt) : Except SynErr (SCmd × PSt) :=
@@ -2759,7 +2760,7 @@ def parseBody (src : String) (line : Option Nat) : Except SynErr (SCmd × List S
   let st3 := pSkipHwsComment st2
   if !pEof st3 then
     throw { pos := st3.pos, msg := s!"unexpected token '{pPeek st3 |>.getD ' '}'", incomplete := false }
-  return (patchHeredocs st2.bodies cmd, st3.caseSubs)
+  return (patchHeredocs st2.bodies cmd, st3.subs)
 
 theorem parseBody_refuses (src : String) (line : Option Nat) (e : SynErr)
     (h : pSeq isListStop { cs := src.toList.toArray, pos := 0, marks := line.map (0, ·) } = .error e) :
@@ -2786,7 +2787,7 @@ def parseLines (src : String) (line : Option Nat := none) : Except SynErr (List 
   let st3 := pSkipHwsComment st2
   if !pEof st3 then
     throw { pos := st3.pos, msg := s!"unexpected token '{pPeek st3 |>.getD ' '}'", incomplete := false }
-  checkSubs (chars.length + 1) st3.caseSubs
+  checkSubs (chars.length + 1) st3.subs
   return cmds.map (patchHeredocs st2.bodies)
 where
   asksForPlace : Bool → List Char → Bool
