@@ -846,6 +846,10 @@ theorem keywordAt_quote (s : PSt) (h : pPeekAt s 0 = some '"') : keywordAt s = "
     · simp at h
   simp [keywordAt, keywordFrom, first, isWordBreak]
 
+def wordIs (cs : Array Char) : List Char → Nat → Bool
+  | [], i => cs[i]?.all isWordBreak
+  | c :: rest, i => cs[i]? == some c && wordIs cs rest (i + 1)
+
 def mayBeKeyword (s : PSt) : Bool :=
   let next := s.cs[s.pos + 1]?.getD ' '
   match s.cs[s.pos]?.getD ' ' with
@@ -867,9 +871,11 @@ def Level.enter (l : Level) (s : PSt) : Level :=
   let l := { l with word := true }
   match l.place with
   | .start =>
-    let w := if mayBeKeyword s then keywordAt s else ""
+    if !mayBeKeyword s then { l with place := .args }
+    else if wordIs s.cs ['c', 'a', 's', 'e'] s.pos then { l with place := .subject, cases := l.cases + 1 }
+    else
+    let w := keywordAt s
     if w == "" then { l with place := .args }
-    else if w == "case" then { l with place := .subject, cases := l.cases + 1 }
     else if w == "esac" && l.cases > 0 then { l with cases := l.cases - 1 }
     else if w == "function" then { l with place := .name }
     else if w == "for" || w == "select" then { l with place := .loopVar }
@@ -878,11 +884,11 @@ def Level.enter (l : Level) (s : PSt) : Level :=
     else { l with place := .args }
   | .name => { l with place := .start }
   | .loopVar => { l with place := .loopDo }
-  | .loopDo => { l with place := if keywordAt s == "do" then .start else .args }
+  | .loopDo => { l with place := if wordIs s.cs ['d', 'o'] s.pos then .start else .args }
   | .subject => { l with place := .caseIn }
-  | .caseIn => { l with place := if keywordAt s == "in" then .arm else .args }
-  | .arm => if keywordAt s == "esac" then { l with place := .start, cases := l.cases - 1 } else { l with place := .pattern }
-  | .test => if keywordAt s == "]]" then { l with place := .start } else l
+  | .caseIn => { l with place := if wordIs s.cs ['i', 'n'] s.pos then .arm else .args }
+  | .arm => if wordIs s.cs ['e', 's', 'a', 'c'] s.pos then { l with place := .start, cases := l.cases - 1 } else { l with place := .pattern }
+  | .test => if wordIs s.cs [']', ']'] s.pos then { l with place := .start } else l
   | _ => l
 
 theorem Level.enter_args (l : Level) (s : PSt) (h : l.place = .args) :
