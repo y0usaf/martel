@@ -197,43 +197,25 @@ def cols (c : Char) : Nat :=
   else if (0x2300 ≤ n && n < 0x2C00) || (0x1F000 ≤ n && n < 0x1FB00) then if wideSymbols.any within then 2 else 1
   else charWidth c
 
-theorem cols_le_two (c : Char) : cols c ≤ 2 := by
-  have : charWidth c ≤ 2 := by
-    unfold charWidth
-    repeat' split
-    all_goals omega
-  unfold cols
-  extract_lets
-  repeat' split
-  all_goals omega
+def span (prev c : Char) : Nat :=
+  if (prev == '\u200D' && cols c == 2) || (0x1F3FB ≤ c.toNat && c.toNat ≤ 0x1F3FF && cols prev == 2) then 0
+  else if c == '\uFE0F' && cols prev == 1 && 0x2000 ≤ prev.toNat then 1
+  else cols c
 
-def step (w : Nat) (p : Nat × Nat) (c : Char) : Nat × Nat :=
-  if cols c == 0 then p else if p.2 + cols c > w then (p.1 + 1, cols c) else (p.1, p.2 + cols c)
+abbrev Pen := (Nat × Nat) × Char
 
-theorem step_fits (w : Nat) (p : Nat × Nat) (c : Char) (hw : 2 ≤ w) (hp : p.2 ≤ w) : (step w p c).2 ≤ w := by
-  have := cols_le_two c
-  unfold step
-  repeat' split
-  all_goals omega
-
-theorem steps_fit (w : Nat) (cs : List Char) (p : Nat × Nat) (hw : 2 ≤ w) (hp : p.2 ≤ w) : (cs.foldl (step w) p).2 ≤ w := by
-  induction cs generalizing p with
-  | nil => exact hp
-  | cons c _ ih => exact ih (step w p c) (step_fits w p c hw hp)
+def step (w : Nat) (s : Pen) (c : Char) : Pen :=
+  let n := span s.2 c
+  (if n == 0 then s.1 else if s.1.2 + n > w then (s.1.1 + 1, if c == '\uFE0F' then n + 1 else n) else (s.1.1, s.1.2 + n), c)
 
 def place (w : Nat) (s : String) (next : List Char) : { p : Nat × Nat // 2 ≤ w → p.2 < w } :=
   let d := (next.find? (cols · != 0)).getD ' '
-  let q := step w ((stripAnsiList s.toList).foldl (step w) (0, 0)) d
-  ⟨(q.1, q.2 - cols d), fun hw => by
-    have hd : cols d ≠ 0 := by
-      cases h : next.find? (cols · != 0) with
-      | none => simp only [d, h, Option.getD_none]; decide
-      | some x => simpa [d, h] using List.find?_some h
-    have : q.2 ≤ w := step_fits w _ d hw (steps_fit w _ (0, 0) hw (Nat.zero_le w))
-    show q.2 - cols d < w
-    omega⟩
+  let pen := (stripAnsiList s.toList).foldl (step w) ((0, 0), ' ')
+  let q := (step w pen d).1
+  if h : q.2 - span pen.2 d < w then ⟨(q.1, q.2 - span pen.2 d), fun _ => h⟩
+  else ⟨(q.1 + 1, 0), fun hw => Nat.lt_of_lt_of_le Nat.zero_lt_two hw⟩
 
-def clip (w lo hi : Nat) : Nat × Nat → Bool → (cs : List Char) → { r : List Char // r.Sublist cs }
+def clip (w lo hi : Nat) : Pen → Bool → (cs : List Char) → { r : List Char // r.Sublist cs }
   | _, _, [] => ⟨[], .slnil⟩
   | p, inEsc, c :: cs =>
     if inEsc || c == '\x1b' then
@@ -242,7 +224,7 @@ def clip (w lo hi : Nat) : Nat × Nat → Bool → (cs : List Char) → { r : Li
     else
       let q := step w p c
       let r := clip w lo hi q false cs
-      if lo ≤ q.1 && q.1 < hi then ⟨c :: r.val, r.property.cons_cons c⟩ else ⟨r.val, r.property.cons c⟩
+      if lo ≤ q.1.1 && q.1.1 < hi then ⟨c :: r.val, r.property.cons_cons c⟩ else ⟨r.val, r.property.cons c⟩
 
 structure Drawn where
   back : Nat := 0
@@ -281,7 +263,7 @@ def redraw (t : Theme) (p2 : String) (history : List String) (width : Nat) (st :
   let room := if tall == 0 then 1 else max 1 (tall - menuRows)
   let lo := at_.1 + 1 - room
   let bottom := min last.1 (lo + room - 1)
-  let text := (if lo == 0 then head else "") ++ String.ofList (clip w lo (lo + room) (place w head []).val false body.toList).val
+  let text := (if lo == 0 then head else "") ++ String.ofList (clip w lo (lo + room) ((stripAnsiList head.toList).foldl (step w) ((0, 0), ' ')) false body.toList).val
   let pad := if last.2 == 0 && last.1 == bottom && !(head ++ body).isEmpty then " \r" ++ esc ++ "K" else ""
   let rl := visibleLen rp
   let rpS := if st.searching || !menuLines.isEmpty || rp.isEmpty || last.1 != 0 || last.2 + rl + 2 > width then ""
