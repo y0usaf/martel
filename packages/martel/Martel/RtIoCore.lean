@@ -470,6 +470,41 @@ def buildRemoveFile (rt : RtIds) : IrFunc := mkFn .i64 do
     ret err
     pure #[(path, .i64)]
 
+def buildRename (rt : RtIds) : IrFunc := mkFn .i64 do
+    let path ← allocI64
+    let target ← allocI64
+    let cstr ← ibinImm .add path 32
+    let cstr2 ← ibinImm .add target 32
+    let rc ← syscall 82 #[cstr, cstr2]
+    let lbl_err ← freshLbl
+    brCmpImm .lt rc 0 lbl_err
+    let u ← cI64 1
+    let ok ← call rt.ioMakeOk #[u]
+    ret ok
+    label lbl_err
+    let z ← cI64 0
+    let eno ← ibin .sub z rc
+    let err ← call rt.ioErrnoErr #[eno, path]
+    ret err
+    pure #[(path, .i64), (target, .i64)]
+
+def buildChmod (rt : RtIds) : IrFunc := mkFn .i64 do
+    let path ← allocI64
+    let mode ← allocI64
+    let cstr ← ibinImm .add path 32
+    let rc ← syscall 90 #[cstr, mode]
+    let lbl_err ← freshLbl
+    brCmpImm .lt rc 0 lbl_err
+    let u ← cI64 1
+    let ok ← call rt.ioMakeOk #[u]
+    ret ok
+    label lbl_err
+    let z ← cI64 0
+    let eno ← ibin .sub z rc
+    let err ← call rt.ioErrnoErr #[eno, path]
+    ret err
+    pure #[(path, .i64), (mode, .i64)]
+
 def buildCurrentDir (rt : RtIds) : IrFunc := mkFn .i64 do
     let buf_off ← allocStack 4096
     let buf ← stackAddr buf_off

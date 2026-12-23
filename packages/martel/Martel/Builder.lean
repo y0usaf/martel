@@ -261,6 +261,8 @@ structure RtIds where
   arrSwapSlow : UInt32
   arrUsetSlow : UInt32
   baPushSlow : UInt32
+  ioRename : UInt32
+  ioChmod : UInt32
   deriving Inhabited
 
 def RtIds.reserve (funcs : Array IrFunc) : RtIds × Array IrFunc := Id.run do
@@ -308,6 +310,7 @@ def RtIds.reserve (funcs : Array IrFunc) : RtIds × Array IrFunc := Id.run do
     strHash := id 143, strIsValidPos := id 144, nameEq := id 145, natGcd := id 146, regionRead := id 147
     allocSlow := id 148, freeSlow := id 149, allocCtorSlow := id 150, arrPushSlow := id 151
     arrPopSlow := id 152, arrSwapSlow := id 153, arrUsetSlow := id 154, baPushSlow := id 155
+    ioRename := id 156, ioChmod := id 157
   }
   return (rt, fs)
 
@@ -330,7 +333,8 @@ def runtimeNames : Array String :=
     "mpnCmp", "intMag", "intFromSignNat", "arrExcl", "arrUset", "arrSetBang", "mkArray", "baPush", "taskPure",
     "taskMap", "taskBind", "mapTask", "promiseNew", "promiseResolve", "setStdin", "setStdout", "setStderr",
     "randomBytes", "strHash", "strIsValidPos", "nameEq", "natGcd", "regionRead", "allocSlow", "freeSlow",
-    "allocCtorSlow", "arrPushSlow", "arrPopSlow", "arrSwapSlow", "arrUsetSlow", "baPushSlow"]
+    "allocCtorSlow", "arrPushSlow", "arrPopSlow", "arrSwapSlow", "arrUsetSlow", "baPushSlow",
+    "ioRename", "ioChmod"]
 
 def setFn (fs : Array IrFunc) (id : UInt32) (f : IrFunc) : Array IrFunc := arrSet fs id.toNat f
 

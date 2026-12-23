@@ -1,4 +1,5 @@
 import Martel.Compat
+import MartelDigest
 
 namespace Martel.Elf
 
@@ -48,20 +49,17 @@ def image (code : ByteArray) (entryOffset : Nat) (rodata : ByteArray) (bssSize :
 def writeElf64 (path : System.FilePath) (code : ByteArray) (entryOffset : Nat)
     (rodata : ByteArray) (bssSize : Nat) : IO Unit := do
   let out := image code entryOffset rodata bssSize
+  let tmp : System.FilePath := s!"{path}.tmp-{← IO.monoNanosNow}"
   try
-    let _ ← try IO.FS.removeFile path; pure () catch _ => pure ()
-    let h ← IO.FS.Handle.mk path .write
+    let h ← IO.FS.Handle.mk tmp .write
     h.write out
     h.flush
-    let child ← IO.Process.spawn {
-      cmd := "chmod"
-      args := #["755", path.toString]
-      stdin := .null
-      stdout := .null
-      stderr := .null
-    }
-    let _ ← child.wait
+    unless MartelDigest.ofBytes (← IO.FS.readBinFile tmp) == MartelDigest.ofBytes out do
+      throw (IO.userError "what was written differs from the program")
+    MartelDigest.setRunBit tmp
+    IO.FS.rename tmp path
   catch e =>
+    try IO.FS.removeFile tmp catch _ => pure ()
     throw (IO.userError s!"write {path}: {e}")
 
 theorem le_length (n v : Nat) : (le n v).length = n := by

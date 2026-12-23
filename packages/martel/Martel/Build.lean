@@ -6,6 +6,7 @@ import Martel.Elf
 import Martel.BuildCache
 import Martel.BuildGraph
 import Martel.BuildCheck
+import MartelPins
 import Martel.Frozen
 
 namespace Martel.Build
@@ -26,6 +27,9 @@ structure LeanEnv where
   shortVersion : String
   libDir : String
   sysroot : String
+  exe : String
+  id : String
+  pinned : Option String
   deriving Inhabited
 
 structure BuildConfig where
@@ -36,6 +40,8 @@ structure BuildConfig where
   force : Bool := false
   quiet : Bool := false
   targets : Array String := #[]
+  lean : Option String := none
+  exporter : Option String := none
   deriving Inhabited
 
 structure ModCompileRes where
@@ -98,24 +104,67 @@ def runCmdInherit (cmd : String) (args : Array String)
     IO.eprintln s!"martel env: spawn {cmd}: {e}"
     return 127
 
-def probeLeanEnv : IO (Except String LeanEnv) := do
-  let tVer ← IO.asTask (runCmdCapture "lean" #["--short-version"]) .dedicated
-  let tLib ← IO.asTask (runCmdCapture "lean" #["--print-libdir"]) .dedicated
-  let tPfx ← IO.asTask (runCmdCapture "lean" #["--print-prefix"]) .dedicated
-  let rVer ← IO.ofExcept (← IO.wait tVer)
-  let rLib ← IO.ofExcept (← IO.wait tLib)
-  let rPfx ← IO.ofExcept (← IO.wait tPfx)
-  if rVer.rc != 0 then
-    return .error s!"failed to run lean --short-version (rc={rVer.rc}): {rVer.err}"
-  if rLib.rc != 0 then
-    return .error s!"failed to run lean --print-libdir (rc={rLib.rc}): {rLib.err}"
-  if rPfx.rc != 0 then
-    return .error s!"failed to run lean --print-prefix (rc={rPfx.rc}): {rPfx.err}"
-  return .ok {
-    shortVersion := rVer.out.trimAscii.toString
-    libDir := rLib.out.trimAscii.toString
-    sysroot := rPfx.out.trimAscii.toString
-  }
+def pinned (key : String) : Option String :=
+  MartelPins.text.splitOn "\n" |>.findSome? fun line =>
+    if strStartsWith line (key ++ "=") then some (String.ofList (line.toList.drop (key.length + 1)))
+    else none
+
+def leanAt (sysroot version toolchain : String) (expected : Option String) : LeanEnv :=
+  { shortVersion := version, sysroot := sysroot, libDir := s!"{sysroot}/lib/lean", exe := s!"{sysroot}/bin/lean",
+    id := s!"{version} {sha256Str toolchain}", pinned := expected }
+
+def probeLeanEnv (choice : Option String) : IO (Except String LeanEnv) := do
+  match choice with
+  | none =>
+    match pinned "sysroot", pinned "version", pinned "lean" with
+    | some sysroot, some version, some toolchain => return .ok (leanAt sysroot version toolchain (some toolchain))
+    | _, _, _ => return .error "this martel was built without a record of its Lean; name one with --lean PATH"
+  | some path =>
+    try
+      let real ← IO.FS.realPath path
+      let some sysroot := real.parent.bind (·.parent)
+        | return .error s!"--lean {path}: not the bin/lean of a Lean install"
+      unless real.fileName == some "lean" && (← (sysroot / "lib" / "lean").pathExists) do
+        return .error s!"--lean {path}: not the bin/lean of a Lean install"
+      let toolchain ← MartelDigest.ofToolchain sysroot.toString
+      let res ← runCmdCapture real.toString #["--short-version"]
+      if res.rc != 0 then
+        return .error s!"--lean {path}: --short-version failed (rc={res.rc}): {res.err}"
+      return .ok (leanAt sysroot.toString res.out.trimAscii.toString toolchain none)
+    catch e =>
+      return .error s!"--lean {path}: {e}"
+
+def verifyLean (lean : LeanEnv) : IO (Except String Unit) := do
+  let some expected := lean.pinned | return .ok ()
+  let found ← try MartelDigest.ofToolchain lean.sysroot catch _ => pure ""
+  if found == expected then return .ok ()
+  return .error s!"the Lean at {lean.sysroot} is missing or is not the one martel was built with; rebuild martel, or name a Lean with --lean PATH"
+
+structure Exporter where
+  digest : String
+  choice : Option String
+  deriving Inhabited
+
+def probeExporter (choice : Option String) : IO (Except String Exporter) := do
+  match choice with
+  | some path =>
+    try
+      let real ← IO.FS.realPath path
+      return .ok { digest := ← MartelDigest.ofFile real.toString, choice := some real.toString }
+    catch e =>
+      return .error s!"--exporter {path}: {e}"
+  | none =>
+    match pinned "exporterDigest" with
+    | some digest => return .ok { digest := digest, choice := none }
+    | none => return .error "this martel was built without a record of its exporter; name one with --exporter PATH"
+
+def findExporter (exporter : Exporter) : IO (Except String String) := do
+  if let some path := exporter.choice then return .ok path
+  let appDir := (parentDirOf (← IO.appPath).toString).getD "."
+  let candidates := [joinPath appDir "martel-ir-export"] ++ (pinned "exporter").toList
+  for path in candidates do
+    if (← fileDigest path) == some exporter.digest then return .ok path
+  return .error s!"no martel-ir-export matches the one martel was built with (looked at {String.intercalate ", " candidates}); rebuild martel, or name one with --exporter PATH"
 
 def detectCpuCount : IO Nat := do
   try
@@ -143,9 +192,10 @@ def makeLeanPath (absLibDir : String) (leanEnv : LeanEnv) : String :=
   absLibDir ++ ":" ++ leanEnv.libDir
 
 def compileOneModule (m : ModInfo) (idx : Nat) (oleanPath : String)
-    (leanPath : String) (sysroot : String) (leanThreads : Nat) : IO ModCompileRes := do
+    (leanPath leanExe : String) (sysroot : String) (leanThreads : Nat) : IO ModCompileRes := do
   let t0 ← IO.monoNanosNow
   ensureParentDir oleanPath
+  removeIfPresent oleanPath
   let mut args : Array String := #["-R", m.pkgDir, "-j", toString leanThreads, "-o", oleanPath]
   args := args ++ strictLeanFlagArgs
   args := args.push m.filePath
@@ -153,7 +203,7 @@ def compileOneModule (m : ModInfo) (idx : Nat) (oleanPath : String)
     ("LEAN_PATH", some leanPath),
     ("LEAN_SYSROOT", some sysroot)
   ]
-  let res ← runCmdCapture "lean" args none env
+  let res ← runCmdCapture leanExe args none env
   let t1 ← IO.monoNanosNow
   return {
     idx := idx
@@ -200,7 +250,7 @@ def drainTasks (active : Array (Nat × Task (Except IO.Error ModCompileRes))) : 
     let _ ← IO.wait task
 
 def compileModules (dag : ModDag) (selected : Array Bool) (modHashes : Array String)
-    (libDir cacheDir leanPath sysroot : String) (maxJobs : Nat) (force quiet : Bool) :
+    (libDir cacheDir leanPath : String) (lean : LeanEnv) (maxJobs : Nat) (force quiet : Bool) :
     IO (Except String (Nat × Nat)) := do
   let n := dag.mods.size
   let mut done : Array Bool := arrReplicate n false
@@ -213,12 +263,7 @@ def compileModules (dag : ModDag) (selected : Array Bool) (modHashes : Array Str
       let h := arrGetD modHashes i ""
       let hit ←
         if force then pure false
-        else
-          match ← readCacheHash (modCachePath cacheDir m.name) with
-          | some prev =>
-            if prev == h then fileExistsNonEmpty oleanPath
-            else pure false
-          | none => pure false
+        else pure (← cacheHit (modCachePath cacheDir m.name) h oleanPath).isSome
       if hit then
         done := arrSet done i true
         skipped := skipped + 1
@@ -226,6 +271,8 @@ def compileModules (dag : ModDag) (selected : Array Bool) (modHashes : Array Str
         toBuild := toBuild + 1
   if toBuild == 0 then
     return .ok (0, skipped)
+  if let .error e ← verifyLean lean then
+    return .error e
   let mut remDeps : Array Nat := arrReplicate n 0
   let mut ready : Array Nat := #[]
   for i in [0:n] do
@@ -256,7 +303,7 @@ def compileModules (dag : ModDag) (selected : Array Bool) (modHashes : Array Str
           ready := ready'
           let m := arrGetD dag.mods idx default
           let oleanPath := joinPath libDir m.oleanRel
-          let t ← IO.asTask (compileOneModule m idx oleanPath leanPath sysroot leanThreads) .dedicated
+          let t ← IO.asTask (compileOneModule m idx oleanPath leanPath lean.exe lean.sysroot leanThreads) .dedicated
           active := active.push (idx, t)
         else break
     if active.isEmpty then break
@@ -281,7 +328,8 @@ def compileModules (dag : ModDag) (selected : Array Bool) (modHashes : Array Str
             failMsg := some msg
         else
           let h := arrGetD modHashes res.idx ""
-          writeCacheHash (modCachePath cacheDir res.modName) h
+          let olean := joinPath libDir (arrGetD dag.mods res.idx default).oleanRel
+          let _ ← writeCacheRecord (modCachePath cacheDir res.modName) h olean
           done := arrSet done res.idx true
           compiled := compiled + 1
           unless quiet do
@@ -448,16 +496,15 @@ def compileLirAuto (lirPath outPath : String) (entry : Option String := none) : 
       | .error e => return .error s!"emit {lirPath}: {e}"
       | .ok (code, entryOff, _) =>
         ensureParentDir outPath
-        try IO.FS.removeFile outPath catch _ => pure ()
         Martel.Elf.writeElf64 outPath code entryOff lm.rodata lm.bssLen
         let md ← (System.FilePath.mk outPath).metadata
         return .ok md.byteSize.toNat
 
-def exportLirWith (exporterCmd : String) (exporterPrefixArgs : Array String)
+def exportLirWith (exporterCmd : String)
     (target : TargetSpec) (lirPath leanPath sysroot : String) : IO (Except String Nat) := do
   let t0 ← IO.monoNanosNow
   ensureParentDir lirPath
-  let mut args := exporterPrefixArgs
+  let mut args : Array String := #[]
   for em in target.entryMods do
     args := args.push "--module"
     args := args.push em
@@ -477,26 +524,6 @@ def exportLirWith (exporterCmd : String) (exporterPrefixArgs : Array String)
     return .error s!"export {target.name} failed (rc={res.rc}): {(res.err ++ res.out).trimAscii}"
   return .ok (elapsedUs t0 t1)
 
-def findBootstrapExporter (rootDir binDir : String) : IO (String × Array String) := do
-  let ownBin := joinPath binDir "martel-ir-export"
-  if ← fileExistsNonEmpty ownBin then
-    return (ownBin, #[])
-  match ← IO.getEnv "MARTEL_IR_EXPORT" with
-  | some p =>
-    if ← fileExistsNonEmpty p then
-      return (p, #[])
-  | none => pure ()
-  let appP ← IO.appPath
-  let appDir := (parentDirOf appP.toString).getD "."
-  let siblingBin := joinPath appDir "martel-ir-export"
-  if ← fileExistsNonEmpty siblingBin then
-    return (siblingBin, #[])
-  let scriptPath := joinPath rootDir "packages/martel/MartelExport/IrExport.lean"
-  if ← fileExistsNonEmpty scriptPath then
-    return ("lean", #["--run", scriptPath])
-  let localScript := joinPath rootDir "MartelExport/IrExport.lean"
-  return ("lean", #["--run", localScript])
-
 def rootHashPairs (dag : ModDag) (modHashes : Array String) (entryMods : Array String) : Array (String × String) := Id.run do
   let mut out : Array (String × String) := Array.mkEmpty entryMods.size
   for em in entryMods do
@@ -504,20 +531,6 @@ def rootHashPairs (dag : ModDag) (modHashes : Array String) (entryMods : Array S
     | some idx => out := out.push (em, arrGetD modHashes idx "")
     | none => out := out.push (em, "")
   return out
-
-def compilerContentHash (dag : ModDag) (modHashes : Array String) (leanVersion : String) : String :=
-  match dag.modIndex.get? "Martel.Main" with
-  | some idx => arrGetD modHashes idx leanVersion
-  | none => leanVersion
-
-def exporterContentHash (dag : ModDag) (modHashes : Array String) (leanVersion : String) : String :=
-  let h1 := match dag.modIndex.get? "MartelKernel" with
-    | some idx => arrGetD modHashes idx ""
-    | none => ""
-  let h2 := match dag.modIndex.get? "MartelExport.IrExport" with
-    | some idx => arrGetD modHashes idx ""
-    | none => ""
-  sha256Str s!"{leanVersion}|{h1}|{h2}"
 
 def compileLirViaSubproc (martelBin lirPath outPath entryFn : String) : IO (Except String Nat) := do
   ensureParentDir outPath
@@ -529,50 +542,48 @@ def compileLirViaSubproc (martelBin lirPath outPath entryFn : String) : IO (Exce
   return .ok md.byteSize.toNat
 
 def buildSingleBinary (target : TargetSpec) (dag : ModDag) (modHashes : Array String)
-    (martelBin exporterCmd : String) (exporterPrefixArgs : Array String) (exporterHash compilerHash : String)
-    (genDir binDir cacheDir leanPath sysroot : String) (force useSubproc : Bool) : IO BinBuildRes := do
+    (martelBin martelDigest : String) (lean : LeanEnv) (exporter : Exporter)
+    (genDir binDir cacheDir leanPath : String) (force useSubproc : Bool) : IO BinBuildRes := do
   let outPath := joinPath binDir target.name
   let lirPath := joinPath genDir (target.name ++ ".lir")
+  let failed (expUs : Nat) (e : String) : BinBuildRes :=
+    { name := target.name, outPath := outPath, skipped := false, exportUs := expUs, compileUs := 0, bytes := 0, err := some e }
   let rp := rootHashPairs dag modHashes target.entryMods
-  let lirHash := computeLirHash target.name exporterHash rp target.withInits
-  let binHash := computeBinHash target.name compilerHash lirHash
-  let binHit ←
-    if force then pure false
-    else
-      match ← readCacheHash (binCachePath cacheDir target.name) with
-      | some prev =>
-        if prev == binHash then fileExistsNonEmpty outPath
-        else pure false
-      | none => pure false
-  if binHit then
-    let md ← (System.FilePath.mk outPath).metadata
-    return { name := target.name, outPath := outPath, skipped := true, exportUs := 0, compileUs := 0, bytes := md.byteSize.toNat, err := none }
-  let lirHit ←
-    if force then pure false
-    else
-      match ← readCacheHash (lirCachePath cacheDir target.name) with
-      | some prev =>
-        if prev == lirHash then fileExistsNonEmpty lirPath
-        else pure false
-      | none => pure false
+  let lirKey := computeLirHash target.name (sha256Str s!"{lean.id}|{exporter.digest}") rp target.withInits
+  let lirSaved ←
+    if force then pure none
+    else cacheHit (lirCachePath cacheDir target.name) lirKey lirPath
   let mut expUs : Nat := 0
-  if !lirHit then
-    match ← exportLirWith exporterCmd exporterPrefixArgs target lirPath leanPath sysroot with
-    | .error e =>
-      return { name := target.name, outPath := outPath, skipped := false, exportUs := 0, compileUs := 0, bytes := 0, err := some e }
-    | .ok us =>
-      expUs := us
-      writeCacheHash (lirCachePath cacheDir target.name) lirHash
+  let lirDigest ← match lirSaved with
+    | some d => pure d
+    | none =>
+      if let .error e ← verifyLean lean then return failed 0 e
+      match ← findExporter exporter with
+      | .error e => return failed 0 e
+      | .ok exporterCmd =>
+        removeIfPresent lirPath
+        match ← exportLirWith exporterCmd target lirPath leanPath lean.sysroot with
+        | .error e => return failed 0 e
+        | .ok us =>
+          expUs := us
+          writeCacheRecord (lirCachePath cacheDir target.name) lirKey lirPath
+  let binKey := computeBinHash target.name martelDigest lirDigest
+  let binSaved ←
+    if force then pure none
+    else cacheHit (binCachePath cacheDir target.name) binKey outPath
+  if binSaved.isSome then
+    MartelDigest.setRunBit outPath
+    let md ← (System.FilePath.mk outPath).metadata
+    return { name := target.name, outPath := outPath, skipped := true, exportUs := expUs, compileUs := 0, bytes := md.byteSize.toNat, err := none }
   let tc0 ← IO.monoNanosNow
   let compRes ←
     if useSubproc then compileLirViaSubproc martelBin lirPath outPath target.entryFn
     else compileLirAuto lirPath outPath (some target.entryFn)
   match compRes with
-  | .error e =>
-    return { name := target.name, outPath := outPath, skipped := false, exportUs := expUs, compileUs := 0, bytes := 0, err := some e }
+  | .error e => return failed expUs e
   | .ok sz =>
     let tc1 ← IO.monoNanosNow
-    writeCacheHash (binCachePath cacheDir target.name) binHash
+    let _ ← writeCacheRecord (binCachePath cacheDir target.name) binKey outPath
     return { name := target.name, outPath := outPath, skipped := false, exportUs := expUs, compileUs := elapsedUs tc0 tc1, bytes := sz, err := none }
 
 def resolveRequest (ws : Workspace) (dag : ModDag) (reqTargets : Array String) :
@@ -656,6 +667,8 @@ def parseBuildConfig (cur : BuildConfig) : List String → Except String BuildCo
   | "--root" :: d :: rest => parseBuildConfig { cur with rootDir := d } rest
   | "--out" :: d :: rest => parseBuildConfig { cur with outDir := d } rest
   | "--cache" :: d :: rest => parseBuildConfig { cur with cacheDir := d } rest
+  | "--lean" :: p :: rest => parseBuildConfig { cur with lean := some p } rest
+  | "--exporter" :: p :: rest => parseBuildConfig { cur with exporter := some p } rest
   | "--force" :: rest => parseBuildConfig { cur with force := true } rest
   | "-q" :: rest => parseBuildConfig { cur with quiet := true } rest
   | "--quiet" :: rest => parseBuildConfig { cur with quiet := true } rest
@@ -665,7 +678,7 @@ def parseBuildConfig (cur : BuildConfig) : List String → Except String BuildCo
 
 def runBuildWithConfig (cfg : BuildConfig) : IO UInt32 := do
   let tStart ← IO.monoNanosNow
-  let envTask ← IO.asTask probeLeanEnv .dedicated
+  let envTask ← IO.asTask (probeLeanEnv cfg.lean) .dedicated
   let ws ← match ← discoverWorkspace cfg.rootDir with
     | .ok w => pure w
     | .error e =>
@@ -702,9 +715,9 @@ def runBuildWithConfig (cfg : BuildConfig) : IO UInt32 := do
   let maxJobs ← match cfg.jobs with
     | some j => pure (if j == 0 then 1 else j)
     | none => detectCpuCount
-  let modHashes := computeAllModHashes dag leanEnv.shortVersion
+  let modHashes := computeAllModHashes dag leanEnv.id
   let tComp0 ← IO.monoNanosNow
-  let (compiled, skipped) ← match ← compileModules dag selected modHashes libDir cfg.cacheDir leanPath leanEnv.sysroot maxJobs cfg.force cfg.quiet with
+  let (compiled, skipped) ← match ← compileModules dag selected modHashes libDir cfg.cacheDir leanPath leanEnv maxJobs cfg.force cfg.quiet with
     | .ok r => pure r
     | .error e =>
       IO.eprintln s!"martel build: {e}"
@@ -716,43 +729,22 @@ def runBuildWithConfig (cfg : BuildConfig) : IO UInt32 := do
   if !bins.isEmpty then
     let appP ← IO.appPath
     let martelBin := appP.toString
-    let compilerHash := compilerContentHash dag modHashes leanEnv.shortVersion
-    let expContentHash := exporterContentHash dag modHashes leanEnv.shortVersion
-    let exporterTarget? := ws.targets.find? (fun t => t.name == "martel-ir-export")
-    let exporterBinPath := joinPath binDir "martel-ir-export"
-    let wantExporterInBins := bins.any (fun t => t.name == "martel-ir-export")
-    match exporterTarget? with
-    | some expTarget =>
-      let needBuildExporter ←
-        if wantExporterInBins then pure true
-        else pure !(← fileExistsNonEmpty exporterBinPath)
-      if needBuildExporter then
-        let (bootCmd, bootArgs) ← findBootstrapExporter cfg.rootDir binDir
-        let r ← buildSingleBinary expTarget dag modHashes martelBin bootCmd bootArgs expContentHash compilerHash genDir binDir cfg.cacheDir leanPath leanEnv.sysroot cfg.force true
-        match r.err with
-        | some e =>
-          IO.eprintln s!"martel build: {e}"
-          return 1
-        | none =>
-          if wantExporterInBins then
-            if r.skipped then binSkipped := binSkipped + 1
-            else
-              binBuilt := binBuilt + 1
-              unless cfg.quiet do
-                IO.println s!"  [elf64] {r.name} -> {r.outPath} ({r.bytes} B, export={r.exportUs} µs, codegen={r.compileUs} µs)"
-    | none => pure ()
-    let otherBins := bins.filter (fun t => t.name != "martel-ir-export")
-    if !otherBins.isEmpty then
-      let (expCmd, expArgs) ←
-        if ← fileExistsNonEmpty exporterBinPath then
-          pure (exporterBinPath, #[])
-        else
-          findBootstrapExporter cfg.rootDir binDir
-      let tasks ← otherBins.mapM fun t =>
-        IO.asTask (buildSingleBinary t dag modHashes martelBin expCmd expArgs expContentHash compilerHash genDir binDir cfg.cacheDir leanPath leanEnv.sysroot cfg.force true) .dedicated
-      let mut linkErr : Option String := none
-      for task in tasks do
-        let r ← IO.ofExcept (← IO.wait task)
+    let some martelDigest ← fileDigest martelBin
+      | IO.eprintln s!"martel build: cannot read {martelBin}"
+        return 1
+    let exporter ← match ← probeExporter cfg.exporter with
+      | .ok x => pure x
+      | .error e =>
+        IO.eprintln s!"martel build: {e}"
+        return 1
+    let tasks ← bins.mapM fun t =>
+      IO.asTask (buildSingleBinary t dag modHashes martelBin martelDigest leanEnv exporter genDir binDir cfg.cacheDir leanPath cfg.force true) .dedicated
+    let mut linkErr : Option String := none
+    for task in tasks do
+      match ← IO.wait task with
+      | .error e =>
+        if linkErr.isNone then linkErr := some (toString e)
+      | .ok r =>
         match r.err with
         | some e =>
           if linkErr.isNone then linkErr := some e
@@ -762,11 +754,11 @@ def runBuildWithConfig (cfg : BuildConfig) : IO UInt32 := do
             binBuilt := binBuilt + 1
             unless cfg.quiet do
               IO.println s!"  [elf64] {r.name} -> {r.outPath} ({r.bytes} B, export={r.exportUs} µs, codegen={r.compileUs} µs)"
-      match linkErr with
-      | some e =>
-        IO.eprintln s!"martel build: {e}"
-        return 1
-      | none => pure ()
+    match linkErr with
+    | some e =>
+      IO.eprintln s!"martel build: {e}"
+      return 1
+    | none => pure ()
   let tEnd ← IO.monoNanosNow
   unless cfg.quiet do
     IO.println s!"martel build ok: mods={compiled} compiled, {skipped} cached ({elapsedUs tComp0 tComp1} µs); bins={binBuilt} built, {binSkipped} cached ({elapsedUs tLink0 tEnd} µs); total={elapsedUs tStart tEnd} µs"
@@ -779,22 +771,24 @@ def runBuild (args : List String) : IO UInt32 := do
     return 1
   | .ok cfg => runBuildWithConfig cfg
 
-def parseEnvArgs (rootDir : String) (printPathOnly : Bool) : List String → Except String (String × Bool × List String)
-  | [] => .ok (rootDir, printPathOnly, [])
-  | "--root" :: d :: rest => parseEnvArgs d printPathOnly rest
-  | "--print-path" :: rest => parseEnvArgs rootDir true rest
-  | "--" :: cmdArgs => .ok (rootDir, printPathOnly, cmdArgs)
+def parseEnvArgs (rootDir : String) (printPathOnly : Bool) (lean : Option String) :
+    List String → Except String (String × Bool × Option String × List String)
+  | [] => .ok (rootDir, printPathOnly, lean, [])
+  | "--root" :: d :: rest => parseEnvArgs d printPathOnly lean rest
+  | "--lean" :: p :: rest => parseEnvArgs rootDir printPathOnly (some p) rest
+  | "--print-path" :: rest => parseEnvArgs rootDir true lean rest
+  | "--" :: cmdArgs => .ok (rootDir, printPathOnly, lean, cmdArgs)
   | cmd :: rest =>
     if strStartsWith cmd "-" then .error s!"unknown env flag: {cmd}"
-    else .ok (rootDir, printPathOnly, cmd :: rest)
+    else .ok (rootDir, printPathOnly, lean, cmd :: rest)
 
 def runEnv (args : List String) : IO UInt32 := do
-  match parseEnvArgs "." false args with
+  match parseEnvArgs "." false none args with
   | .error e =>
     IO.eprintln s!"martel env: {e}"
     return 1
-  | .ok (rootDir, printPathOnly, cmdArgs) =>
-    let leanEnv ← match ← probeLeanEnv with
+  | .ok (rootDir, printPathOnly, lean, cmdArgs) =>
+    let leanEnv ← match ← probeLeanEnv lean with
       | .ok e => pure e
       | .error e =>
         IO.eprintln s!"martel env: {e}"
@@ -810,11 +804,14 @@ def runEnv (args : List String) : IO UInt32 := do
         IO.println s!"LEAN_PATH={leanPath}"
       return 0
     | cmd :: rest =>
+      if let .error e ← verifyLean leanEnv then
+        IO.eprintln s!"martel env: {e}"
+        return 1
       let env : Array (String × Option String) := #[
         ("LEAN_PATH", some leanPath),
         ("LEAN_SYSROOT", some leanEnv.sysroot)
       ]
-      runCmdInherit cmd rest.toArray none env
+      runCmdInherit (if cmd == "lean" then leanEnv.exe else cmd) rest.toArray none env
 
 def inventoryWorkspaceFiles (rootDir : String) : IO (Except String (Array String)) := do
   let res ← runCmdCapture "git" #["ls-files", "-z", "--cached", "--others", "--exclude-standard"] (some rootDir)
@@ -854,11 +851,14 @@ def runCheck (args : List String) : IO UInt32 := do
       return 1
   let tStart ← IO.monoNanosNow
   let mut failures : Nat := 0
-  let leanEnv ← match ← probeLeanEnv with
+  let leanEnv ← match ← probeLeanEnv cfg.lean with
     | .ok e => pure e
     | .error e =>
       IO.eprintln s!"FAIL lean toolchain probe: {e}"
       return 1
+  if let .error e ← verifyLean leanEnv then
+    IO.eprintln s!"FAIL lean toolchain probe: {e}"
+    return 1
   let ws ← match ← discoverWorkspace cfg.rootDir with
     | .ok w => pure w
     | .error e =>
@@ -935,11 +935,11 @@ def runCheck (args : List String) : IO UInt32 := do
     if let some pkg := frozenPkg then
       let promiseScript ← resolveAbsPath (joinPath pkg.dir "scripts/Promises.lean")
       (promiseSpecs ws).mapM fun (dir, spec) =>
-        IO.asTask (runCmdCapture "lean" #[promiseScript] (some dir) (env.push ("PROMISES", some spec))) .dedicated
+        IO.asTask (runCmdCapture leanEnv.exe #[promiseScript] (some dir) (env.push ("PROMISES", some spec))) .dedicated
     else pure #[]
   if let some pkg := frozenPkg then
     let tca ← IO.monoNanosNow
-    let res ← runCmdCapture "lean" #["scripts/FrozenClosure.lean"] (some pkg.dir) env
+    let res ← runCmdCapture leanEnv.exe #["scripts/FrozenClosure.lean"] (some pkg.dir) env
     let tcb ← IO.monoNanosNow
     if res.rc == 0 && strContains res.out closureOk then
       IO.println s!"  ok   {(res.out.splitOn "\n").headD closureOk} [{elapsedUs tca tcb} µs]"
@@ -963,7 +963,7 @@ def runCheck (args : List String) : IO UInt32 := do
     for l in lines do IO.println s!"    {l}"
   let t5a ← IO.monoNanosNow
   let axTasks ← ws.axiomScripts.mapM fun (pkgDir, relScript) =>
-    IO.asTask (runCmdCapture "lean" #[relScript] (some pkgDir) env) .dedicated
+    IO.asTask (runCmdCapture leanEnv.exe #[relScript] (some pkgDir) env) .dedicated
   let mut axTotal : Nat := 0
   let mut axFail : Nat := 0
   for i in [0:ws.axiomScripts.size] do
@@ -984,7 +984,7 @@ def runCheck (args : List String) : IO UInt32 := do
     IO.println s!"  FAIL axiom audits ({axFail} script failures) [{elapsedUs t5a t5b} µs]"
   let t6a ← IO.monoNanosNow
   let negTasks ← ws.negativeTests.mapM fun (pkgDir, relTest) =>
-    IO.asTask (runCmdCapture "lean" #[relTest] (some pkgDir) env) .dedicated
+    IO.asTask (runCmdCapture leanEnv.exe #[relTest] (some pkgDir) env) .dedicated
   let mut negFail : Nat := 0
   for i in [0:ws.negativeTests.size] do
     let (pkgDir, relTest) := arrGetD ws.negativeTests i ("", "")

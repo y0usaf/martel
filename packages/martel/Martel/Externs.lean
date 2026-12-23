@@ -74,6 +74,8 @@ inductive RtFn where
   | ioHandleFlush
   | ioCreateDir
   | ioRemoveFile
+  | ioRename
+  | ioChmod
   | ioRealPath
   | ioCurrentDir
   | ioAppPath
@@ -180,6 +182,8 @@ def RtFn.id (f : RtFn) (rt : RtIds) : UInt32 :=
   | .ioHandleFlush => rt.ioHandleFlush
   | .ioCreateDir => rt.ioCreateDir
   | .ioRemoveFile => rt.ioRemoveFile
+  | .ioRename => rt.ioRename
+  | .ioChmod => rt.ioChmod
   | .ioRealPath => rt.ioRealPath
   | .ioCurrentDir => rt.ioCurrentDir
   | .ioAppPath => rt.ioAppPath
@@ -371,6 +375,8 @@ def externTable : Array ExternDesc := #[
   { name := "IO.FS.createDir", minArity := 1, kind := .rtCall .ioCreateDir #[0] },
   { name := "IO.FS.realPath", minArity := 1, kind := .rtCall .ioRealPath #[0] },
   { name := "IO.FS.removeFile", minArity := 1, kind := .rtCall .ioRemoveFile #[0] },
+  { name := "IO.FS.rename", minArity := 2, kind := .rtCall .ioRename #[0, 1] },
+  { name := "IO.Prim.setAccessRights", minArity := 2, kind := .rtCall .ioChmod #[0, 1] },
   { name := "Posix.dup2", minArity := 2, kind := .posix (.sys 33 0 true) },
   { name := "Posix.fcntl", minArity := 3, kind := .posix (.sys 72 0 true) },
   { name := "Posix.close", minArity := 1, kind := .posix (.sys 3 0 true) },
