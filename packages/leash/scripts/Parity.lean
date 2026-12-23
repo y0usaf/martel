@@ -970,6 +970,33 @@ echo end"),
     ("after a subshell", "(:; echo in; @); echo out; ls") ] : List (String × String)).flatMap fun (name, text) =>
     ["alias q=1", "unalias -a"].map fun cmd => (s!"{cmd}: {name}", text.replace "@" cmd)
 
+def caseSubCases : List (String × String) :=
+  [ ("case in a substitution: in an assignment", "E=$(case a in a) echo hit;; esac); echo $E"),
+    ("case in a substitution: in quotes", "echo \"$(case a in a) echo hit;; esac)\"; echo \"$(case a in a) echo \"x $(case b in b) echo \"y)\";; esac)\";; esac) z\""),
+    ("case in a substitution: in a loop", "E=$(for d in a b; do case $d in a) echo hit;; esac; done); echo $E; echo $(set -- 1; for x do case $x in 1) echo hit;; esac; done)"),
+    ("case in a substitution: in <( )", "cat <(for d in a; do case $d in a) echo hit;; esac; done); cat < <(case a in (a) echo two;; esac)"),
+    ("case in a substitution: in >( )", "echo x > >(case a in a) cat > out;; esac); sleep 0.3"),
+    ("case in a substitution: in a subshell, a function and an array", "(case a in a) echo hit;; esac); f() { case $1 in a) echo \"$(case $1 in a) echo f;; esac)\";; esac; }; f a; b=($(case a in a) echo p q;; esac) z); echo ${#b[@]}; g() case a in a) echo g;; esac; echo $(g)"),
+    ("case in a substitution: in a here-document", "cat <<X\n$(case a in a) echo hit;; esac)\nX"),
+    ("case in a substitution: in a default, an index and arithmetic", "a=(1 2 3); echo ${u:-$(case a in a) echo hit;; esac)} ${a[$(case a in a) echo 1;; esac)]} $(( $(case a in a) echo 3;; esac) + 1 )) ${u:+$(case a in a) echo no;; esac)}"),
+    ("case in a substitution: the word as an argument", "echo $(echo case in a) $(for case in 1 2; do echo $case; done) $(a=(case esac in); echo ${a[@]}) $([[ case == case && ( case == case ) ]] && echo ok)"),
+    ("case in a substitution: variables and files of that name", "case=1; esac=2; echo $(echo $case $esac; case=3; echo $case $((case+1))); : > case; : > esac; echo $(ls case; cat < case; echo esac)"),
+    ("case in a substitution: the word in quotes", "echo $(echo \"case\" x 'esac'; \"case\" a 2>/dev/null; echo $?)"),
+    ("case in a substitution: the word in a comment", "echo $(echo a # case a in a) b\necho c)"),
+    ("case in a substitution: the word in a here-document", "echo $(cat <<X\ncase a in\nX\n); echo $(case a in a) cat <<X\nx ) y esac\nX\n;; esac)"),
+    ("case in a substitution: nested", "echo $(case a in a) case b in b) echo hit;; esac;; esac) $(case a in a) case b in b) echo hit;; esac esac)"),
+    ("case in a substitution: a substitution in the pattern", "echo $(case a in $(echo a)) echo hit;; esac) $(case a in $(case b in b) echo a;; esac)) echo hit;; esac)"),
+    ("case in a substitution: (a) and a) mixed", "for i in a b c; do echo $(case $i in (a) echo 1;; b) echo 2;; (c) echo 3;; esac); done"),
+    ("case in a substitution: a|b)", "echo $(case b in a|b) echo hit;; esac) $(case b in (a | b) echo hit;; esac) $(case a in a|esac) echo hit;; esac)"),
+    ("case in a substitution: empty", "echo $(case a in esac)x $(case a in a) ;; esac)y $(case a in a) esac)z"),
+    ("case in a substitution: newlines and comments", "x=$(case a # c )\n\n# d )\nin # e )\n\n# f )\na) # g )\n\necho hit # h )\n;; # i )\n# j )\nesac # k )\n); echo $x"),
+    ("case in a substitution: beside arithmetic", "echo $((1+2)) $(case a in a) echo $((3+4)) $((1<<2));; esac) $(((case+1)*2)) $(((i=3)); case $i in 3) echo hit;; esac)"),
+    ("case in a substitution: an alias of that name", "alias k=case; echo $(alias k) $(case a in a) echo hit;; esac)"),
+    ("case in a substitution: unfinished input", "printf 'E=$(case a in a) echo hit\\n;; esac)\\necho got $E\\n' | $(readlink /proc/$$/exe)"),
+    ("case in a substitution: unfinished at the end", "printf 'echo a\\necho $(case a in a) echo hit\\n' > s; $(readlink /proc/$$/exe) s; echo $?"),
+    ("case in a substitution: a mistake", "for t in 'echo hit)' 'echo hit;; esac esac)' 'a) echo hit;; esac)'; do printf 'echo $(case a in a) %s; echo after\\n' \"$t\" > s; $(readlink /proc/$$/exe) s; echo $?; done"),
+    ("case in a substitution: a bracket, quote or word in another place", "echo $(echo ${u:-a)b}; echo c) $(echo $'a\\'b') $(cat <<<x\necho b) $(echo ${u:-; case b}; echo c)") ]
+
 def aliasCases : List (String × String) :=
   [ ("alias: list, show and remove", "alias q=\"echo hi\" r=2; alias; alias q; unalias q; alias; alias q; echo $?; unalias nope r; echo $?; alias; unalias -a; echo $?; unalias; echo $?"),
     ("alias: not used by a command text", "alias q=\"echo hi\"
@@ -1044,7 +1071,7 @@ def scriptCases : List (String × String) :=
     ("POSIXLY_CORRECT: grep", "exec 2>&1; printf 'a\\nb\\n' > f; grep a f -c; echo $?; POSIXLY_CORRECT=1 grep a f -c; echo $?; POSIXLY_CORRECT=; grep a f -c; echo $?; export POSIXLY_CORRECT; grep a f -c; echo $?; export -n POSIXLY_CORRECT; grep a f -c; echo $?"),
     ("_POSIX2_VERSION: tail", "exec 2>&1; printf 'a\\nb\\n' > f; _POSIX2_VERSION=200112 tail f -1; echo $?; export _POSIX2_VERSION=199209; tail f -1; echo $?") ]
 
-def allCases : List (String × String) := argCases ++ cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases ++ appendCases ++ exitTrapCases ++ arithErrorCases ++ modeCases ++ timeCases ++ processCases ++ quitCases ++ nameCases ++ printfCases ++ quoteCases ++ allexportCases ++ subscriptCases ++ keptCases ++ smallCases ++ readSignalCases ++ errexitCases ++ failedWriteCases ++ orderCases ++ noclobberCases ++ ambiguousCases ++ umaskCases ++ wordCases ++ procSubCases.map (fun (name, script) => (name, eachMode script)) ++ operatorCases ++ wholeTextCases ++ aliasCases ++ placeCases ++ refusedCases ++ scriptCases
+def allCases : List (String × String) := argCases ++ cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases ++ appendCases ++ exitTrapCases ++ arithErrorCases ++ modeCases ++ timeCases ++ processCases ++ quitCases ++ nameCases ++ printfCases ++ quoteCases ++ allexportCases ++ subscriptCases ++ keptCases ++ smallCases ++ readSignalCases ++ errexitCases ++ failedWriteCases ++ orderCases ++ noclobberCases ++ ambiguousCases ++ umaskCases ++ wordCases ++ procSubCases.map (fun (name, script) => (name, eachMode script)) ++ operatorCases ++ wholeTextCases ++ caseSubCases ++ aliasCases ++ placeCases ++ refusedCases ++ scriptCases
 
 def interruptCases : List (String × String × String) :=
   [ ("external command", "sleep @", "130"),
