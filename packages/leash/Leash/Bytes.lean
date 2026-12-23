@@ -52,12 +52,30 @@ def decode (b : ByteArray) : String :=
   | some s => if mayHoldRaw b then decodeSlow b (b.size + 1) 0 "" else s
   | none => decodeSlow b (b.size + 1) 0 ""
 
+def rawAt (u : ByteArray) (i : Nat) : Bool :=
+  u.get! i == 0xF4 && i + 3 < u.size && u.get! (i + 1) == 0x8F &&
+    u.get! (i + 2) &&& 0xFC == 0xBC && u.get! (i + 3) &&& 0xC0 == 0x80
+
+theorem rawAt_lead (u : ByteArray) (i : Nat) (h : rawAt u i = true) : u.get! i = 0xF4 := by
+  simp only [rawAt, Bool.and_eq_true, beq_iff_eq] at h
+  exact h.1.1.1.1
+
+def encodeFrom (u : ByteArray) : Nat → Nat → ByteArray → ByteArray
+  | 0, _, acc => acc
+  | fuel + 1, i, acc =>
+    if i ≥ u.size then acc
+    else if rawAt u i then
+      encodeFrom u fuel (i + 4) (acc.push (((u.get! (i + 2) &&& 0x03) <<< 6) ||| (u.get! (i + 3) &&& 0x3F)))
+    else encodeFrom u fuel (i + 1) (acc.push (u.get! i))
+
+theorem encodeFrom_end (u : ByteArray) (fuel i : Nat) (acc : ByteArray) (h : u.size ≤ i) :
+    encodeFrom u fuel i acc = acc := by
+  cases fuel <;> simp [encodeFrom, h]
+
 def encode (s : String) : ByteArray :=
   let u := s.toUTF8
   if !mayHoldRaw u then u
-  else s.foldl (fun acc c =>
-    if isRaw c then acc.push (UInt8.ofNat (c.toNat - rawBase))
-    else acc ++ (String.singleton c).toUTF8) ByteArray.empty
+  else encodeFrom u u.size 0 ByteArray.empty
 
 def normalize (s : String) : String := if hasRaw s then decode (encode s) else s
 
