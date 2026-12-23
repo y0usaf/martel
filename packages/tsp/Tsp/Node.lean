@@ -65,6 +65,13 @@ private def slot (name : String) (child : Option Node) (n : Node) : Node :=
     | mk kind key props refs children =>
       mk kind key props (refs ++ [(name, name)]) (children ++ [c.key name])
 
+def role (name : String) (n : Node) : Node := n.add [("role", .str name)]
+def took (ms : Option Nat) (n : Node) : Node := n.add (opt "took" ms)
+def startedAt (ms : Nat) (n : Node) : Node := n.add [("at", enc ms)]
+def preview (lines : Nat) (n : Node) : Node := n.add [("preview", .obj [("lines", enc lines)])]
+def noWrap (n : Node) : Node := n.add [("wrap", .str "none")]
+def hostChips (names : List String) (n : Node) : Node := n.add [("hostChips", enc names)]
+def headed (head n : Node) : Node := n.slot "head" (some head)
 def tone (t : Tone) (n : Node) : Node := n.add [("tone", enc t)]
 def tooltip (s : String) (n : Node) : Node := n.add [("title", .str s)]
 def aria (s : String) (n : Node) : Node := n.add [("aria", .str s)]
@@ -284,6 +291,152 @@ def spinner (label : Option Text := none) : Node := make "spinner" (opt "label" 
 
 def elapsed (ms : Nat) (stopped : Option Nat := none) (format : Option ElapsedFormat := none) : Node :=
   make "elapsed" ([("age", enc ms)] ++ opt "stopped" stopped ++ opt "format" format)
+
+def code (source : String) (lang : Option String := none) (wrap : Bool := false) : Node :=
+  make "code" ([("text", .str source)] ++ opt "lang" lang ++ flag "wrap" wrap)
+
+def ansi (output : String) (follow : Bool := false) : Node :=
+  make "ansi" ([("text", .str output)] ++ flag "follow" follow)
+
+structure Hunk where
+  oldStart : Nat
+  newStart : Nat
+  lines : List String
+
+instance : Enc Hunk where
+  enc h := .obj [("oldStart", enc h.oldStart), ("newStart", enc h.newStart), ("lines", enc h.lines)]
+
+def diff (hunks : List Hunk) (path : Option String := none) : Node :=
+  make "diff" ([("hunks", enc hunks)] ++ opt "path" path)
+
+def tool (name title : String) (status : Status) (children : List Node := [])
+    (frame : Frame := .inline) (command target href : Option String := none)
+    (targetKind : Option TargetKind := none) (detail : List String := [])
+    (collapsed : Option Bool := none) : Node :=
+  make "tool" ([("name", .str name), ("title", .str title), ("status", enc status), ("frame", enc frame),
+    ("collapsible", .bool collapsed.isSome)] ++ opt "collapsed" collapsed ++ opt "command" command ++
+    opt "target" target ++ opt "targetKind" targetKind ++ opt "href" href ++ some1 "meta" detail) children
+
+def editor (f : Field) (placeholder : Option Text := none) (maxLines : Option Nat := none) : Node :=
+  make "editor" ([("text", .str f.text), ("cursor", enc f.offset)] ++ opt "placeholder" placeholder ++
+    opt "maxLines" maxLines)
+
+def effort (level : String) (levels : List String) : Node :=
+  make "effort" [("level", .str level), ("levels", enc levels)]
+
+def status (children : List Node) (transparent : Bool := false) : Node :=
+  make "status" (flag "transparent" transparent) children
+
+def seg (t : Text) (icon : Option Icon := none) (priority : Nat := 0) : Node :=
+  make "seg" ([("spans", enc t.spans), ("priority", enc priority)] ++ opt "icon" icon)
+
+structure Mark where
+  text : String
+  seed : String
+  icon : Option String := none
+
+instance : Enc Mark where
+  enc m := .obj ([("text", .str m.text), ("seed", .str m.seed)] ++ opt "icon" m.icon)
+
+structure Scope where
+  id : String
+  label : String
+  mark : Option Mark := none
+  count : Option Nat := none
+
+instance : Enc Scope where
+  enc s := .obj ([("id", .str s.id), ("label", .str s.label)] ++ opt "mark" s.mark ++ opt "count" s.count)
+
+structure FactColumn where
+  id : String
+  format : FactFormat := .text
+  head : Option String := none
+  priority : Option Nat := none
+
+instance : Enc FactColumn where
+  enc c := .obj ([("id", .str c.id), ("format", enc c.format)] ++ opt "head" c.head ++
+    opt "priority" c.priority)
+
+structure Entry where
+  id : String
+  label : String
+  mark : Option Mark := none
+  mono : Bool := false
+  facts : List (String × Json) := []
+  badges : List (String × Tone) := []
+  title : Option String := none
+
+instance : Enc Entry where
+  enc e := .obj ([("id", .str e.id), ("label", .str e.label)] ++ opt "mark" e.mark ++ flag "mono" e.mono ++
+    (if e.facts.isEmpty then [] else [("facts", .obj e.facts)]) ++
+    (if e.badges.isEmpty then [] else
+      [("badges", .arr (e.badges.map fun (t, tone) => .obj [("text", .str t), ("tone", enc tone)]))]) ++
+    opt "title" e.title)
+
+structure EntryGroup where
+  id : String
+  label : Option String := none
+  entries : List String
+
+def EntryGroup.order (g : EntryGroup) : List Json :=
+  (g.label.map fun l => Json.obj [("group", .str g.id), ("label", .str l),
+    ("count", enc g.entries.length)]).toList ++ g.entries.map .str
+
+structure PickerAction where
+  id : String
+  label : String
+  keys : List String := []
+  primary : Bool := false
+  atEnd : Bool := false
+
+instance : Enc PickerAction where
+  enc a := .obj ([("id", .str a.id), ("label", .str a.label)] ++ some1 "keys" a.keys ++
+    flag "primary" a.primary ++ flag "end" a.atEnd)
+
+structure Level where
+  label : String
+  steps : List (String × String)
+  value : String
+  detail : Option String := none
+  icon : Option Icon := none
+
+instance : Enc Level where
+  enc l := .obj ([("label", .str l.label), ("value", .str l.value),
+    ("steps", .arr (l.steps.map fun (id, label) => .obj [("id", .str id), ("label", .str label)]))] ++
+    opt "detail" l.detail ++ opt "icon" l.icon)
+
+structure Picker where
+  noun : String
+  query : Field := {}
+  icon : Option Icon := none
+  placeholder : Option String := none
+  empty : Option String := none
+  size : Size := .lg
+  layout : PickerLayout := .rows
+  search : Option PickerSearch := none
+  overComposer : Bool := false
+  scopes : List Scope := []
+  scope : Option String := none
+  columns : List FactColumn := []
+  entries : List Entry
+  groups : List EntryGroup
+  selected : Option String := none
+  current : List String := []
+  level : Option Level := none
+  actions : List PickerAction := []
+
+def picker (p : Picker) : Node :=
+  let shown := p.groups.flatMap (·.entries)
+  make "picker" ([("noun", .str p.noun), ("size", enc p.size), ("layout", enc p.layout),
+    ("density", .str "snug"), ("preview", .str "none"), ("query", .str p.query.text),
+    ("cursor", enc p.query.offset), ("items", enc p.entries),
+    ("order", .arr (p.groups.flatMap EntryGroup.order)), ("total", enc p.entries.length),
+    ("window", .obj [("at", enc 0), ("size", enc shown.length)])] ++
+    opt "icon" p.icon ++ opt "placeholder" p.placeholder ++ opt "empty" p.empty ++ opt "search" p.search ++
+    (if p.overComposer then [("anchor", .str "composer")] else []) ++
+    (if p.scopes.isEmpty then [] else [("scopes", enc p.scopes), ("scopeStyle", .str "rail")]) ++
+    opt "scope" p.scope ++ some1 "columns" p.columns ++ opt "selected" p.selected ++
+    some1 "current" p.current ++ opt "level" p.level ++ some1 "actions" p.actions)
 
 def empty (title : Text) (detail : Option Text := none) (icon : Option Icon := none)
     (variant : Option EmptyVariant := none) (children : List Node := []) : Node :=

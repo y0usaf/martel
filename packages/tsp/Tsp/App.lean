@@ -8,6 +8,7 @@ structure App (σ : Type) where
   title : String := name
   font : Font := .sans
   closable : Bool := true
+  inline : Option String := none
   view : σ → View
   update : σ → Event → IO (Option σ)
   tick : σ → Option Nat := fun _ => none
@@ -97,8 +98,9 @@ def connect (name : String) : IO (Option Link) := do
     pure none
 
 def opening {σ : Type} (app : App σ) : Json :=
-  .obj [("id", .str surface), ("mode", .str "screen"), ("title", .str app.title),
-    ("closable", .bool app.closable), ("font", enc app.font)]
+  .obj ([("id", .str surface), ("title", .str app.title)] ++ match app.inline with
+    | some role => [("mode", .str "inline"), ("role", .str role)]
+    | none => [("mode", .str "screen"), ("closable", .bool app.closable), ("font", enc app.font)])
 
 def sendBlobs {σ : Type} (app : App σ) (l : Live σ) : IO (Live σ) :=
   (app.blobs l.state).foldlM (init := l) fun l b => do

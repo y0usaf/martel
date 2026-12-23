@@ -17,13 +17,16 @@ macro_rules
 
 vocabulary Tone where
   | neutral "neutral" | accent "accent" | info "info" | success "success"
-  | warning "warning" | error "error" | pending "pending" | muted "muted"
+  | warning "warning" | error "error" | pending "pending" | muted "muted" | user "user"
 
 vocabulary Token where
   | muted "muted" | dim "dim" | strong "strong" | em "em" | accent "accent"
   | success "success" | warning "warning" | error "error" | info "info"
   | pending "pending" | title "title" | code "code" | mono "mono" | path "path"
-  | key "key" | link "link" | mark "mark"
+  | key "key" | link "link" | mark "mark" | statusModel "statusLineModel"
+  | statusClean "statusLineGitClean" | statusChanged "statusLineGitDirty"
+  | statusUnstaged "statusLineDirty" | statusStaged "statusLineStaged"
+  | statusUntracked "statusLineUntracked"
 
 vocabulary Gap where
   | none "none" | xs "xs" | sm "sm" | md "md" | lg "lg"
@@ -90,5 +93,21 @@ vocabulary Icon where
   | search "search" | swap "swap" | list "list" | listChecks "list-checks" | pin "pin"
   | keyboard "keyboard" | user "user" | users "users" | brain "brain" | sparkle "sparkle"
   | lightbulb "lightbulb" | bolt "bolt" | flame "flame" | logIn "log-in" | logOut "log-out"
+  | edit "edit" | branch "branch" | cpu "cpu"
+
+vocabulary Frame where
+  | inline "inline" | card "card"
+
+vocabulary TargetKind where
+  | command "command" | path "path" | pattern "pattern" | query "query" | text "text"
+
+vocabulary PickerLayout where
+  | rows "rows" | cards "cards" | timeline "timeline" | tree "tree"
+
+vocabulary PickerSearch where
+  | head "head" | list "list"
+
+vocabulary FactFormat where
+  | text "text" | num "num" | price "price" | bar "bar" | time "time" | elapsed "elapsed" | dim "dim"
 
 end Tsp
