@@ -3031,7 +3031,7 @@ where
     moveHigh fd.toUInt32
 
 def sameVars (old s : ReplState) : ReplState :=
-  { s with vars := old.vars, env := old.env, arrays := old.arrays, x.assocs := old.x.assocs }
+  { s with vars := old.vars, env := old.env, arrays := old.arrays, x.assocs := old.x.assocs, lastBgPid := old.lastBgPid }
 
 def applyRedirsLoop
     (expandWord : ReplState → SWord → IO (ReplState × Except String String))
