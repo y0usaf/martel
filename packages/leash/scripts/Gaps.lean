@@ -560,7 +560,6 @@ unproven Leash.ShellParse.pPeek
 unproven Leash.ShellParse.pPeekAt
 unproven Leash.ShellParse.pPipelineF
 unproven Leash.ShellParse.pPrefix
-unproven Leash.ShellParse.pSeq
 unproven Leash.ShellParse.pSeqF
 unproven Leash.ShellParse.pSimpleF
 unproven Leash.ShellParse.pSkipComment

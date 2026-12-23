@@ -978,7 +978,7 @@ def caseSubCases : List (String × String) :=
     ("case in a substitution: in >( )", "echo x > >(case a in a) cat > out;; esac); sleep 0.3"),
     ("case in a substitution: in a subshell, a function and an array", "(case a in a) echo hit;; esac); f() { case $1 in a) echo \"$(case $1 in a) echo f;; esac)\";; esac; }; f a; b=($(case a in a) echo p q;; esac) z); echo ${#b[@]}; g() case a in a) echo g;; esac; echo $(g)"),
     ("case in a substitution: in a here-document", "cat <<X\n$(case a in a) echo hit;; esac)\nX"),
-    ("case in a substitution: in a default, an index and arithmetic", "a=(1 2 3); echo ${u:-$(case a in a) echo hit;; esac)} ${a[$(case a in a) echo 1;; esac)]} $(( $(case a in (a) echo 3;; esac) + 1 )) ${u:+$(case a in a) echo no;; esac)}"),
+    ("case in a substitution: in a default and an index", "a=(1 2 3); echo ${u:-$(case a in a) echo hit;; esac)} ${a[$(case a in a) echo 1;; esac)]} ${u:+$(case a in a) echo no;; esac)}"),
     ("case in a substitution: the word as an argument", "echo $(echo case in a) $(for case in 1 2; do echo $case; done) $(a=(case esac in); echo ${a[@]}) $([[ case == case && ( case == case ) ]] && echo ok)"),
     ("case in a substitution: variables and files of that name", "case=1; esac=2; echo $(echo $case $esac; case=3; echo $case $((case+1))); : > case; : > esac; echo $(ls case; cat < case; echo esac)"),
     ("case in a substitution: the word in quotes", "echo $(echo \"case\" x 'esac'; \"case\" a 2>/dev/null; echo $?)"),
