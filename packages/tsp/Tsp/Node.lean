@@ -66,6 +66,7 @@ private def slot (name : String) (child : Option Node) (n : Node) : Node :=
       mk kind key props (refs ++ [(name, name)]) (children ++ [c.key name])
 
 def role (name : String) (n : Node) : Node := n.add [("role", .str name)]
+def anchored (to : Json) (n : Node) : Node := n.add [("anchor", to)]
 def took (ms : Option Nat) (n : Node) : Node := n.add (opt "took" ms)
 def startedAt (ms : Nat) (n : Node) : Node := n.add [("at", enc ms)]
 def preview (lines : Nat) (n : Node) : Node := n.add [("preview", .obj [("lines", enc lines)])]
@@ -504,10 +505,12 @@ structure Picker where
   current : List String := []
   level : Option Level := none
   actions : List PickerAction := []
+  title : Option String := none
+  side : List Node := []
 
 def picker (p : Picker) : Node :=
   make "picker" ([("noun", .str p.noun), ("size", enc p.size), ("layout", enc p.layout),
-    ("density", .str "snug"), ("preview", .str "none"), ("query", .str p.query.text),
+    ("density", .str "snug"), ("preview", .str (if p.side.isEmpty then "none" else "side")), ("query", .str p.query.text),
     ("cursor", enc p.query.offset), ("items", enc p.entries),
     ("order", .arr (p.groups.flatMap EntryGroup.order)), ("total", enc p.entries.length)] ++
     opt "icon" p.icon ++ opt "placeholder" p.placeholder ++ opt "empty" p.empty ++ opt "search" p.search ++
@@ -516,7 +519,7 @@ def picker (p : Picker) : Node :=
     opt "scope" p.scope ++ some1 "columns" p.columns ++ opt "selected" p.selected ++
     some1 "current" p.current ++ opt "level" (p.level.map fun l => Json.obj ([("label", .str l.label), ("value", .str l.value),
       ("steps", .arr (l.steps.map fun s => .obj [("id", .str s.1), ("label", .str s.2)]))] ++
-      opt "detail" l.detail ++ opt "icon" l.icon)) ++ some1 "actions" p.actions)
+      opt "detail" l.detail ++ opt "icon" l.icon)) ++ some1 "actions" p.actions ++ opt "title" p.title) p.side
 
 def empty (title : Text) (detail : Option Text := none) (icon : Option Icon := none)
     (variant : Option EmptyVariant := none) (children : List Node := []) : Node :=
