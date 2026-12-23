@@ -3895,6 +3895,9 @@ where
     | .param name op arg => if isElse op then (.param name op [.lit "\x00"], some arg) else (.param name op arg, none)
     | .arrElem name idx op arg => if isElse op then (.arrElem name idx op [.lit "\x00"], some arg) else (.arrElem name idx op arg, none)
     | p => (p, none)
+  stripsUnsplit (s : ReplState) (op : String) : Bool :=
+    (op.startsWith "#" || op.startsWith "%") && getShellVar s "IFS" == some ""
+  marked (t : String) : String := t.replace " " "\x01 "
   within (leaf : Bool → SPart → Bool) : Nat → Bool → List SPart → Bool
     | 0, _, _ => false
     | n + 1, inner, ps => ps.any fun p => leaf inner p || match p with
@@ -5133,7 +5136,9 @@ def applyPatOp (expandPart : ReplState → SPart → IO (ReplState × Except Str
     | f + 1, c :: rest => do pure (String.singleton c ++ (← prompt f rest))
     | _, _ => pure ""
   let finish := fun (ts : List String) =>
-    if oneWord then (false, [String.intercalate (((getShellVar s "IFS").getD " ").take 1).toString ts]) else (isList, ts)
+    if oneWord then (false, [String.intercalate (((getShellVar s "IFS").getD " ").take 1).toString ts])
+    else if isElem && isList && !quoted && !ts.isEmpty && assignTarget.stripsUnsplit s op then (false, [" ".intercalate (ts.map assignTarget.marked)])
+    else (isList, ts)
   if op == "@P" then
     let mut cur := s
     let mut shown := []
@@ -5431,12 +5436,13 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
     | .arrKeys name idx =>
       let ifs := if idx == "*" then (getShellVar s "IFS").getD " " else if quoted then apart s else " "
       pure (s, .ok (String.intercalate (ifs.take 1).toString (arrayKeyList s name)))
-    | .each _ op _ _ =>
+    | .each target op _ _ =>
       let (cur, r) ← expandWordFieldsFuel f s .quoted [p] {} psRefOpt
+      let mark := if !quoted && target matches .arrElem _ [.lit "@"] _ _ && assignTarget.stripsUnsplit cur op then assignTarget.marked else id
       let sep := if quoted || !["/", "^", ","].any (fun c => op.startsWith c) then apart cur else " "
       pure (cur, r.map fun o =>
         let fields := if o.edge matches .inside then o.cur :: o.done else o.done
-        String.intercalate sep (fields.reverse.map fun ts => String.join (ts.reverse.map (·.1))))
+        String.intercalate sep (fields.reverse.map fun ts => mark (String.join (ts.reverse.map (·.1)))))
     | .substr name specPs =>
       let some v := lookupParamVal s name |
         pure (s, if s.nounset && !isNounsetExempt name then .error s!"\x01{name}: unbound variable" else .ok "")
