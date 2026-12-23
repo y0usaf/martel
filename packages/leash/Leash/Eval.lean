@@ -4100,6 +4100,12 @@ def exportFuncs (s : ReplState) (drop : Bool) (names : List String) : ReplState 
     else if drop then ({ st with env := unsetAssoc (funcKey name) st.env }, r)
     else (exportFunc st name, r)) (s, okRes)
 
+def eachName (step : ReplState → String → ReplState × EvalResult) (s : ReplState) (names : List String) : ReplState × EvalResult :=
+  names.foldl (fun (st, r) name =>
+    if r.shouldExit then (st, r) else
+    let (st, r') := step st name
+    (st, if r'.ok then r else { r' with stderr := r.stderr ++ r'.stderr })) (s, okRes)
+
 def evalExportCmd (s : ReplState) (args : List String) : ReplState × EvalResult :=
   match parseExportFlags {} args with
   | .error e => (s, errRes e 2)
@@ -4111,13 +4117,11 @@ def evalExportCmd (s : ReplState) (args : List String) : ReplState × EvalResult
       else exportFuncs s o.drop names
     else if names.isEmpty then (s, okRes (exportListing s))
     else
-      match evalExportArgs s names with
-      | .error (s1, e) => if tagged e then fault s1 e else (s1, errRes e)
-      | .ok s' =>
-        if !o.drop then (s', okRes)
-        else (names.foldl (fun st arg =>
+      eachName (fun st arg => match evalExportArgs st [arg] with
+        | .error (st, e) => if tagged e then fault st e else (st, errRes e)
+        | .ok st =>
           let k := (splitEq arg).elim arg (·.1)
-          unexportVar st ((Leash.ShellParse.appendName k).getD k)) s', okRes)
+          (if o.drop then unexportVar st ((Leash.ShellParse.appendName k).getD k) else st, okRes)) s names
 
 def evalShoptArgs (s : ReplState) (args : List String) : ReplState × EvalResult :=
   match args with
@@ -4658,9 +4662,8 @@ def declOne (kw : String) (has : Char → Bool) (off : List Char) (mkLocal : Boo
     r.map (fun st => let st := if has 'r' then markReadonly st k else st; if has 'x' then exportShellVar st k else st)
 
 def declAll (kw : String) (has : Char → Bool) (off : List Char) (mkLocal : Bool) (depth : Nat) :
-    ReplState → List String → ReplState × EvalResult
-  | st, [] => (st, okRes)
-  | st, it :: rest =>
+    ReplState → List String → ReplState × EvalResult :=
+  eachName fun st it =>
     let (k, vOpt) := match splitEq it with
       | some (k, v) => (k, some v)
       | none => (it, none)
@@ -4687,7 +4690,7 @@ def declAll (kw : String) (has : Char → Bool) (off : List Char) (mkLocal : Boo
             (assignTarget joined.1 base (some idx) joined.2).mapError failed
         .ok (if has 'r' then markReadonly st2 base else st2)
     match step with
-    | .ok st' => declAll kw has off mkLocal depth st' rest
+    | .ok st' => (st', okRes)
     | .error (st', r) => if tagged r.stderr then fault st' r.stderr else (st', r)
 
 def evalDeclareCmd (s : ReplState) (kw : String) (args : List String) : ReplState × EvalResult :=
@@ -5999,24 +6002,22 @@ def evalArgvFuel (fuel : Nat) (s : ReplState) (cmdEnv : List (String × String))
             let out := unlines lines
             pure (s, okRes out)
           else
-            let mut st := s
-            for arg in rargs do
-              if arg == "-p" then continue
+            pure <| eachName (fun st arg => Id.run do
+              if arg == "-p" then return (st, okRes)
               match splitEq arg with
               | some (k0, v) =>
                 let k := (Leash.ShellParse.appendName k0).getD k0
                 if Leash.ShellParse.isValidVarName k then
                   match assignWordChecked st k0 v with
-                  | .ok st' => st := markReadonly st' k
+                  | .ok st' => return (markReadonly st' k, okRes)
                   | .error (st', e) => return if tagged e then fault st' e else (st', errRes s!"readonly: {e}")
                 else
                   return (st, errRes s!"readonly: invalid identifier: {k}")
               | none =>
                 if Leash.ShellParse.isValidVarName arg then
-                  st := markReadonly st arg
+                  return (markReadonly st arg, okRes)
                 else
-                  return (st, errRes s!"readonly: invalid identifier: {arg}")
-            pure (st, okRes)
+                  return (st, errRes s!"readonly: invalid identifier: {arg}")) s rargs
         | "trap", targs =>
           match targs with
           | ["-l"] => pure (s, okRes killListing)
