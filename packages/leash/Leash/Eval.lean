@@ -5284,13 +5284,21 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
   | f + 1 => do
     let apart := fun (st : ReplState) =>
       match ((getShellVar st "IFS").getD " ").toList with | c :: _ => String.singleton c | [] => " "
-    let choose := fun (s : ReplState) (name : String) (key : Option String) (op : String) (arg : List SPart) (valOpt : Option String) (missing : Bool) =>
+    let choose := fun (s : ReplState) (name : String) (key : Option String) (op : String) (arg : List SPart) (valOpt : Option String) (missing : Bool) (idx : List SPart) =>
       let v := valOpt.getD ""
       let useVal := !missing
       let expArg := expandPartsFlatFuel f s arg psRefOpt quoted (assigns || op.endsWith "=")
       match op with
       | ":-" | "-" => if useVal then pure (s, .ok v) else expArg
-      | ":=" | "=" => if useVal then pure (s, .ok v) else do assignTarget.instead name key op (← expArg)
+      | ":=" | "=" =>
+        if useVal then pure (s, .ok v)
+        else if key.isNone && !Leash.ShellParse.isValidVarName name then assignTarget.instead name key op (s, .ok "")
+        else do
+          let (s, r) ← expArg
+          if r matches .error _ || idx.isEmpty then assignTarget.instead name key op (s, r) else
+          match ← expandPartsFlatFuel f s idx psRefOpt with
+          | (s, .ok k) => assignTarget.instead name (some k) op (s, r)
+          | (s, .error e) => pure (s, .error e)
       | ":?" | "?" =>
         if useVal then pure (s, .ok v)
         else if arg.isEmpty then assignTarget.instead name key op (s, .ok (if op == "?" then "parameter not set" else "parameter null or not set"))
@@ -5339,7 +5347,7 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
       if s.nounset && valOpt.isNone && !isNounsetExempt name && !opAllowsUnset op then
         pure (s, .error s!"\x01{name}: unbound variable")
       else
-      if op == "#len" then pure (s, .ok (toString (valOpt.getD "").length)) else choose s name none op arg valOpt missing
+      if op == "#len" then pure (s, .ok (toString (valOpt.getD "").length)) else choose s name none op arg valOpt missing []
     | .arrElem name idxPs op arg =>
       let (s1, ir) ← expandPartsFlatFuel f s idxPs psRefOpt
       match ir with
@@ -5361,7 +5369,7 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
           | _ =>
             let valOpt := if elems.isEmpty then none else some (String.intercalate joinSep elems)
             let missing := if (op == ":=" || op == ":?" || assigns) && !quoted then valOpt.isNone else !paramUseVal op valOpt
-            choose s1 name (some idxStr) op arg valOpt missing
+            choose s1 name (some idxStr) op arg valOpt missing []
         else
           let er : Except Failed (ReplState × Option String) :=
             match getAssocArr s1 name with
@@ -5375,7 +5383,7 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
           | .error (s2, e) => pure (s2, .error e)
           | .ok (s2, valOpt) =>
             if s2.nounset && valOpt.isNone && !opAllowsUnset op then return (s2, .error s!"\x01{name}[{idxStr}]: unbound variable")
-            if op != ":sub" then return ← choose s2 name (some idxStr) op arg valOpt (!paramUseVal op valOpt)
+            if op != ":sub" then return ← choose s2 name (some idxStr) op arg valOpt (!paramUseVal op valOpt) idxPs
             let some v := valOpt | return (s2, .ok "")
             let (s3, sr) ← expandPartsFlatFuel f s2 arg psRefOpt
             match sr with
