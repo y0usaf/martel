@@ -454,13 +454,14 @@ structure Entry where
   badges : List (String × Tone) := []
   title : Option String := none
   detail : Option Text := none
+  icon : Option Icon := none
 
 instance : Enc Entry where
   enc e := .obj ([("id", .str e.id), ("label", .str e.label)] ++ opt "mark" e.mark ++ flag "mono" e.mono ++
     (if e.facts.isEmpty then [] else [("facts", .obj e.facts)]) ++
     (if e.badges.isEmpty then [] else
       [("badges", .arr (e.badges.map fun (t, tone) => .obj [("text", .str t), ("tone", enc tone)]))]) ++
-    opt "title" e.title ++ opt "detail" e.detail)
+    opt "title" e.title ++ opt "detail" e.detail ++ opt "icon" e.icon)
 
 structure EntryGroup where
   id : String
@@ -511,6 +512,9 @@ structure Picker where
   title : Option String := none
   side : List Node := []
   rail : Bool := true
+  modal : Bool := true
+  flowUp : Bool := false
+  completion : Option String := none
 
 def picker (p : Picker) : Node :=
   make "picker" ([("noun", .str p.noun), ("size", enc p.size), ("layout", enc p.layout),
@@ -519,6 +523,8 @@ def picker (p : Picker) : Node :=
     ("order", .arr (p.groups.flatMap EntryGroup.order)), ("total", enc p.entries.length)] ++
     opt "icon" p.icon ++ opt "placeholder" p.placeholder ++ opt "empty" p.empty ++ opt "search" p.search ++
     (if p.overComposer then [("anchor", .str "composer")] else []) ++
+    (if p.modal then [] else [("modal", .bool false)]) ++
+    (if p.flowUp then [("flow", .str "up")] else []) ++ opt "completion" p.completion ++
     (if p.scopes.isEmpty then [] else ("scopes", enc p.scopes) :: (if p.rail then [("scopeStyle", .str "rail")] else [])) ++
     opt "scope" p.scope ++ some1 "columns" p.columns ++ opt "selected" p.selected ++
     some1 "current" p.current ++ opt "level" (p.level.map fun l => Json.obj ([("label", .str l.label), ("value", .str l.value),

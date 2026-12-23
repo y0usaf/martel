@@ -105,7 +105,7 @@ vocabulary PickerLayout where
   | rows "rows" | cards "cards" | timeline "timeline" | tree "tree"
 
 vocabulary PickerSearch where
-  | head "head" | list "list"
+  | head "head" | list "list" | bar "bar"
 
 vocabulary FactFormat where
   | text "text" | num "num" | price "price" | bar "bar" | time "time" | elapsed "elapsed" | dim "dim"
