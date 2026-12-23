@@ -458,6 +458,7 @@ import Leash.FastScan
 #print axioms Leash.ShellParse.isPlainChar_special
 #print axioms Leash.ShellParse.plainEnd_forward
 #print axioms Leash.ShellParse.plainEnd_only_plain
+#print axioms Leash.ShellParse.easyEnd_closes
 #print axioms Leash.ShellParse.skipPlain_moves
 #print axioms Leash.ShellParse.Level.enter_args
 #print axioms Leash.ShellParse.Level.next_ready

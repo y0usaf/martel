@@ -1016,6 +1016,33 @@ theorem skipPlain_moves (f : Nat) (blanks : Bool) (st : PSt) :
     st.pos < (skipPlain f blanks st).pos ∧ (skipPlain f blanks st).cs = st.cs :=
   ⟨plainEnd_forward st.cs blanks f (st.pos + 1), rfl⟩
 
+def easyEnd (cs : Array Char) : Nat → Bool → Nat → Option Nat
+  | 0, _, _ => none
+  | f + 1, inDq, i =>
+    match cs[i]? with
+    | none => none
+    | some c =>
+      if c == 'c' && cs[i + 1]?.getD ' ' == 'a' then none
+      else if c >= '*' then
+        if c == '\\' || c == '`' || c == '<' then none else easyEnd cs f inDq (i + 1)
+      else if c == ')' then if inDq then none else some i
+      else if c == '"' then easyEnd cs f (!inDq) (i + 1)
+      else if c == '(' || c == '\'' || c == '#' then none
+      else if c == '$' then
+        let next := cs[i + 1]?.getD ' '
+        if next == '(' || next == '{' || next == '\'' then none else easyEnd cs f inDq (i + 1)
+      else easyEnd cs f inDq (i + 1)
+
+theorem easyEnd_closes (cs : Array Char) (f : Nat) (inDq : Bool) (i j : Nat) (h : easyEnd cs f inDq i = some j) :
+    i ≤ j ∧ cs[j]? = some ')' := by
+  induction f generalizing i inDq with
+  | zero => simp [easyEnd] at h
+  | succ f ih =>
+    unfold easyEnd at h
+    have : ∀ q, easyEnd cs f q (i + 1) = some j → i ≤ j ∧ cs[j]? = some ')' :=
+      fun q step => ⟨Nat.le_of_succ_le (ih q (i + 1) step).1, (ih q (i + 1) step).2⟩
+    grind
+
 def scanCmdSubBody (st : PSt) : Except SynErr (String × PSt) :=
   let start := st.pos
   let rec go : Nat → PSt → Level → List Level → List (String × Bool) → Except SynErr (String × PSt)
@@ -1146,7 +1173,11 @@ def scanCmdSubBody (st : PSt) : Except SynErr (String × PSt) :=
     | some _ =>
       let top := top.begin s
       go f (skipPlain f (text || top.place == .args) s) top rest hdQ
-  go (loopFuel st) st .fresh [] []
+  match easyEnd st.cs (loopFuel st) false start with
+  | some i =>
+    let body := pSlice st start i
+    .ok (body, { st with pos := i + 1, recheck := false, subs := if st.recheck then body :: st.subs else st.subs })
+  | none => go (loopFuel st) st .fresh [] []
 
 def scanBacktickBody (st : PSt) : Except SynErr (String × PSt) :=
   let start := st.pos
