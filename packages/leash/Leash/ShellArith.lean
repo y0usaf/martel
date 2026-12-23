@@ -372,17 +372,26 @@ def applyAssignOp (op : Tok) (cur rhs : Num) :
       · exact (amod ..).2
     all_goals rfl⟩
 
-def valueInt (cx : Ctx) (vars : AState) (v : String) : Except Fail (Num × AState) :=
+def namesHidden (name v : String) : Except Fail (Num × AState) → Except Fail (Num × AState)
+  | .error (vs, e) =>
+    if ((v.splitOn "$(").length > 1 && e.endsWith "unexpected character '$'")
+        || e.endsWith "unexpected character '`' in arithmetic expression" then
+      let tag := if tagged e then (e.take 1).toString else ""
+      .error (vs, s!"{tag}{name}: Leash won't run a command hidden in its value")
+    else .error (vs, e)
+  | ok => ok
+
+def valueInt (cx : Ctx) (vars : AState) (name v : String) : Except Fail (Num × AState) :=
   match plainDecimal v.toList with
   | some n => .ok (n, vars)
-  | none => cx.nested v vars
+  | none => namesHidden name v (cx.nested v vars)
 
 def getVarInt (cx : Ctx) (vars : AState) (name : String) : Except Fail (Num × AState) :=
   match lookupVar name vars with
-  | some v => valueInt cx vars v
+  | some v => valueInt cx vars name v
   | none =>
     match cx.scalar name with
-    | .ok v => valueInt cx vars v
+    | .ok v => valueInt cx vars name v
     | .error e => .error (vars, e)
 
 def elemKey (name key : String) : String := name ++ "[" ++ key ++ "]"
@@ -402,7 +411,7 @@ def elemRef (cx : Ctx) (vars : AState) (name sub : String) : Except Fail (String
       | .error e => .error (vs, e)
 
 def getElemInt (cx : Ctx) (vars : AState) (name full key : String) : Except Fail (Num × AState) :=
-  valueInt cx vars ((lookupVar full vars).getD (cx.item name key))
+  valueInt cx vars full ((lookupVar full vars).getD (cx.item name key))
 
 def putVarInt (vars : AState) (name : String) (v : Num) : AState :=
   setVarAssoc name (toString v.1) vars

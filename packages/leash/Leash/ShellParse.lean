@@ -1395,6 +1395,32 @@ def scanArithPartsF : Nat → PSt → Except SynErr (List SPart × PSt)
       go f (pAdv s) depth litStart acc
   go fuel st 0 start []
 
+def joinName : Nat → Bool → List Char → PSt → String × Bool × PSt
+  | 0, quoted, acc, st => (String.ofList acc.reverse, quoted, st)
+  | f + 1, quoted, acc, st =>
+    match pPeek st with
+    | some '"' => joinName f (!quoted) acc (pAdv st)
+    | some c => if isIdentChar c then joinName f quoted (c :: acc) (pAdv st) else (String.ofList acc.reverse, quoted, st)
+    | none => (String.ofList acc.reverse, quoted, st)
+
+def reopen (quoted : Bool) (st : PSt) : PSt :=
+  if quoted then { st with cs := st.cs.set! (st.pos - 1) '"', pos := st.pos - 1 } else st
+
+def keepDollarQuote : List Char → List Char
+  | '\\' :: c :: cs => '\\' :: c :: keepDollarQuote cs
+  | '$' :: '\'' :: cs => '\\' :: '$' :: '\'' :: keepDollarQuote cs
+  | '$' :: '"' :: cs =>
+    if (cs.dropWhile (· == '"')).head?.any fun c => isIdentStart c || c == '{' then '"' :: keepDollarQuote ('$' :: cs)
+    else '$' :: keepDollarQuote ('"' :: cs)
+  | c :: cs => c :: keepDollarQuote cs
+  | [] => []
+termination_by l => l.length
+
+def spliceAnsiC (t : String) (after : PSt) : PSt :=
+  let new := keepDollarQuote t.toList
+  let start := after.pos - new.length
+  { after with cs := new.zipIdx.foldl (fun cs (c, i) => cs.set! (start + i) c) after.cs, pos := start }
+
 def scanBraceExprF : Nat → Bool → (Char → Bool) → PSt → Except SynErr (List SPart × PSt)
   | 0, _, _, st => .error (fuelErr st)
   | fuel + 1, inDq, stopOn, st =>
@@ -1416,12 +1442,16 @@ def scanBraceExprF : Nat → Bool → (Char → Bool) → PSt → Except SynErr 
         else go f s' (.sq t :: flush litAcc acc) []
     | some '"' => do
       let (ps, s') ← scanDoubleQuotePartsF f (pAdv s)
-      let (ps, s') := match inDq && (pPeek s').any isIdentChar && (s'.cs[s'.pos - 2]?).any isIdentChar, ps.getLast? with
+      let joined := match inDq && (s'.cs[s'.pos - 2]?).any isIdentChar, ps.getLast? with
         | true, some (.param name "" []) =>
-          let more := scanIdentEnd s'
-          if name.toList.head?.any isIdentStart then (ps.dropLast ++ [.param (name ++ pSlice more s'.pos more.pos) "" []], more) else (ps, s')
-        | _, _ => (ps, s')
-      go f s' (.dq ps :: flush litAcc acc) [] held
+          if name.toList.head?.any isIdentStart then
+            let (more, quoted, s'') := joinName f false [] s'
+            if more.isEmpty then none else some (ps.dropLast ++ [.param (name ++ more) "" []], reopen quoted s'')
+          else none
+        | _, _ => none
+      match joined with
+      | none => go f s' (.dq ps :: flush litAcc acc) [] held
+      | some (ps, s') => go f s' (.dq ps :: flush litAcc acc) [] held
     | some '\\' =>
       match pPeekAt s 1 with
       | some '\n' => go f (pAdv s 2) acc litAcc held
@@ -1438,7 +1468,8 @@ def scanBraceExprF : Nat → Bool → (Char → Bool) → PSt → Except SynErr 
         if s.pos < held then go f (pAdv s) acc ('$' :: litAcc) held
         else do
           let (t, s') ← scanAnsiCRaw (pAdv s 2)
-          go f s' (.sq t :: a') []
+          if inDq && t.toList.any (fun c => "$`\"'}\\".toList.contains c) then go f (spliceAnsiC t s') a' [] held
+          else go f s' (.sq t :: a') []
       | some '"' => go f (pAdv s) acc litAcc held
       | some '(' =>
         if pPeekAt s 2 == some '(' then do
@@ -1456,7 +1487,12 @@ def scanBraceExprF : Nat → Bool → (Char → Bool) → PSt → Except SynErr 
       | some c =>
         if isIdentStart c || isSpecialParamChar c then do
           let (p, s') ← scanDollarShort (pAdv s)
-          go f s' (p :: a') [] held
+          match inDq && isIdentStart c && pPeek s' == some '"', p with
+          | true, .param name "" [] =>
+            let (more, quoted, s'') := joinName f false [] s'
+            if more.isEmpty then go f s' (p :: a') [] held
+            else go f (reopen quoted s'') (.param (name ++ more) "" [] :: a') [] held
+          | _, _ => go f s' (p :: a') [] held
         else
           go f (pAdv s) acc ('$' :: litAcc) held
       | none => go f (pAdv s) acc ('$' :: litAcc) held
