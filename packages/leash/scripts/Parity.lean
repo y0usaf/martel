@@ -125,9 +125,12 @@ def fixtures (dir : System.FilePath) : IO Unit := do
 def runner : String :=
   "cd \"$1\" && { timeout -k 1 30 env --default-signal=INT,QUIT,PIPE LC_ALL=C.UTF-8 \"$2\" -c \"$3\" 2>err </dev/null; echo $? >rc; } | head -c 4000000 >stdout"
 
+def wipe (dir : System.FilePath) : IO Unit := do
+  let _ ← IO.Process.run { cmd := "rm", args := #["-rf", dir.toString] }
+
 def observe (base : System.FilePath) (shell script : String) : IO (ByteArray × String × ByteArray) := do
   let dir := base / "w"
-  if ← dir.pathExists then IO.FS.removeDirAll dir
+  if ← dir.pathExists then wipe dir
   IO.FS.createDirAll dir
   fixtures dir
   let child ← IO.Process.spawn { cmd := "sh", args := #["-c", runner, "_", dir.toString, shell, script] }
@@ -243,7 +246,8 @@ def argCases : List (String × String) :=
     ("an index in a default runs once", "s() { printf \"%s:\" $#; printf \"[%s]\" \"$@\"; echo; }; t() { printf \"t\" >&3; }; exec 3>&1; set -- a 'b c'; a=(p q r); for i in : ': ' ' '; do IFS=$i; n=0; s ${u:-$@${a[$((n++))]}}; s ${u:-$@${a[n++]}}; s ${u:-${a[$((n++))]}$@}; s ${1+$@${a[$((n++))]:-$@}}; s ${u:-$@${a[$((n++))]#q}}; s \"${u:-$@${a[$((n++))]}}\"; echo $n; done"),
     ("a command in an index runs once", "s() { printf \"%s:\" $#; printf \"[%s]\" \"$@\"; echo; }; t() { printf \"t\" >&3; }; exec 3>&1; set -- a 'b c'; a=(p q r); for i in : ': ' ' '; do IFS=$i; s ${u:-$@${a[$(t; echo 1)]}}; s ${u:-$@${a[$(t; echo 7)]:-$(t; echo k)}}; s ${1+${a[$(t; echo 0)]:+$@}$@}; s ${u:-$@${a[$(t; echo 2)]/r/x}}; s ${u:-$@${#a[$(t; echo 2)]}}; s ${u:-$(t; echo x:y)$@$(t; echo z)}; s ${u:-${@:$(t; echo 2)}$@}; done"),
     ("a changed list in a default is split", "s() { printf \"%s:\" $#; printf \"[%s]\" \"$@\"; echo; }; t() { printf \"t\" >&3; }; exec 3>&1; for i in : ': ' ' '; do IFS=$i; set -- ''; a=(''); s ${u:-${@#a}}; s ${u:-${a[@]#a}}; s ${u:-$@}; s ${u:-${@:1}}; set -- 'a b' c; a=('a b' 'c:d'); s ${1+${@#a}${@#a}}; s ${1+${a[@]#a}${a[@]}}; s ${u:-\"$@\"${@#a}}; s ${u-$*}; s ${u-${*#a}}; s ${u-${a[*]}}; s ${u-x${@/ /:}y}; set --; s ${u:-${@:-\"$@\"}a:b}; s ${u:-\"$@\"a:b}; done"),
-    ("a required list holding one empty element", "s() { printf \"%s:\" $#; printf \"[%s]\" \"$@\"; echo; }; a=(''); set -- ''; v=ab; x=${a[@]:?no}; s \"$x\"; s \"${v#${a[@]:?no}}\"; s \"${v#${a[*]:?no}}\"; cat <<< ${a[*]:?no}; x=${@:=no}; s \"$x\"; IFS=:; s ${u:-${@:?no}}; s ${u:-${@:-x}}; (s ${@:?no}); echo $?; IFS=; set -- '' ''; s ${*:-x}; x=${*:-x}; s \"$x\"") ]
+    ("a required list holding one empty element", "s() { printf \"%s:\" $#; printf \"[%s]\" \"$@\"; echo; }; a=(''); set -- ''; v=ab; x=${a[@]:?no}; s \"$x\"; s \"${v#${a[@]:?no}}\"; s \"${v#${a[*]:?no}}\"; cat <<< ${a[*]:?no}; x=${@:=no}; s \"$x\"; IFS=:; s ${u:-${@:?no}}; s ${u:-${@:-x}}; (s ${@:?no}); echo $?; IFS=; set -- '' ''; s ${*:-x}; x=${*:-x}; s \"$x\""),
+    ("a lone empty element counts as set in an assignment", "for i in ' ' : ''; do IFS=$i; set -- ''; a=(''); n=0; y=${@:-$((n+=1))}; echo \"$y $n\"; y=${@:+$((n+=1))}; echo \"$y $n\"; y=${a[@]:-$((n+=1))}; echo \"$y $n\"; y=${a[*]:+$((n+=1))}z; echo \"$y $n\"; y=${@:?no}; echo \"$y\"; a[1]=${*:+k}; echo \"${a[1]}\"; cat <<< ${@:-x}; f() { local z=${@:+$((n+=1))}; echo \"$z $n\"; }; f ''; y=\"${@:-$((n+=1))}\"; echo \"$y $n\"; echo \"$((${@:-5}))\"; done") ]
 
 def wordCases : List (String × String) :=
   [ ("alternative with all parameters", "s() { printf \"%s:\" $#; printf \"[%s]\" \"$@\"; echo; }; set -- 1 2 3; s ${1+\"$@\"}; s ${1:+\"$@\"}; s ${x-\"$@\"}; set -- 'a b' c; s ${1+\"$@\"}; s ${1+\"$@\"}z; s ${1+\"$*\"}; s \"${1+$@}\"; set --; s ${1+\"$@\"}; s ${@+\"$@\"}"),
@@ -294,7 +298,7 @@ def sessionModes : List (String × String × List String) :=
 
 def sessionCheck (shell : String) (base : System.FilePath) (run : String) (want : List String) : IO Bool := do
   let dir := base / "s"
-  if ← dir.pathExists then IO.FS.removeDirAll dir
+  if ← dir.pathExists then wipe dir
   IO.FS.createDirAll dir
   IO.FS.writeFile (dir / "loops") loopText
   IO.FS.writeFile (dir / "deep") deepText
@@ -319,7 +323,7 @@ def reapModes : List (String × String × Nat) :=
 
 def reapCheck (shell : String) (base : System.FilePath) (run : String) (rounds : Nat) : IO Bool := do
   let dir := base / "r"
-  if ← dir.pathExists then IO.FS.removeDirAll dir
+  if ← dir.pathExists then wipe dir
   IO.FS.createDirAll dir
   IO.FS.writeFile (dir / "orphans") orphans
   let script := "cd \"$1\" && export HOME=\"$1\" XDG_STATE_HOME=\"$1\" SHELL=/bin/sh LEASH=\"$2\" && { " ++ run ++ "; } >log 2>&1"
@@ -345,7 +349,7 @@ def jobModes : List (String × String) :=
 
 def jobCheck (shell : String) (base : System.FilePath) (run : String) : IO Bool := do
   let dir := base / "j"
-  if ← dir.pathExists then IO.FS.removeDirAll dir
+  if ← dir.pathExists then wipe dir
   IO.FS.createDirAll dir
   IO.FS.writeFile (dir / "script") jobScript
   let script := "cd \"$1\" && export HOME=\"$1\" XDG_STATE_HOME=\"$1\" SHELL=/bin/sh LEASH=\"$2\" && { " ++ run ++ "; } >log 2>&1"
@@ -1137,7 +1141,7 @@ def main (args : List String) : IO UInt32 := do
       failed := failed + 1
       IO.println s!"FAIL {name}"
   finally
-    IO.FS.removeDirAll base
+    wipe base
   let total := allCases.length + 4 + reapModes.length + jobModes.length + sessionModes.length + keyCases.length
   IO.println s!"parity: {total - failed}/{total} passed"
   pure (if failed == 0 then 0 else 1)
