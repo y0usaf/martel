@@ -1057,7 +1057,23 @@ def restCases : List (String × String) :=
     ("a list assigned inside a default", shown ++ "IFS=:; a=(b: c); s ${1-${u=\"${a[@]}\"x}} \"$u\"; unset -v u; s ${u=\"${a[@]}\"x}; unset u; s ${1-${u=b:x}}; unset u; s ${1-${u=${a[0]-\"$@\"}${a[1]}}}; set -- '' ' q'; unset u; s ${1+${u=${@#z}}} \"$u\""),
     ("a case pattern takes the first item of a quoted list", shown ++ "b=(p a); for w in p a 'p a' xpy xp xpa; do set -- p a; case $w in \"$@\") echo \"1 $w\";; x\"$@\"y) echo \"2 $w\";; ${u-\"${b[@]}\"z}) echo \"3 $w\";; \"$*\") echo \"4 $w\";; x\"${@:2}\"*) echo \"5 $w\";; esac; case $w in $@) echo \"6 $w\";; esac; done; set -- '' p; case '' in \"$@\") echo yes;; esac; set --; case '' in \"$@\") echo yes;; esac; set -- 'p*' p; case pz in \"$@\") echo no;; esac; [[ p == \"$@\" ]]; echo $?; case a in \"$@\"$(echo r >> out)) ;; esac; cat out") ]
 
-def allCases : List (String × String) := argCases ++ cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases ++ appendCases ++ exitTrapCases ++ arithErrorCases ++ modeCases ++ timeCases ++ processCases ++ quitCases ++ nameCases ++ printfCases ++ quoteCases ++ allexportCases ++ subscriptCases ++ keptCases ++ smallCases ++ readSignalCases ++ errexitCases ++ failedWriteCases ++ orderCases ++ noclobberCases ++ ambiguousCases ++ umaskCases ++ wordCases ++ procSubCases.map (fun (name, script) => (name, eachMode script)) ++ operatorCases ++ wholeTextCases ++ aliasCases ++ placeCases ++ refusedCases ++ scriptCases ++ restCases
+def listingCases : List (String × String) :=
+  [ ("lists after every word", ": > a.c; printf '<%s>' *.c $(: > b.c)"),
+    ("lists around a quoted substitution", ": > a.c; printf '<%s>' *.c \"$(: > b.c)\" *.c"),
+    ("lists after a removal", ": > a.c; printf '<%s>' *.c $(rm a.c)"),
+    ("lists after defaults, subscripts and arithmetic", ": > a.c; n=(); printf '<%s>' ./* ${x:-$(: > b.c)} *.c ${n[$(: > c.c; echo 0)]} *.c $(($(: > d.c; echo 1)+1))"),
+    ("lists split and braced words late", ": > a.c; f='*.c'; printf '<%s>' $f {a,b}*.c $(: > b.c)"),
+    ("lists a loop's words late", ": > a.c; for f in *.c $(: > b.c); do echo $f; done"),
+    ("lists an array's words late", ": > a.c; a=(*.c $(: > b.c)); printf '<%s>' \"${a[@]}\"; a+=([9]=$(: > c.c) *.c); declare -p a; declare -a d=([1]=x *.c $(: > d.c)); declare -p d"),
+    ("failglob fails after every word", "shopt -s failglob; echo *.d $(: > z.d); echo *.e $(echo ran > out); echo no"),
+    ("an expansion error comes before failglob", "shopt -s failglob; echo *.d ${u:?boo}; echo no"),
+    ("nullglob after every word", "shopt -s nullglob; printf '<%s>' *.d $(: > z.d) end; : > a.c; printf '<%s>' *.c $(rm a.c) end; set -f; printf '<%s>' *.d $(set +f) end"),
+    ("a pattern operator on a lone empty argument in a default", "IFS=:; set -- ''; printf '<%s>' ${u:-${@#$(echo r >> out)}} ${u-x${@%%$(echo s >> out)}}; a=(''); printf '<%s>' ${u:-${a[@]#$(echo t >> out)}}"),
+    ("a required list in a default", "IFS=:; set -- ''; printf '<%s>' ${u:-${@:?}}; echo no"),
+    ("an open brace inside a default counts", "b=(z); i=0; printf '<%s>' {a,${b[i]-{}}c {a,${n[i]-{}}c q{a,${x-{}}c} ${x-{}{a,b} ${x-{}}{a,b}"),
+    ("braces after an open brace in a default", "x=1; printf '<%s>' ${x#{}{a,b} ${x/{/}{a,b} \"${y-{}\"{a,b} ${y-\\{}{a,b} ${y-'{'}{a,b} ${y-${z-{}}{a,b} ${y-{}{a,b}}{c,d} {a,b}${y-{}{c,d} {a..c}${y-{}}") ]
+
+def allCases : List (String × String) := argCases ++ listingCases ++ cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases ++ appendCases ++ exitTrapCases ++ arithErrorCases ++ modeCases ++ timeCases ++ processCases ++ quitCases ++ nameCases ++ printfCases ++ quoteCases ++ allexportCases ++ subscriptCases ++ keptCases ++ smallCases ++ readSignalCases ++ errexitCases ++ failedWriteCases ++ orderCases ++ noclobberCases ++ ambiguousCases ++ umaskCases ++ wordCases ++ procSubCases.map (fun (name, script) => (name, eachMode script)) ++ operatorCases ++ wholeTextCases ++ aliasCases ++ placeCases ++ refusedCases ++ scriptCases ++ restCases
 
 def interruptCases : List (String × String × String) :=
   [ ("external command", "sleep @", "130"),
