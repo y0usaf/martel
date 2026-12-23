@@ -268,7 +268,7 @@ structure RtIds where
 def RtIds.reserve (funcs : Array IrFunc) : RtIds × Array IrFunc := Id.run do
   let base := funcs.size
   let mut fs := funcs
-  for _ in [0:156] do
+  for _ in [0:158] do
     fs := fs.push {}
   let id (k : Nat) : UInt32 := (base + k).toUInt32
   let rt : RtIds := {
