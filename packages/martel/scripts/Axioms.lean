@@ -1,7 +1,7 @@
 import Martel.Semantics.Sanity
 import Martel.Semantics.Rejected
 import Martel.Semantics.Preserve.Runs
-import Martel.Semantics.Calls.Limits
+import Martel.Semantics.Calls.Helpers
 
 #print axioms Martel.Semantics.spill_across_call_runs
 #print axioms Martel.Semantics.shared_register_breaks_conclusion
@@ -39,4 +39,22 @@ import Martel.Semantics.Calls.Limits
 #print axioms Martel.Semantics.lost_page_loses_return_address
 #print axioms Martel.Semantics.lost_page_is_refused
 #print axioms Martel.Semantics.exampleLaunch_good
-#print axioms Martel.Semantics.flipped_tag_test_accepted
+#print axioms Martel.Semantics.kernel_launch_good
+#print axioms Martel.Semantics.ordinary_launch_good
+#print axioms Martel.Semantics.wideChoice_fair
+#print axioms Martel.Semantics.frameRoom_covers_calls
+#print axioms Martel.Semantics.martelCalls_bent
+#print axioms Martel.Semantics.bent_distinct
+#print axioms Martel.Semantics.helperLaunch_good
+#print axioms Martel.Semantics.shared_supported
+#print axioms Martel.Semantics.built_supported
+#print axioms Martel.Semantics.shared_runs
+#print axioms Martel.Semantics.built_runs
+#print axioms Martel.Semantics.helper_that_forgets_one_save_refused
+#print axioms Martel.Semantics.helper_restoring_in_wrong_order_refused
+#print axioms Martel.Semantics.helper_freeing_wrong_object_refused
+#print axioms Martel.Semantics.constructor_helper_swapping_fields_refused
+#print axioms Martel.Semantics.flipped_tag_test_refused
+#print axioms Martel.Semantics.martel_helper_bytes
+#print axioms Martel.Semantics.wrong_helpers_contradict_emission
+#print axioms Martel.Semantics.full_count_helper_differs_from_function

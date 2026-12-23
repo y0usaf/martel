@@ -419,8 +419,8 @@ def runSystem {S : Type} (sys : System S) (choices : Array Choice) (kernel : Ker
       state := sys.resume (nth (i + 3)) s request reply
   return ({ ending := .running, kernel := k, steps := limit }, last)
 
-def machineOf (l : Loaded) (code : Code) : System Mach :=
-  machine l.placement.program (tabled l.placement.program code) placeWords l.launch
+def machineOf (l : Loaded) (code : Code) (words : ReturnWords := placeWords) : System Mach :=
+  machine l.placement.program (tabled l.placement.program code) words l.launch
 
 structure Options where
   lir : String := ""
@@ -1078,6 +1078,21 @@ def wordsFrom (base : Nat) (found : Array (CodePlace × Nat)) : ReturnWords :=
 def MeetsEveryAssumption (p : Program) (l : Launch) (words : ReturnWords) : Prop :=
   Supported p ∧ GoodLaunch l ∧ ∃ code, martelCalls p = some code ∧ words.Distinct code l.main
 
+def Ending.describe : Ending → String
+  | .outcome o => s!"{repr o}"
+  | .impossible => "an impossible reply"
+  | .unsupported n => s!"unsupported system call {n}"
+  | .running => "still running"
+
+def runsAtRealAddresses (l : Loaded) (words : ReturnWords) : IO Bool := do
+  let choices := (Array.range 8).map fun i => choiceFor l.placement l.launch.memory.stackLow i
+  let real := (runSystem (machineOf l (codeOf l.placement.program) words) choices {} 4000000).1
+  let means := (runSystem (meaning 8 l.placement.program l.launch) choices {} 1000000).1
+  let same := real.ending.describe == means.ending.describe && real.kernel.stdout.data == means.kernel.stdout.data &&
+    real.kernel.stderr.data == means.kernel.stderr.data
+  IO.println s!"  {if same then "" else "FAIL "}run with those addresses: {real.ending.describe} after {real.steps} machine steps; its meaning: {means.ending.describe} after {means.steps} steps; {real.kernel.stdout.size + real.kernel.stderr.size} bytes written"
+  return same
+
 def checkLinked (lm : Martel.LeanIr.LoweredModule) (l : Loaded) (path : String) :
     IO { ok : Bool // ok = true → ∃ words, MeetsEveryAssumption l.placement.program l.launch words } := do
   let p := l.placement.program
@@ -1090,7 +1105,7 @@ def checkLinked (lm : Martel.LeanIr.LoweredModule) (l : Loaded) (path : String) 
   | .ok (emitted, _, stats) =>
     let offset := Martel.Elf.codeOffset (Martel.Elf.phnum lm.bssLen)
     let code := file.extract offset (offset + emitted.size)
-    if code != emitted then return ← refuse "the linked file is not what this martel writes from this input"
+    if code.data != emitted.data then return ← refuse "the linked file is not what this martel writes from this input"
     let model := codeOf p
     let used := usedHelpers p model
     match bytesOf (emitBlocks (helperBlocks (martelHelpers p.rc) used)) with
@@ -1110,7 +1125,8 @@ def checkLinked (lm : Martel.LeanIr.LoweredModule) (l : Loaded) (path : String) 
         let registers := ((List.range 16).filter fun r => used &&& ((1 : UInt64) <<< (16 + r).toUInt64) != 0).length
         if h : returnsHeld words p l.launch.main = true ∧ goodLaunch l.launch = true ∧ supported p = true then
           IO.println s!"  linked file {path}: every assumption holds; {found.size} return addresses, all different; {registers} registers share the freeing call at {slow}; main returns to {started}"
-          return ⟨true, fun _ => ⟨words, (supported_iff p).mp h.2.2, goodLaunch_sound h.2.1, _, returnsHeld_sound h.1⟩⟩
+          let runs ← runsAtRealAddresses l words
+          return ⟨runs, fun _ => ⟨words, (supported_iff p).mp h.2.2, goodLaunch_sound h.2.1, _, returnsHeld_sound h.1⟩⟩
         else refuse s!"return addresses {returnsHeld words p l.launch.main}, launch {goodLaunch l.launch}, supported {supported p}"
 
 def checkEmittedFile (path : String) : IO Bool := do
