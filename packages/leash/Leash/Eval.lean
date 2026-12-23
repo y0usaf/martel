@@ -3172,15 +3172,17 @@ theorem suppliedText_quoted expandWord expandHd (st : ReplState) (r : SRedir) de
     suppliedText expandWord expandHd st r = pure (st, .ok body) := by
   simp [suppliedText, h]
 
-def failLate (undo : IO.Ref (Option (ReplState × UInt32 × Option String))) (opened : IO (Except String Unit)) :
-    IO (Except String Unit) := do
-  match ← opened, ← undo.get with
-  | .ok (), some (_, _, some e) => return .error e
-  | done, _ => return done
+def lateResult (opened : Except String Unit) : Option (ReplState × UInt32 × Option String) → Except String Unit
+  | some (_, _, some e) => opened.bind fun _ => .error e
+  | _ => opened
 
-theorem failLate_refused (undo : IO.Ref (Option (ReplState × UInt32 × Option String))) (e : String) :
-    failLate undo (pure (.error e)) = undo.get >>= fun _ => pure (.error e) := by
-  rfl
+theorem lateResult_ok (opened : Except String Unit) (late : Option (ReplState × UInt32 × Option String)) :
+    lateResult opened late = .ok () ↔ opened = .ok () ∧ ∀ st n e, late ≠ some (st, n, some e) := by
+  unfold lateResult
+  split
+  · cases opened <;> simp [Except.bind]
+  · rename_i no
+    exact ⟨fun h => ⟨h, fun st n e eq => no st n e eq⟩, And.left⟩
 
 def supplyAt (saved : IO.Ref (List (UInt32 × Option UInt32))) (text : String) (st : ReplState) (r : SRedir) :
     IO (ReplState × FileRules.Item String SRedir) := do
@@ -3220,9 +3222,9 @@ def applyRedirsLoop
       match ← resolveWritePath s p with
       | .error _ => pure .missing
       | .ok full => try pure (if (← System.FilePath.metadata full).type matches .file then .regular else .other) catch _ => pure .missing
-    opens := fun r o =>
-      let opened := redirOpen saved r.into.isSome s o.1.path (FileRules.modeFor o.1) o.1.mode (if o.1.which = .both then [1, 2] else [UInt32.ofNat r.fd])
-      if r.into.isNone then opened else failLate undo opened
+    opens := fun r o => do
+      let done ← redirOpen saved r.into.isSome s o.1.path (FileRules.modeFor o.1) o.1.mode (if o.1.which = .both then [1, 2] else [UInt32.ofNat r.fd])
+      if r.into.isNone then return done else return lateResult done (← undo.get)
     again := fun r w => do
       let fd := match w with | .both => 1 | _ => UInt32.ofNat r.fd
       try pure (if (← System.FilePath.metadata (fdPath fd)).type matches .file then .regular else .other) catch _ => pure .regular
