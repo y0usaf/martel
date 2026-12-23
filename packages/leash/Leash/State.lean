@@ -60,6 +60,7 @@ structure Place where
   exe : String := ""
   arg0 : String := "leash"
   subExits : List (Nat × Int) := []
+  plain : List String := []
 
 structure ShellExt where
   assocs : List (String × AssocArr) := []
@@ -569,11 +570,18 @@ def shiftCase (up : Bool) (c : Char) : Char :=
   else if up then
     if (0xE0 ≤ n && n ≤ 0xFE && n != 0xF7) || (0x3B1 ≤ n && n ≤ 0x3C9 && n != 0x3C2) || (0x430 ≤ n && n ≤ 0x44F) then Char.ofNat (n - 32)
     else if n == 0x3C2 then Char.ofNat 0x3A3
+    else if n == 0xFF then Char.ofNat 0x178
+    else if paired n && n % 2 == (if odd n then 0 else 1) then Char.ofNat (n - 1)
     else if 0x450 ≤ n && n ≤ 0x45F then Char.ofNat (n - 80)
     else c
   else if (0xC0 ≤ n && n ≤ 0xDE && n != 0xD7) || (0x391 ≤ n && n ≤ 0x3A9 && n != 0x3A2) || (0x410 ≤ n && n ≤ 0x42F) then Char.ofNat (n + 32)
   else if 0x400 ≤ n && n ≤ 0x40F then Char.ofNat (n + 80)
+  else if n == 0x178 then Char.ofNat 0xFF
+  else if paired n && n % 2 == (if odd n then 1 else 0) then Char.ofNat (n + 1)
   else c
+where
+  odd (n : Nat) : Bool := (0x139 ≤ n && n ≤ 0x148) || 0x179 ≤ n
+  paired (n : Nat) : Bool := 0x100 ≤ n && n ≤ 0x17E && n != 0x130 && n != 0x131 && n != 0x138 && n != 0x149 && n != 0x178
 
 def shaped (s : ReplState) (k v : String) : String :=
   match s.x.caseVars with
@@ -865,7 +873,7 @@ def resetState (s : ReplState) : ReplState :=
     nullglob := false
     dotglob := false
     x := { s.x with assocs := [], localAssocs := [], namerefs := [], extglob := false, globstar := false, caseVars := [],
-                    functrace := false, errtrace := false, noclobber := false, pipeStatus := [0], place.subExits := [] } }
+                    functrace := false, errtrace := false, noclobber := false, pipeStatus := [0], place.subExits := [], place.plain := [] } }
 
 def transition {α : Type} (s : ReplState) (f : ReplState → Except String (ReplState × α)) :
     ReplState × Except String α :=
