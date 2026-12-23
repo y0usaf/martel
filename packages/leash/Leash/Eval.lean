@@ -1077,7 +1077,12 @@ def arrive (s : ReplState) (line : Nat) (text : String) (now : Int) :
         text := if p.trapping || text.isEmpty then p.text else text } }, rfl, rfl, rfl⟩
 
 def lookupParamVal (s : ReplState) (name : String) : Option String :=
-  getSpecialParam s name
+  if h : 0 < name.utf8ByteSize then
+    if name.getUTF8Byte 0 h ≥ 95 then match getShellVar s name with
+      | some v => some v
+      | none => getSpecialParam s name
+    else getSpecialParam s name
+  else getSpecialParam s name
 
 def expandHome (s : ReplState) (user : String) : IO String := do
   if user == "+" then return (getShellVar s "PWD").getD s.cwd
