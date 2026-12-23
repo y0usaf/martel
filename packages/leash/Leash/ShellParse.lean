@@ -572,10 +572,15 @@ def nestFuel (st : PSt) : Nat := st.cs.size * 8 + 256
 
 def fuelErr (st : PSt) : SynErr := { pos := st.pos, msg := "nesting too deep", incomplete := false }
 
+def pushChars (cs : Array Char) : Nat → Nat → String → String
+  | 0, _, acc => acc
+  | n + 1, i, acc =>
+    match cs[i]? with
+    | none => acc
+    | some c => pushChars cs n (i + 1) (acc.push c)
+
 def pSlice (st : PSt) (start stop : Nat) : String :=
-  let hi := min stop st.cs.size
-  let lo := min start hi
-  String.ofList (st.cs.extract lo hi).toList
+  pushChars st.cs (min stop st.cs.size - start) start ""
 
 def isWordBreak (c : Char) : Bool :=
   c == ' ' || c == '\t' || c == '\r' || c == '\n' ||
