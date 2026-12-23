@@ -5514,7 +5514,7 @@ def expandWordFieldsFuel (fuel : Nat) (s : ReplState) (mode : WordMode) (w : SWo
           | .param _ _ _ => (first st, !star)
           | .arrElem _ _ op _ => if star || op == ":sub" then (first st, false) else (" ", true)
           | _ => (first st, false)
-        { o with cur := (joined sep ts q).reverse ++ o.cur }
+        { o with cur := (joined sep ts (q && first st != " ")).reverse ++ o.cur }
       | [], _, _ => { o with noItems := true }
       | t :: more, .quoted, _ => more.foldl (fun o x => keep (next o) x) (keep o t)
       | t :: more, _, [] => more.foldl (fun o x => put st (next o) x) (put st o t)
