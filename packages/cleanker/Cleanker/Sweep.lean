@@ -344,6 +344,93 @@ theorem does_nothing_once_broken (k : Kit) : StopsOnceBroken k (does k) := fun _
   ⟨fun _ => unlessBroken_refuses broken _ _, fun _ => unlessBroken_refuses broken _ _, fun _ => unlessBroken_refuses broken _ _,
     fun _ => unlessBroken_refuses broken _ _, fun _ => unlessBroken_refuses broken _ _, fun _ => unlessBroken_refuses broken _ _⟩
 
+def Passes {α β : Type} (y : BaseIO β) (s : Moment) (x : IO α) (m : Moment) (f : α → β) (no : β) : Prop :=
+  (∀ a e, x m = .ok a e → y s = .mk (f a) e) ∧ ∀ why e, x m = .error why e → y s = .mk no e
+
+def After {α β : Type} (y : BaseIO β) (s : Moment) (x : IO α) (m : Moment) (no : β) (next : α → Moment → Prop) : Prop :=
+  (∀ a n, x m = .ok a n → next a n) ∧ ∀ why n, x m = .error why n → y s = .mk no n
+
+structure AnswersFromTheCalls (k : Kit) (does : (c : Ask) → BaseIO (Reply c)) : Prop where
+  runs : ∀ s, After (does .runs) s listFolder s [] fun dir n => Passes (does .runs) s (listAt dir) n (fun all => all.toList.map (·.fileName)) []
+  lock : ∀ fd s, Passes (does (.lock fd)) s (lockRun fd) s id false
+  uid : ∀ s, does .uid s = whoAmI s
+  forget : ∀ run s, After (does (.forget run)) s listFolder s false fun dir n =>
+    Passes (does (.forget run)) s (IO.FS.removeFile (Sys.joinPath dir run)) n (fun _ => true) false
+  close : ∀ fd s r e, (Posix.syscall6 3 fd 0 0 0 0 0 : BaseIO USize) s = .mk r e → does (.close fd) s = .mk () e
+  letGo : LetsGo k (does .letGo)
+  «open» : ∀ run s m, (k.broken.get : BaseIO Bool) s = .mk false m → After (does (.open run)) s listFolder m (.error 5) fun dir n =>
+    Passes (does (.open run)) s (openPath k (0 - 100) (Sys.joinPath dir run) 0o2400002) n (fun fd => if failed fd then .error (errno fd) else .ok fd) (.error 5)
+  read : ∀ fd s m, (k.broken.get : BaseIO Bool) s = .mk false m → Passes (does (.read fd)) s (readRest k fd .empty 65536) m id (.error 5)
+  enter : ∀ folder s m, (k.broken.get : BaseIO Bool) s = .mk false m → Passes (does (.enter folder)) s (openFolder k folder) m id (.error 5)
+  list : ∀ h s m, (k.broken.get : BaseIO Bool) s = .mk false m → After (does (.list h)) s (folderOf k h) m (.error 5) fun fd n =>
+    Passes (does (.list h)) s (listAt s!"/proc/self/fd/{fd}") n (fun all => .ok (all.toList.map (·.fileName))) (.error 5)
+  peek : ∀ p s m, (k.broken.get : BaseIO Bool) s = .mk false m → Passes (does (.peek p)) s (peek k p) m id (.error 5)
+  remove : ∀ p s m, (k.broken.get : BaseIO Bool) s = .mk false m → Passes (does (.remove p)) s (perform k (.remove p)) m id (.error 5)
+
+theorem catching_ok {α : Type} {no : α} {x : IO α} {s e : Moment} {a : α} (h : x s = .ok a e) : catching no x s = .mk a e :=
+  mk_then (show x.toBaseIO s = .mk (.ok a) e by unfold EIO.toBaseIO; rw [h])
+
+theorem catching_error {α : Type} {no : α} {x : IO α} {s e : Moment} {why : IO.Error} (h : x s = .error why e) : catching no x s = .mk no e :=
+  mk_then (show x.toBaseIO s = .mk (.error why) e by unfold EIO.toBaseIO; rw [h])
+
+theorem unlessBroken_whole {α : Type} {k : Kit} {s m : Moment} (whole : (k.broken.get : BaseIO Bool) s = .mk false m) (no : α) (x : IO α) :
+    unlessBroken k no x s = catching no x m :=
+  (mk_then whole).trans (by rw [ite_eq_right (by decide)])
+
+theorem try_ok {α : Type} {x : IO α} {f : IO.Error → IO α} {s e : Moment} {a : α} (h : x s = .ok a e) : (tryCatch x f) s = .ok a e := by
+  have g : tryCatch x f = EST.tryCatch x f := rfl
+  rw [g]
+  simp only [EST.tryCatch, h]
+
+theorem try_error {α : Type} {x : IO α} {f : IO.Error → IO α} {s e : Moment} {why : IO.Error} (h : x s = .error why e) : (tryCatch x f) s = f why e := by
+  have g : tryCatch x f = EST.tryCatch x f := rfl
+  rw [g]
+  simp only [EST.tryCatch, h]
+
+theorem removeFile_says_what_happened (path : String) (s : Moment) :
+    (∀ e, IO.FS.removeFile path s = .ok () e → Sys.removeFile path s = .ok true e) ∧
+      ∀ why e, IO.FS.removeFile path s = .error why e → Sys.removeFile path s = .ok false e :=
+  ⟨fun _ h => (show Sys.removeFile path s = _ from bind_ok (try_ok (bind_ok h))).trans rfl, fun _ _ h => (show Sys.removeFile path s = _ from bind_ok (try_error (bind_error h))).trans rfl⟩
+
+theorem does_answers_from_the_calls (k : Kit) : AnswersFromTheCalls k (does k) where
+  runs _ := ⟨fun _ _ l => ⟨fun _ _ h => catching_ok ((bind_ok l).trans (bind_ok h)), fun _ _ h => catching_error ((bind_ok l).trans (bind_error h))⟩,
+    fun _ _ l => catching_error (bind_error l)⟩
+  lock _ _ := ⟨fun _ _ h => catching_ok h, fun _ _ h => catching_error h⟩
+  uid _ := rfl
+  forget _ _ := ⟨fun _ n l => ⟨fun _ _ h => catching_ok ((bind_ok l).trans ((removeFile_says_what_happened _ n).1 _ h)),
+    fun _ _ h => catching_ok ((bind_ok l).trans ((removeFile_says_what_happened _ n).2 _ _ h))⟩, fun _ _ l => catching_error (bind_error l)⟩
+  close _ _ _ _ h := mk_then h
+  letGo := letGo_closes_each_held_folder_once k
+  «open» _ _ _ w := ⟨fun _ _ l => ⟨fun _ _ h => (unlessBroken_whole w _ _).trans (catching_ok ((bind_ok l).trans (bind_ok h))),
+    fun _ _ h => (unlessBroken_whole w _ _).trans (catching_error ((bind_ok l).trans (bind_error h)))⟩,
+    fun _ _ l => (unlessBroken_whole w _ _).trans (catching_error (bind_error l))⟩
+  read _ _ _ w := ⟨fun _ _ h => (unlessBroken_whole w _ _).trans (catching_ok h), fun _ _ h => (unlessBroken_whole w _ _).trans (catching_error h)⟩
+  enter _ _ _ w := ⟨fun _ _ h => (unlessBroken_whole w _ _).trans (catching_ok h), fun _ _ h => (unlessBroken_whole w _ _).trans (catching_error h)⟩
+  list _ _ _ w := ⟨fun _ _ l => ⟨fun _ _ h => (unlessBroken_whole w _ _).trans (catching_ok ((bind_ok l).trans (bind_ok h))),
+    fun _ _ h => (unlessBroken_whole w _ _).trans (catching_error ((bind_ok l).trans (bind_error h)))⟩,
+    fun _ _ l => (unlessBroken_whole w _ _).trans (catching_error (bind_error l))⟩
+  peek _ _ _ w := ⟨fun _ _ h => (unlessBroken_whole w _ _).trans (catching_ok h), fun _ _ h => (unlessBroken_whole w _ _).trans (catching_error h)⟩
+  remove _ _ _ w := ⟨fun _ _ h => (unlessBroken_whole w _ _).trans (catching_ok h), fun _ _ h => (unlessBroken_whole w _ _).trans (catching_error h)⟩
+
+theorem a_removal_is_ok_only_if_unlinkat_was (k : Kit) (p : Place) (s m e : Moment) (whole : (k.broken.get : BaseIO Bool) s = .mk false m)
+    (did : does k (.remove p) s = .mk (.ok ()) e) :
+    ∃ a dir b r, folderOf k p.home a = .ok dir b ∧ (Posix.syscall6 263 dir k.page 0 0 0 0 : BaseIO USize) b = .mk r e ∧ failed r = false := by
+  have pass := (does_answers_from_the_calls k).remove p s m whole
+  cases h : perform k (.remove p) m with
+  | error why n =>
+    have := did.symm.trans (pass.2 why n h)
+    cases this
+  | ok a n =>
+    have := did.symm.trans (pass.1 a n h)
+    cases this
+    obtain ⟨_, a, _, h⟩ := ok_bind h
+    obtain ⟨dir, b, f, h⟩ := ok_bind h
+    obtain ⟨r, c, u, h⟩ := ok_bind h
+    rw [pure_ok] at h
+    injection h with good same
+    cases same
+    exact ⟨a, dir, b, r, f, ok_lift u, (plain_iff r).1.1 good⟩
+
 def go {α : Type} (does : (c : Ask) → BaseIO (Reply c)) : Plan α → BaseIO α
   | .done a => pure a
   | .ask c next => do go does (next (← does c))
