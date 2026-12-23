@@ -5394,7 +5394,7 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
         else do
           let (s, r) ← expArg
           if r matches .error _ || idx.isEmpty then assignTarget.instead name key op (s, r) else
-          match ← expandPartsFlatFuel f s idx psRefOpt with
+          match ← expandPartsFlatFuel f s idx psRefOpt true with
           | (s, .ok k) => assignTarget.instead name (some k) op (s, r)
           | (s, .error e) => pure (s, .error e)
       | ":?" | "?" =>
@@ -5428,7 +5428,7 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
       catch e =>
         pure (s, .error s!"process substitution: {e}")
     | .arith ps =>
-      let (cur, res) ← expandPartsFlatFuel f s ps psRefOpt
+      let (cur, res) ← expandPartsFlatFuel f s ps psRefOpt true
       match res with
       | .error e => pure (cur, .error e)
       | .ok raw =>
@@ -5447,7 +5447,7 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
       else
       if op == "#len" then pure (s, .ok (toString (valOpt.getD "").length)) else choose s name none op arg valOpt missing []
     | .arrElem name idxPs op arg =>
-      let (s1, ir) ← expandPartsFlatFuel f s idxPs psRefOpt
+      let (s1, ir) ← expandPartsFlatFuel f s idxPs psRefOpt true
       match ir with
       | .error e => pure (s1, .error e)
       | .ok idxStr =>
@@ -5457,7 +5457,7 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
           match op with
           | ":sub" =>
             if elems.isEmpty then return (s1, .ok "")
-            let (s2, sr) ← expandPartsFlatFuel f s1 arg psRefOpt
+            let (s2, sr) ← expandPartsFlatFuel f s1 arg psRefOpt true
             match sr with
             | .error e => pure (s2, .error e)
             | .ok spec =>
@@ -5483,7 +5483,7 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
             if s2.nounset && valOpt.isNone && !opAllowsUnset op then return (s2, .error s!"\x01{name}[{idxStr}]: unbound variable")
             if op != ":sub" then return ← choose s2 name (some idxStr) op arg valOpt (!paramUseVal op valOpt) idxPs
             let some v := valOpt | return (s2, .ok "")
-            let (s3, sr) ← expandPartsFlatFuel f s2 arg psRefOpt
+            let (s3, sr) ← expandPartsFlatFuel f s2 arg psRefOpt true
             match sr with
             | .error e => pure (s3, .error e)
             | .ok spec =>
@@ -5499,7 +5499,7 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
         if whole then return (s, .error s!"\x03{name}: unbound variable")
         else return (s, .error s!"\x01{name}[]: unbound variable")
       if !isArr && (lookupParamVal s name).isNone then return (s, .ok "0")
-      let (s1, ir) ← expandPartsFlatFuel f s idxPs psRefOpt
+      let (s1, ir) ← expandPartsFlatFuel f s idxPs psRefOpt true
       match ir with
       | .error e => pure (s1, .error e)
       | .ok idxStr =>
@@ -5527,7 +5527,7 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
     | .substr name specPs =>
       let some v := lookupParamVal s name |
         pure (s, if s.nounset && !isNounsetExempt name then .error s!"\x01{name}: unbound variable" else .ok "")
-      let (s1, sr) ← expandPartsFlatFuel f s specPs psRefOpt
+      let (s1, sr) ← expandPartsFlatFuel f s specPs psRefOpt true
       match sr with
       | .error e => pure (s1, .error e)
       | .ok spec =>
@@ -5686,7 +5686,7 @@ def expandWordFieldsFuel (fuel : Nat) (s : ReplState) (mode : WordMode) (w : SWo
           if isEmpty then
             out := putAll cur out p []
             continue
-          let (cur', r) ← expandPartsFlatFuel f cur spec psRefOpt
+          let (cur', r) ← expandPartsFlatFuel f cur spec psRefOpt true
           cur := cur'
           match r.mapError (cur, ·) >>= take cur with
           | .error (cur', e) => return (cur', .error e)
@@ -6764,7 +6764,7 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
             if initPs.isEmpty then
               pure (s, Except.ok ())
             else
-              let (s0, ir) ← expandPartsFlatFuel f s initPs none
+              let (s0, ir) ← expandPartsFlatFuel f s initPs none true
               match ir with
               | .error e => pure (s0, Except.error (tagExpansion e))
               | .ok raw =>
@@ -6777,7 +6777,7 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
               let st ← if s.x.place.on then
                   pure (← runTrapCmd (fun st c => evalSCmdFuel f st c none true) "DEBUG" (arrive st s.x.place.line s.x.place.text st.x.place.now).1 okRes).1
                 else pure st
-              let (st, r) ← expandPartsFlatFuel f st ps none
+              let (st, r) ← expandPartsFlatFuel f st ps none true
               match r with
               | .ok raw =>
                 let (st, raw) := getSpecialParam.rolled st raw
@@ -6798,7 +6798,7 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
           pure (setLastExit (setFunc s name src) 0, okRes)
         | .arithC ps =>
           let r ← do
-            let (cur, r) ← expandPartsFlatFuel f s ps none
+            let (cur, r) ← expandPartsFlatFuel f s ps none true
             match r with
             | .error e => pure (fault cur e)
             | .ok raw =>
@@ -6844,7 +6844,7 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
           if isReadonly s name then
             pure (fault s s!"{name}: readonly variable")
           else
-            let (s1, ir) ← expandPartsFlatFuel f s idxPs none
+            let (s1, ir) ← expandPartsFlatFuel f s idxPs none true
             match ir with
             | .error e => pure (fault s1 e)
             | .ok idxStr =>
