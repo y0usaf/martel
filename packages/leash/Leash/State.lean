@@ -59,6 +59,7 @@ structure Place where
   host : String := ""
   exe : String := ""
   arg0 : String := "leash"
+  subExits : List (Nat × Int) := []
 
 structure ShellExt where
   assocs : List (String × AssocArr) := []
@@ -72,7 +73,6 @@ structure ShellExt where
   compSpecs : AssocArr := []
   keyBinds : List (String × String × String) := []
   dirStack : List String := []
-  subExits : List (Nat × Int) := []
   hooks : Bool := false
   execTail : Bool := false
   tails : List (UInt32 × Nat × Bool) := []
@@ -427,7 +427,7 @@ def addJob (s : ReplState) (pid : Nat) (cmd : String) (status : JobStatus := .ru
 def addProcSub (s : ReplState) (pid : Nat) (drains : Bool) : ReplState :=
   let (ended, kept) := (s.jobs.filter (fun j => j.id != 0 || j.pid != pid)).partition (fun j => j.sub && j.aged && !j.foreign && (j.status matches .done _))
   { s with
-    x.subExits := ended.foldl (fun out j => match j.status with | .done code => (j.pid, code) :: out | _ => out) s.x.subExits
+    x.place.subExits := ended.foldl (fun out j => match j.status with | .done code => (j.pid, code) :: out | _ => out) s.x.place.subExits
     jobs := kept ++ [{ id := 0, pid := pid, cmd := "", status := .running, members := [(pid, none)], sub := true, drains := drains }]
     lastBgPid := some pid }
 
@@ -454,7 +454,7 @@ def currentJob (jobs : List JobEntry) : Option JobEntry :=
   (jobs.reverse.find? (!·.aged)).or jobs.reverse.head?
 
 def detachJobs (s : ReplState) (hide : Bool) : ReplState :=
-  { s with jobs := s.jobs.map (fun j => { j with foreign := true, id := if hide then 0 else j.id }), x.subExits := [] }
+  { s with jobs := s.jobs.map (fun j => { j with foreign := true, id := if hide then 0 else j.id }), x.place.subExits := [] }
 
 def parseJobSpec (s : ReplState) (spec : String) : Option JobEntry :=
   let own := s.jobs.filter (!·.foreign)
@@ -468,7 +468,7 @@ def parseJobSpec (s : ReplState) (spec : String) : Option JobEntry :=
       | none => none
   else
     match spec.toNat? with
-    | some pid => (own.reverse.find? (·.pid == pid)).or ((s.x.subExits.lookup pid).map fun code =>
+    | some pid => (own.reverse.find? (·.pid == pid)).or ((s.x.place.subExits.lookup pid).map fun code =>
         { id := 0, pid := pid, cmd := "", status := .done code, members := [(pid, some 0)], sub := true, aged := true })
     | none => none
 
@@ -865,7 +865,7 @@ def resetState (s : ReplState) : ReplState :=
     nullglob := false
     dotglob := false
     x := { s.x with assocs := [], localAssocs := [], namerefs := [], extglob := false, globstar := false, caseVars := [],
-                    functrace := false, errtrace := false, noclobber := false, pipeStatus := [0], subExits := [] } }
+                    functrace := false, errtrace := false, noclobber := false, pipeStatus := [0], place.subExits := [] } }
 
 def transition {α : Type} (s : ReplState) (f : ReplState → Except String (ReplState × α)) :
     ReplState × Except String α :=

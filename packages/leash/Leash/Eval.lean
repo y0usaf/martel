@@ -2274,7 +2274,7 @@ def evalWait (s : ReplState) (args : List String) : IO (ReplState × EvalResult)
     let mut st := s
     for j in s.jobs do
       if !j.sub || s.lastBgPid == some j.pid then st := (← waitForJob st j).1
-    st := { st with jobs := st.jobs.filter (fun j => !(j.sub && j.status.isDone)), x.subExits := [] }
+    st := { st with jobs := st.jobs.filter (fun j => !(j.sub && j.status.isDone)), x.place.subExits := [] }
     return done st (((← trappedSignal st).map (fun sig => Int.ofNat (128 + sig))).getD 0) none
   let mut st := s
   let mut last : Int := 0
