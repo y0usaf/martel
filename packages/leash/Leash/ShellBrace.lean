@@ -253,7 +253,11 @@ def rejoined : SWord → SWord
 
 def expandBraceWord (w : SWord) : List SWord :=
   let words := expandBraceFuel (w.foldl (fun n p => n + match p with | .lit s => s.length | _ => 1) 0 * 4 + 16) w
-  if words.length == 1 then words else words.map fun w => match w with
+  let plain := fun (p : SPart) => match p with
+    | .tilde _ | .param _ "" [.lit ""] => false
+    | .lit t => !t.contains '~' && !t.contains '='
+    | _ => true
+  if words.length == 1 || w.all plain then words else words.map fun w => match w with
     | .tilde user :: rest => .tilde user :: rejoined rest
     | w =>
       let w := coalesceLits (rejoined w)

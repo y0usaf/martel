@@ -3932,7 +3932,7 @@ where
     (pieced (if ifs.isEmpty then " " else ifs) {} o.cur.reverse).map (·.map fun x => (x.1, true))
   parted (ifs : String) (ps : List SPart) : Bool :=
     let ifs := if ifs.isEmpty then " " else ifs
-    listed ps && within (fun inner p => match p with
+    within (fun inner p => match p with
       | .lit t => (loose inner t.toList).any fun x => !x.2 && ifs.contains x.1.front
       | .param _ _ _ => false
       | .arrElem _ _ op _ => op == ":sub" && which p == "*"
@@ -5384,7 +5384,7 @@ def expandPartFlatFuel (fuel : Nat) (s : ReplState) (p : SPart)
     let choose := fun (s : ReplState) (name : String) (key : Option String) (op : String) (arg : List SPart) (valOpt : Option String) (missing : Bool) (idx : List SPart) =>
       let v := valOpt.getD ""
       let useVal := !missing
-      let arg := if !quoted && !op.endsWith "=" && s.posArgs != [""] && getShellVar s "IFS" == some "" then arg.map assignTarget.spaced else arg
+      let arg := if !arg.isEmpty && !quoted && !op.endsWith "=" && s.posArgs != [""] && getShellVar s "IFS" == some "" then arg.map assignTarget.spaced else arg
       let expArg := expandPartsFlatFuel f s arg psRefOpt quoted (assigns || op.endsWith "=")
       match op with
       | ":-" | "-" => if useVal then pure (s, .ok v) else expArg
@@ -5634,7 +5634,7 @@ def expandWordFieldsFuel (fuel : Nat) (s : ReplState) (mode : WordMode) (w : SWo
         | .param name op arg => .param name (bare name op) arg
         | .arrElem name [.lit idx] op arg => .arrElem name [.lit idx] (bare idx op) arg
         | p => p
-      out := { out with told := out.told || (out.lists && !(p matches .lit _ | .sq _ | .tilde _ | .dq _)) }
+      if out.lists && !(p matches .lit _ | .sq _ | .tilde _ | .dq _) then out := { out with told := true }
       match p with
       | .lit t =>
         out := if apart then { out with cur := (assignTarget.loose (mode matches .apartDefault) t.toList).reverse ++ out.cur, edge := .inside }
@@ -5663,7 +5663,7 @@ def expandWordFieldsFuel (fuel : Nat) (s : ReplState) (mode : WordMode) (w : SWo
           | .ok o => out := o
           continue
         let base := if whole then {} else { out with noItems := quoted && out.noItems }
-        let (cur', r) ← if assignTarget.parted (ifsOf cur) ps then do
+        let (cur', r) ← if assignTarget.listed ps && assignTarget.parted (ifsOf cur) ps then do
             let (cur', r) ← expandWordFieldsFuel f cur .apart ps {} psRefOpt
             pure (cur', r.map (assignTarget.spread (ifsOf cur') base))
           else expandWordFieldsFuel f cur .quoted ps base psRefOpt
@@ -5699,7 +5699,7 @@ def expandWordFieldsFuel (fuel : Nat) (s : ReplState) (mode : WordMode) (w : SWo
         let fills := match p with
           | .param name op arg => (quoted || whole) && (op == "=" || op == ":=") && !paramUseVal op (lookupParamVal cur name) && arg.any (fun p => which p == "@" || match p with | .dq ps => whole && ps.any (which · == "@") | _ => false)
           | _ => false
-        out := { out with lists := out.lists || fills, told := out.told || fills }
+        if fills then out := { out with lists := true, told := true }
         cur := cur'
         match r, instead with
         | .error e, _ => return (cur, .error e)
@@ -5751,7 +5751,7 @@ def expandWordsFuel (fuel : Nat) (s : ReplState) (ws : List SWord)
         | _, _ => none
     let endsBare := fun (w : SWord) =>
       let steady := fun (p : SPart) => p matches .lit _ | .sq _ | .tilde _ | .dq _
-      !w.all steady && (w.reverse.takeWhile steady).any (fun p => match p with | .lit t => t.contains '$' | _ => false) &&
+      w.any (fun p => match p with | .lit t => t.contains '$' | _ => false) && !w.all steady && (w.reverse.takeWhile steady).any (fun p => match p with | .lit t => t.contains '$' | _ => false) &&
         !assignTarget.within (fun _ p => assignTarget.which p == "@" || assignTarget.which p == "*") 32 false w
     expandWordsM (fun st w => do
       let (cur, r) ← match w, declared w with
