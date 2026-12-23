@@ -285,7 +285,7 @@ The functions are in `Leash/Redirect.lean`: `openOne`, `openAll`, `run`, `writeA
 `martel check` runs `packages/martel/scripts/Promises.lean` once per package. It starts at the real `main` of each program (and at every `@[export]`), follows every call that can run (types, statements and proofs are skipped, because they never do), and asks of each definition of ours that it reaches for one of these:
 
 - **A promise in its type:** the result type contains `{x // P x}` and `P` mentions `x`, or it is `Decidable P`.
-- **A theorem beside it:** in the same file, the conclusion mentions that same definition applied to something the theorem holds for in general, and the proof is not just `rfl`.
+- **A theorem beside it:** in the same file, the conclusion mentions that same definition applied to something the theorem holds for in general, and the proof is not just `rfl`. A proof put together only from `rfl` does not count either, whether by a tuple, a lambda, `And.intro`, unfolding or another theorem's name. Each half of an `∧` is judged on its own, so a real half does not vouch for a restated one.
 - **Cover from its callers:** every caller is in the same file and has a promise.
 - **A written reason:** `unproven Some.name | why` or `module Some.Module | why` in the package's `scripts/Reasons.lean`. This is refused for anything that writes, deletes, starts a program or calls the operating system directly, itself or through what it calls.
 - **A line in `scripts/Gaps.lean`:** what was unproven when the check was introduced. A line that is no longer needed fails the check, and so does a line added after the file was first committed.

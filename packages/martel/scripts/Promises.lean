@@ -212,10 +212,50 @@ def conclusionOf : Expr → Expr
   | .mdata _ e => conclusionOf e
   | e => e
 
-def isRestatement : Expr → Bool
-  | .lam _ _ b _ => isRestatement b
-  | .mdata _ e => isRestatement e
-  | e => [``rfl, ``Eq.refl, ``HEq.refl, ``Iff.refl, ``Iff.rfl, ``trivial].contains e.getAppFn.constName
+def sameThing : List Name :=
+  [``rfl, ``Eq.refl, ``HEq.refl, ``HEq.rfl, ``Iff.refl, ``Iff.rfl, ``trivial, ``True.intro, ``eq_self, ``iff_self]
+
+def passesOn : List (Name × List Nat) :=
+  [(``id, [1]), (``Eq.symm, [3]), (``Eq.trans, [4, 5]), (``Eq.mp, [2, 3]), (``Eq.mpr, [2, 3]), (``Iff.symm, [2]), (``Iff.trans, [3, 4]),
+    (``Iff.of_eq, [2]), (``propext, [2]), (``funext, [4]), (``of_eq_true, [1]), (``eq_true, [1]), (``congrArg, [5]), (``congrFun, [4]),
+    (``congr, [6, 7]), (``And.left, [2]), (``And.right, [2])]
+
+def proofArgs (env : Environment) (type : Expr) : List Nat := Id.run do
+  let erased := erasedArgs env type
+  let mut out := []
+  let mut t := type
+  for i in [0:erased.size] do
+    if erased[i]! && !endsInSort t.bindingDomain! then out := i :: out
+    t := t.bindingBody!
+  return out
+
+def isRestatement (env : Environment) : Nat → Expr → Bool
+  | 0, _ => true
+  | f + 1, .lam _ _ b _ | f + 1, .mdata _ b | f + 1, .proj _ _ b => isRestatement env f b
+  | f + 1, .letE _ _ v b _ => isRestatement env f (b.instantiate1 v)
+  | f + 1, e =>
+    let args := e.getAppArgs
+    let all (at_ : List Nat) := !at_.isEmpty && at_.all fun i => (args[i]?.map (isRestatement env f)).getD false
+    match e.getAppFn with
+    | .lam .. => isRestatement env f e.headBeta
+    | .const n us =>
+      if sameThing.contains n then true
+      else if let some (_, at_) := passesOn.find? (·.1 == n) then all at_
+      else match env.find? n with
+        | some (.ctorInfo c) => all (proofArgs env c.type)
+        | some (.thmInfo i) => isRestatement env f ((i.value.instantiateLevelParams i.levelParams us).beta args)
+        | _ => false
+    | _ => false
+
+def provenParts (env : Environment) : Nat → Expr → Expr → List Expr
+  | 0, _, _ => []
+  | f + 1, goal, .lam _ _ b _ | f + 1, goal, .mdata _ b => provenParts env f goal b
+  | f + 1, goal, .letE _ _ v b _ => provenParts env f goal (b.instantiate1 v)
+  | f + 1, goal, e =>
+    match e.getAppFn, e.getAppArgs with
+    | .const ``And.intro _, #[a, b, p, q] => provenParts env f a p ++ provenParts env f b q
+    | .lam .., _ => provenParts env f goal e.headBeta
+    | _, _ => if isRestatement env deepest e then [] else [conclusionOf goal]
 
 def spokenGo (env : Environment) : Nat → Expr → NameSet → NameSet
   | 0, _, acc => acc
@@ -241,9 +281,10 @@ def theoremPromises (env : Environment) (t : Target) : NameMap (List Name) := Id
     unless t.roots.contains m.getRoot do continue
     for c in data.constants do
       if let .thmInfo i := c then
-        if (rangeOf env i.name).isSome && !isRestatement i.value then
+        if (rangeOf env i.name).isSome then
+          let spoken := (provenParts env deepest i.type i.value).foldl (fun s p => s ++ spokenOf env p) {}
           for f in spokenOf env (conclusionOf i.type) do
-            if moduleOf env f == m then
+            if spoken.contains f && moduleOf env f == m then
               out := out.insert f (i.name :: (out.find? f).getD [])
   return out
 
