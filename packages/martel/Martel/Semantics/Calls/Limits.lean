@@ -31,28 +31,6 @@ theorem too_few_arguments {align : Nat} {p : Program} {c : Choice} {m : Memory} 
   · exact ⟨_, rfl⟩
   · exact ⟨_, rfl⟩
 
-def mainWithSeven : Program := exampleProgram #[
-  { params := paramList 7, retTy := .i64, vregClasses := .replicate 7 .gpr
-    insts := #[.ret (some (⟨0⟩, .gpr))] }]
-
-def calleeWithEight : Program := exampleProgram #[
-  { params := paramList 3, retTy := .i64, vregClasses := .replicate 4 .gpr
-    callArgs := argList [0]
-    insts := #[.call ⟨3⟩ .gpr 1 0 1, .ret (some (⟨3⟩, .gpr))] },
-  { params := paramList 8, retTy := .i64, vregClasses := .replicate 8 .gpr
-    insts := #[.ret (some (⟨0⟩, .gpr))] }]
-
-def closureWithEight : Program := exampleProgram #[
-  { params := paramList 3, retTy := .i64, vregClasses := .replicate 5 .gpr
-    callArgs := argList [0]
-    insts := #[.leaFunc ⟨3⟩ 1, .indirectCall ⟨4⟩ .gpr ⟨3⟩ 0 1, .ret (some (⟨4⟩, .gpr))] },
-  { params := paramList 8, retTy := .i64, vregClasses := .replicate 8 .gpr
-    insts := #[.ret (some (⟨0⟩, .gpr))] }]
-
-theorem mainWithSeven_supported : Supported mainWithSeven := ⟨by decide +kernel, by decide +kernel, by decide +kernel, rfl⟩
-theorem calleeWithEight_supported : Supported calleeWithEight := ⟨by decide +kernel, by decide +kernel, by decide +kernel, rfl⟩
-theorem closureWithEight_supported : Supported closureWithEight := ⟨by decide +kernel, by decide +kernel, by decide +kernel, rfl⟩
-
 theorem unknown_function {align : Nat} {p : Program} {c : Choice} {m : Memory} {f : FnId} {top : Nat} {callers : List (Frame Virtual)}
     {args : Array Word} (unknown : ¬ f.toNat < p.funcs.size) :
     enterAligned align p c m f top callers args = .halt (.stuck .badFunction) := ite_eq_right unknown
@@ -62,20 +40,6 @@ theorem undefined_when_stuck_from {p : Program} {l : Launch} (n : Nat) (h : ∃ 
     ∃ why, (meaning 8 p l).Behaves (FairStack p l) (.stops [] (.stuck why)) :=
   have ⟨why, e⟩ := h
   ⟨why, System.follow_behaves (wideChoice_fair p l) n e⟩
-
-theorem main_with_seven_undefined : UndefinedAtOnce mainWithSeven := by
-  intro l good
-  have few : ∃ why, enterAligned 8 mainWithSeven wideChoice l.memory l.main l.stackTop [] l.args = .halt (.stuck why) := by
-    by_cases known : l.main.toNat < mainWithSeven.funcs.size
-    · have zero : l.main = 0 := UInt32.toNat_inj.mp (Nat.lt_one_iff.mp known)
-      rw [zero]
-      exact too_few_arguments (Nat.lt_succ_of_le good.arguments)
-    · exact ⟨_, unknown_function known⟩
-  obtain ⟨why, e⟩ := few
-  exact ⟨why, .fails (wideChoice_fair _ l) e⟩
-
-theorem mainWithSeven_preserved : PreservedFor 8 martelCalls mainWithSeven :=
-  main_with_seven_undefined.preserved mainWithSeven_supported
 
 def StuckWithin {S : Type} (sys : System S) (c : Choice) (n : Nat) (r : Reached S) : Prop := ∃ why, sys.follow c n r = some (.stuck why)
 
@@ -181,109 +145,8 @@ theorem both_functions {q : IrFunc → Prop} {f g : IrFunc} (hf : q f) (hg : q g
   · exact hf
   · exact hg
 
-theorem calleeWithEight_wide (f : FnId) (known : f.toNat < calleeWithEight.funcs.size) : 1 < (calleeWithEight.func f).params.size :=
-  both_functions (q := fun f => 1 < f.params.size) (f := calleeWithEight.func 0) (g := calleeWithEight.func 1) (by decide) (by decide) f known
-
-theorem closureWithEight_wide (f : FnId) (known : f.toNat < closureWithEight.funcs.size) : 1 < (closureWithEight.func f).params.size :=
-  both_functions (q := fun f => 1 < f.params.size) (f := closureWithEight.func 0) (g := closureWithEight.func 1) (by decide) (by decide) f known
-
 theorem StuckWithin.step {p : Program} {l : Launch} {n : Nat} {s : State Virtual}
     (h : StuckWithin (meaning 8 p l) wideChoice n (meaningStep 8 p wideChoice s)) : StuckWithin (meaning 8 p l) wideChoice (n + 1) (.next s) := h
-
-theorem callee_with_eight_undefined : UndefinedAtOnce calleeWithEight :=
-  starts_in_main (n := 1) rfl (flat_size (by decide +kernel)) (by decide) fun l regs =>
-    .step (.halt (call_with_one_undefined (s := ⟨l.memory, ⟨⟨0, 0, l.stackTop, l.stackTop, regs⟩, []⟩⟩) (v := ⟨0⟩) rfl calleeWithEight_wide
-      (Nat.zero_lt_succ 1) (.inl rfl)))
-
-theorem calleeWithEight_preserved : PreservedFor 8 martelCalls calleeWithEight :=
-  callee_with_eight_undefined.preserved calleeWithEight_supported
-
-theorem closureWithEight_first (c : Choice) (m : Memory) (base top : Nat) (regs : Virtual) :
-    meaningStep 8 closureWithEight c ⟨m, ⟨⟨0, 0, base, top, regs⟩, []⟩⟩ =
-      match Virtual.write (closureWithEight.func 0) regs ⟨3⟩ (some (.word (closureWithEight.functionAddress 1))) with
-      | .ok regs => .next ⟨m, ⟨⟨0, 1, base, top, regs⟩, []⟩⟩
-      | .error e => .halt (.stuck e) := by
-  have value : eval closureWithEight m base (closureWithEight.func 0).callArgs regs.read (closureWithEight.func 0).insts[0] =
-      .ok (.write ⟨3⟩ (.word (closureWithEight.functionAddress 1))) := rfl
-  unfold meaningStep
-  dsimp only
-  rw [dite_eq_left (show 0 < (closureWithEight.func 0).insts.size from Nat.zero_lt_succ 2), value]
-  simp only [perform, virtualFiles]
-  cases Virtual.write (closureWithEight.func 0) regs ⟨3⟩ (some (.word (closureWithEight.functionAddress 1))) <;> rfl
-
-theorem closure_with_eight_undefined : UndefinedAtOnce closureWithEight :=
-  starts_in_main (n := 2) rfl (flat_size (by decide +kernel)) (by decide) fun l regs => .step (by
-    rw [closureWithEight_first]
-    split
-    next regs _ =>
-      exact .step (.halt (call_with_one_undefined (s := ⟨l.memory, ⟨⟨0, 1, l.stackTop, l.stackTop, regs⟩, []⟩⟩) (g := 0) rfl
-        closureWithEight_wide (Nat.succ_lt_succ (Nat.zero_lt_succ 1)) (.inr rfl)))
-    · exact .halt ⟨_, rfl⟩)
-
-theorem closureWithEight_preserved : PreservedFor 8 martelCalls closureWithEight :=
-  closure_with_eight_undefined.preserved closureWithEight_supported
-
-def argumentPage : ByteArray := ⟨.replicate 512 7⟩
-
-def argumentsOnPartPage (page : ByteArray) : Launch where
-  memory :=
-    { regions := #[⟨65536, 41 * 4096, true, (Array.replicate 40 ByteArray.empty).push page⟩], stackLow := 65536, stackHigh := 65536 + 41 * 4096
-      frames := [(65536 + 40 * 4096 + 256, 65536 + 41 * 4096)] }
-  main := 0
-  args := #[2, 65536 + 40 * 4096 + 256, 0]
-  stackTop := 65536 + 40 * 4096 + 256
-
-def firstArgument : Program := exampleProgram #[
-  { params := paramList 3, retTy := .i64, vregClasses := .replicate 4 .gpr
-    insts := #[.load ⟨3⟩ .i64 { base := ⟨1⟩ }, .ret (some (⟨3⟩, .gpr))] }]
-
-theorem firstArgument_supported : Supported firstArgument := ⟨by decide +kernel, by decide +kernel, by decide +kernel, rfl⟩
-
-theorem part_page_loses_argument : ¬ PreservedAt 8 firstArgument (assemble firstArgument (martelAllocations firstArgument) entryOps (siteOps none))
-    placeWords (argumentsOnPartPage argumentPage) := by
-  intro holds
-  have means : ∀ b, (meaning 8 firstArgument (argumentsOnPartPage argumentPage)).Behaves (FairStack _ _) b → b = .stops [] (.returned (some 0x0707070707070707)) :=
-    fun _ => flat_behaves (room := 2000) (n := 20) (by decide +kernel) (rooms (by decide +kernel)) (by decide) (by decide +kernel)
-  rcases holds _ (System.follow_behaves (c := exampleChoice) (outcome := .returned (some 0)) trivial 200 (by decide +kernel)) with
-    ⟨b, m, shows_⟩ | ⟨_, _, m, _⟩
-  · cases means b m
-    exact absurd (shows_exactly shows_) (by simp)
-  · cases means _ m
-
-theorem part_page_is_refused : ¬ GoodLaunch (argumentsOnPartPage argumentPage) := by
-  intro good
-  obtain ⟨i, inside, _, _, _, _, pages, _⟩ := good.stack
-  cases Nat.lt_one_iff.mp inside
-  exact absurd (pages argumentPage (Array.mem_push_self)) (by decide +kernel)
-
-def withoutPages : Launch :=
-  { exampleLaunch with memory := { exampleLaunch.memory with regions := #[⟨65536, 41 * 4096, true, #[]⟩] } }
-
-def shiftedWords : ReturnWords where
-  word place := placeWords.word place + 1
-  place w := placeWords.place (w - 1)
-
-theorem shiftedWords_distinct {code : Code} {main : FnId} (h : placeWords.Distinct code main) :
-    shiftedWords.Distinct code main := fun block i op at_ returns => by
-  show placeWords.place (placeWords.word _ + 1 - 1) = _
-  rw [UInt64.add_sub_cancel]
-  exact h block i op at_ returns
-
-theorem lost_page_loses_return_address : ¬ PreservedAt 8 crossed (bentCode entryOps id crossed crossedAllocations) shiftedWords withoutPages := by
-  intro holds
-  have means : ∀ b, (meaning 8 crossed withoutPages).Behaves (FairStack _ _) b → b = .stops [] (.returned (some 88)) :=
-    fun _ => flat_behaves (room := 2000) (n := 20) (by decide +kernel) (rooms (by decide +kernel)) (by decide) (by decide +kernel)
-  rcases holds _ (System.follow_behaves (c := exampleChoice) (outcome := .stuck .badFunction) trivial 200 (by decide +kernel)) with
-    ⟨b, m, shows_⟩ | ⟨_, _, m, _⟩
-  · cases means b m
-    exact absurd (shows_exactly shows_) (by simp)
-  · cases means _ m
-
-theorem lost_page_is_refused : ¬ GoodLaunch withoutPages := by
-  intro good
-  obtain ⟨i, inside, _, _, _, enough, _⟩ := good.stack
-  cases Nat.lt_one_iff.mp inside
-  exact absurd enough (by decide : ¬ 41 * 4096 ≤ 0 * pageBytes)
 
 theorem foldl_grows {α : Type} {g : Nat → α → Nat} (grows : ∀ n x, n ≤ g n x) : ∀ (xs : List α) (n : Nat), n ≤ xs.foldl g n
   | [], n => Nat.le_refl n

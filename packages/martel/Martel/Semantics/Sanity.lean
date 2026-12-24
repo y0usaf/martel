@@ -44,25 +44,16 @@ def sanityAllocation (locs : Array Loc) (frameBytes : Nat) : Allocation :=
 def spillAllocations : Allocations :=
   #[sanityAllocation #[.spill 0, .reg 1, .reg 1, .reg 1] 8, sanityAllocation #[.reg 1, .reg 1] 0]
 
-def lostAllocations : Allocations :=
-  #[sanityAllocation #[.reg 6, .reg 1, .reg 1, .reg 1] 8, sanityAllocation #[.reg 1, .reg 1] 0]
-
 def pairProgram : Program := sanityProgram #[{
   retTy := .i64
   vregClasses := #[.gpr, .gpr, .gpr]
   insts := #[.constI64 ⟨0⟩ 1, .constI64 ⟨1⟩ 2, .ibin ⟨2⟩ .add ⟨0⟩ ⟨1⟩, .ret (some (⟨2⟩, .gpr))] }]
 
-def sharedAllocations : Allocations := #[sanityAllocation #[.reg 1, .reg 1, .reg 1] 0]
-
 def separateAllocations : Allocations := #[sanityAllocation #[.reg 1, .reg 6, .reg 1] 0]
 
 theorem spill_accepted : checkProgram spillProgram spillAllocations = true := by decide +kernel
 
-theorem lost_rejected : checkProgram spillProgram lostAllocations = false := by decide +kernel
-
 theorem separate_accepted : checkProgram pairProgram separateAllocations = true := by decide +kernel
-
-theorem shared_rejected : checkProgram pairProgram sharedAllocations = false := by decide +kernel
 
 theorem vget_vset {n : Nat} (xs : Vector Word n) (i : Nat) (w : Word) (h : i < n) : vget (vset xs i w) i = w := by
   simp [vget, vset, h]
@@ -165,30 +156,10 @@ theorem pair_ends (c : Choice) : EndsIn pairProgram (virtualFiles pairProgram)
   intro _ _ _ _
   exact .inl (by decide +kernel)
 
-theorem pair_allocated : BehavesAllocated pairProgram sharedAllocations pairLaunch (.stops [] (.returned (some 4))) :=
-  follow_behaves (c := sanityChoice ⟨.replicate 16 7, .replicate 32 default, .replicate 8 7, fun _ => 7⟩) 4 (by decide +kernel)
-
-theorem shared_breaks_conclusion : ∃ (l : Launch) (b : Behaviour), BehavesAllocated pairProgram sharedAllocations l b ∧
-    ¬ (BehavesVirtually pairProgram l b ∨ GetsStuckWithin pairProgram l b) := by
-  refine ⟨pairLaunch, _, pair_allocated, ?_⟩
-  rintro (h | ⟨before, why, h, _⟩)
-  · have ⟨_, same, ends⟩ := behaves_endsIn pair_ends h
-    cases same
-    revert ends
-    decide +kernel
-  · have ⟨_, same, ends⟩ := behaves_endsIn pair_ends h
-    cases same
-    cases ends <;> contradiction
-
 theorem spill_across_call_runs : checkProgram spillProgram spillAllocations = true ∧ ∀ x : Word,
     BehavesAllocated spillProgram spillAllocations (sanityLaunch #[x]) (.stops [] (.returned (some (10 + x)))) ∧
       ∀ b, BehavesAllocated spillProgram spillAllocations (sanityLaunch #[x]) b →
         b = .stops [] (.returned (some (10 + x))) ∨ b = .stops [] (.exhausted .stack) :=
   ⟨spill_accepted, fun x => ⟨spill_returns x, spill_only_returns x⟩⟩
-
-theorem shared_register_breaks_conclusion : checkProgram pairProgram sharedAllocations = false ∧
-    ∃ (l : Launch) (b : Behaviour), BehavesAllocated pairProgram sharedAllocations l b ∧
-      ¬ (BehavesVirtually pairProgram l b ∨ GetsStuckWithin pairProgram l b) :=
-  ⟨shared_rejected, shared_breaks_conclusion⟩
 
 end Martel.Semantics

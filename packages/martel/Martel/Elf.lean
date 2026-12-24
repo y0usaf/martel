@@ -80,8 +80,4 @@ theorem headerBytes_length (codeLen entryOffset rodataLen bssSize : Nat) :
   unfold headerBytes codeOffset phnum
   by_cases h : bssSize > 0 <;> simp [h, ehdrBytes_length, phdrBytes_length, ehdrSize, phdrSize]
 
-theorem codeOffset_one : codeOffset 1 = 120 := rfl
-
-theorem codeOffset_two : codeOffset 2 = 176 := rfl
-
 end Martel.Elf

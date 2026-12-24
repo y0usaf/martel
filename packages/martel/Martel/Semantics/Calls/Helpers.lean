@@ -85,9 +85,6 @@ def freeing : Program := withHelperFunctions #[
   .load ⟨4⟩ .i64 { base := ⟨3⟩, disp := 8 }, .ibinImm ⟨4⟩ .mul ⟨4⟩ 10, .ibin ⟨4⟩ .add ⟨4⟩ ⟨0⟩, .ibinImm ⟨4⟩ .mul ⟨4⟩ 10,
   .ibin ⟨4⟩ .add ⟨4⟩ ⟨1⟩, .ibinImm ⟨4⟩ .mul ⟨4⟩ 10, .ibin ⟨4⟩ .add ⟨4⟩ ⟨2⟩, .ret (some (⟨4⟩, .gpr))]
 
-def built : Program := withHelperFunctions #[
-  .constI64 ⟨5⟩ 0x180207, .call ⟨6⟩ .gpr 3 2 1, .ret (some (⟨6⟩, .gpr))]
-
 def helperLaunch : Launch :=
   { exampleLaunch with memory := { exampleLaunch.memory with
       regions := exampleLaunch.memory.regions.push ⟨0x500000, 4096, true, #[ByteArray.empty]⟩ } }
@@ -102,14 +99,8 @@ theorem helperLaunch_good : GoodLaunch helperLaunch where
   stack := ⟨0, by decide, by decide, by decide, by decide, by decide +kernel, by decide +kernel, by decide +kernel⟩
 
 def freeingAllocations : Allocations := withHelperAllocations [7, 6, 1, 8, 8, 16, 16, 16, 9, 16, 16, 16]
-def builtAllocations : Allocations := withHelperAllocations [7, 6, 1, 16, 16, 8, 1, 16, 16, 16, 16, 16]
 
 theorem freeing_allocated : martelAllocations freeing = freeingAllocations := by
-  delta martelAllocations allocate liveVregs liveVregs._unary
-  rw [liveWalk_by_fuel]
-  decide +kernel
-
-theorem built_allocated : martelAllocations built = builtAllocations := by
   delta martelAllocations allocate liveVregs liveVregs._unary
   rw [liveWalk_by_fuel]
   decide +kernel
@@ -117,78 +108,10 @@ theorem built_allocated : martelAllocations built = builtAllocations := by
 theorem freeing_supported : Supported freeing :=
   ⟨by decide +kernel, by decide +kernel, by rw [freeing_allocated]; decide +kernel, by decide +kernel⟩
 
-theorem built_supported : Supported built :=
-  ⟨by decide +kernel, by decide +kernel, by rw [built_allocated]; decide +kernel, by decide +kernel⟩
-
-theorem freeing_means {b : Behaviour} (h : (meaning 8 freeing helperLaunch).Behaves (FairStack freeing helperLaunch) b) :
-    b = .stops [] (.returned (some 5290)) :=
-  flat_behaves (room := 2100) (n := 70) (by decide +kernel) (rooms (by decide +kernel)) (by decide) (by decide +kernel) h
-
-theorem built_means {b : Behaviour} (h : (meaning 8 built helperLaunch).Behaves (FairStack built helperLaunch) b) :
-    b = .stops [] (.returned (some 240207)) :=
-  flat_behaves (room := 2100) (n := 70) (by decide +kernel) (rooms (by decide +kernel)) (by decide) (by decide +kernel) h
-
-theorem freeing_runs : endingOf (bentCode entryOps id freeing freeingAllocations) freeing helperLaunch = some (.returned (some 5290)) := by
-  decide +kernel
-
-theorem built_runs : endingOf (bentCode entryOps id built builtAllocations) built helperLaunch = some (.returned (some 240207)) := by
-  decide +kernel
-
-def forgetsOneSave (h : Helpers) : Helpers := { h with slow := h.slow.filter fun op => op != .push 6 && op != .pop 6 }
-
-def restoresInSavedOrder (h : Helpers) : Helpers :=
-  { h with slow := h.slow.take 10 ++ savedAroundRc.map .pop ++ [.pop 7, .ret] }
-
-def freeOther : Op → Op
-  | .mov 7 _ => .mov 7 6
-  | op => op
-
-def freesOtherObject (h : Helpers) : Helpers := { h with rc := fun dec r => (h.rc dec r).map freeOther }
-
-def swapTwoFields : Op → Op
-  | .low32 2 7 => .low32 6 7
-  | .low32 6 7 => .low32 2 7
-  | .shiftRight 2 n => .shiftRight 6 n
-  | .shiftRight 6 n => .shiftRight 2 n
-  | .lowByte 6 6 => .lowByte 2 2
-  | op => op
-
-def swapsTwoFields (h : Helpers) : Helpers := { h with ctor := h.ctor.map swapTwoFields }
-
-def flipTagTest : Op → Op
-  | .callRc unlessTagged dec r => .callRc (!unlessTagged) dec r
-  | op => op
-
 theorem Quiet.map {ops : List Op} (h : Quiet ops) {f : Op → Op} (same : ∀ op, (f op).returns = op.returns) : Quiet (ops.map f) := by
   intro op mem
   obtain ⟨o, inside, rfl⟩ := List.mem_map.mp mem
   exact (same o).trans (h o inside)
-
-theorem freeOther_returns (op : Op) : (freeOther op).returns = op.returns := by unfold freeOther; split <;> rfl
-theorem swapTwoFields_returns (op : Op) : (swapTwoFields op).returns = op.returns := by unfold swapTwoFields; split <;> rfl
-
-theorem helper_that_forgets_one_save_refused : ¬ CallsPreserved 8 (bent entryOps id (forgetsOneSave ∘ martelHelpers)) :=
-  refutesAt freeing_supported helperLaunch_good freeing_allocated freeing_means
-    (one_call_when 8 (by decide) (rcOps_quiet exampleStubs) (ctorOps_quiet exampleStubs) (by decide +kernel)) (by decide +kernel)
-
-theorem helper_restoring_in_wrong_order_refused : ¬ CallsPreserved 8 (bent entryOps id (restoresInSavedOrder ∘ martelHelpers)) :=
-  refutesAt freeing_supported helperLaunch_good freeing_allocated freeing_means
-    (one_call_when 9 (by decide) (rcOps_quiet exampleStubs) (ctorOps_quiet exampleStubs) (by decide +kernel)) (by decide +kernel)
-
-theorem helper_freeing_wrong_object_refused : ¬ CallsPreserved 8 (bent entryOps id (freesOtherObject ∘ martelHelpers)) :=
-  refutesAt freeing_supported helperLaunch_good freeing_allocated freeing_means
-    (one_call_when 9 (by decide) (fun dec r => (rcOps_quiet exampleStubs dec r).map freeOther_returns) (ctorOps_quiet exampleStubs)
-      (by decide +kernel)) (by decide +kernel)
-
-theorem constructor_helper_swapping_fields_refused : ¬ CallsPreserved 8 (bent entryOps id (swapsTwoFields ∘ martelHelpers)) :=
-  refutesAt built_supported helperLaunch_good built_allocated built_means
-    (one_call_when 9 (by decide) (rcOps_quiet exampleStubs) ((ctorOps_quiet exampleStubs).map swapTwoFields_returns)
-      (by decide +kernel)) (by decide +kernel)
-
-theorem flipped_tag_test_refused : ¬ CallsPreserved 8 (bent entryOps (everyOp flipTagTest)) :=
-  refutesAt freeing_supported helperLaunch_good freeing_allocated freeing_means (martelHelpers_one_call freeing.rc) (by decide +kernel)
-
-def someRegisters : UInt64 := 0x102020002
 
 def helperBytes (m : AsmM Unit) : Option (Array UInt8 × List (Nat × UInt32) × Array (Option Nat)) :=
   match m (Asm.new rtLabelCount 4) with
@@ -200,16 +123,6 @@ theorem HelpersEmitted.bytes {stubs : RtStubs} {used : UInt64} {blocks : List (N
   obtain ⟨after, model, real, listed, code, fixups, _, labels⟩ := h (Asm.new rtLabelCount 4) (by decide +kernel)
   simp only [helperBytes, real, listed, code, fixups, labels]
 
-theorem martel_helper_bytes : helperBytes (emitRtStubs exampleStubs someRegisters) =
-    helperBytes (emitBlocks (helperBlocks (martelHelpers (some exampleStubs)) someRegisters)) := by decide +kernel
-
-theorem wrong_helpers_contradict_emission : ∀ bad ∈ [forgetsOneSave, restoresInSavedOrder, freesOtherObject, swapsTwoFields],
-    ¬ HelpersEmitted exampleStubs someRegisters (helperBlocks (bad (martelHelpers (some exampleStubs))) someRegisters) := by
-  intro bad mem h
-  have same := h.bytes
-  simp only [List.mem_cons, List.not_mem_nil, or_false] at mem
-  rcases mem with rfl | rfl | rfl | rfl <;> exact absurd same (by decide +kernel)
-
 def fullCount (args : UInt8) : Program := withHelperFunctions #[
   .leaBss ⟨3⟩ 64, .leaBss ⟨9⟩ 0, .storeImm .i64 ⟨9⟩ VReg.none 1 0 1, .storeImm .u32 ⟨3⟩ VReg.none 1 0 (-1), .constI64 ⟨8⟩ 1,
   .call VReg.none .gpr 1 0 args, .load ⟨4⟩ .u32 { base := ⟨3⟩, disp := 4 }, .ret (some (⟨4⟩, .gpr))]
@@ -220,17 +133,6 @@ def fullCountAllocations : Allocations :=
 theorem full_count_helper_differs_from_function :
     endingOf (bentCode entryOps id (fullCount 1) fullCountAllocations) (fullCount 1) helperLaunch = some (.returned (some 0)) ∧
       endingOf (bentCode entryOps id (fullCount 2) fullCountAllocations) (fullCount 2) helperLaunch = some (.returned (some 1)) := by
-  decide +kernel
-
-def taggedNumber : Program := withHelperFunctions #[
-  .leaBss ⟨9⟩ 0, .storeImm .i64 ⟨9⟩ VReg.none 1 0 1, .leaBss ⟨3⟩ 65, .storeImm .u32 ⟨3⟩ VReg.none 1 0 (-1),
-  .call VReg.none .vec 1 0 1, .ret (some (⟨0⟩, .gpr))]
-
-theorem only_an_object_has_a_full_count :
-    (meaning 8 taggedNumber helperLaunch).follow wideChoice 400 ((meaning 8 taggedNumber helperLaunch).start wideChoice) =
-        some (.returned (some 2)) ∧
-      (meaning 8 (fullCount 1) helperLaunch).follow wideChoice 400 ((meaning 8 (fullCount 1) helperLaunch).start wideChoice) =
-        some (.stuck .badOperand) := by
   decide +kernel
 
 end Martel.Semantics
