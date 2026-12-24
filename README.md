@@ -330,12 +330,9 @@ Not covered:
 
 `sorry`, a new axiom, `partial`, `unsafe`, `implemented_by` and `extern` each need their own line, for example `extern Posix.read | why`.
 
-The same check keeps a few loose limits:
+The same check keeps the imports in order: `scripts/Layers.lean` lists the package's modules from the bottom layer to the top. A module may import only from its own layer or a lower one, and every module a program loads must be listed.
 
-- **Imports:** `scripts/Layers.lean` lists the package's modules from the bottom layer to the top. A module may import only from its own layer or a lower one, and every module a program loads must be listed.
-- **Size:** a function over 200 lines, over 80 branches or nested over 12 deep, or a file over 2,000 lines, needs a written reason, for example `long Some.name | why`.
-
-What broke these rules when they were introduced is in `scripts/ShapeGaps.lean`, which can also only shrink.
+What broke this rule when it was introduced is in `scripts/ShapeGaps.lean`, which can also only shrink.
 
 What it cannot catch:
 

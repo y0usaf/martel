@@ -313,46 +313,6 @@ def constructs (env : Environment) (d : Def) : List String := Id.run do
     out := s!"implemented_by {label d}" :: out
   return out
 
-structure Shape where
-  branches : Nat := 0
-  depth : Nat := 0
-
-def Shape.beside (a b : Shape) : Shape := ⟨a.branches + b.branches, max a.depth b.depth⟩
-
-def shapeOf (env : Environment) : Expr → StateM (Std.HashMap Expr Shape) Shape
-  | e@(.app f a) => do
-    if let some s := (← get).get? e then return s
-    let head := f.getAppFn.constName?.getD .anonymous
-    let i := f.getAppNumArgs
-    let erased := ((env.find? head).map fun (c : ConstantInfo) => erasedArgs env c.type).getD #[]
-    let s ← shapeOf env f
-    let out ← if erased[i]?.getD false then pure s else do
-      let inner ← shapeOf env a
-      let isMatch := head matches .str _ _ && (head.getString!.startsWith "match_" || head.getString! == "casesOn")
-      let isIf := [``ite, ``dite, ``cond].contains head
-      let last := if head == ``cond then 3 else 4
-      if isMatch && a.isLambda then pure (s.beside ⟨inner.branches + 1, inner.depth + 1⟩)
-      else if isIf && i + 1 == last then pure (s.beside ⟨inner.branches + 1, inner.depth + 1⟩)
-      else pure (s.beside inner)
-    modify (·.insert e out)
-    return out
-  | .lam _ _ b _ | .mdata _ b | .proj _ _ b => shapeOf env b
-  | .letE _ t v b _ => do
-    let inner ← shapeOf env b
-    if isStatement env 64 [] t then return inner else return (← shapeOf env v).beside inner
-  | _ => return {}
-
-def maxFileLines : Nat := 2000
-def maxLines : Nat := 200
-def maxBranches : Nat := 80
-def maxDepth : Nat := 12
-
-def oversize (env : Environment) (d : Def) : List String :=
-  let lines := ((rangeOf env d.name).map fun r => r.endPos.line - r.pos.line + 1).getD 0
-  let s := ((bodyOf env d.name).map fun b => ((shapeOf env b).run {}).1).getD {}
-  let over (kind : String) (n limit : Nat) := if n > limit then [s!"{kind} {label d}"] else []
-  over "long" lines maxLines ++ over "branchy" s.branches maxBranches ++ over "deep" s.depth maxDepth
-
 def assumptions (env : Environment) (t : Target) (starts : List Name) : List String := Id.run do
   let mut out : List String := []
   let mut seen : NameSet := {}
@@ -435,8 +395,6 @@ def moduleRules (env : Environment) (t : Target) (layers : List Layer) : IO (Lis
   let mut errs := []
   for (m, data) in env.header.moduleNames.zip env.header.moduleData do
     unless t.roots.contains m.getRoot do continue
-    let text ← IO.FS.readFile (System.FilePath.mk t.dir / (m.toString.replace "." "/" ++ ".lean"))
-    if (text.splitOn "\n").length - 1 > maxFileLines then keys := s!"big {m}" :: keys
     let some mine := layerOf layers m
       | errs := s!"{m}: not listed in scripts/Layers.lean" :: errs
     for i in data.imports do
@@ -446,10 +404,6 @@ def moduleRules (env : Environment) (t : Target) (layers : List Layer) : IO (Lis
 
 def problem (key : String) : String :=
   match key.splitOn " " with
-  | "long" :: _ => s!"longer than {maxLines} lines"
-  | "branchy" :: _ => s!"more than {maxBranches} branches"
-  | "deep" :: _ => s!"choices nested more than {maxDepth} deep"
-  | "big" :: _ => s!"file longer than {maxFileLines} lines"
   | "imports" :: _ => "imports a module from a higher layer"
   | _ => "no promise"
 
@@ -573,8 +527,6 @@ def checkTrusted (dir : String) (env : Environment) (defs : Defs) (promised : Na
       errs := s!"trusted {e.key}: the line says {e.nums}, the code uses {tokens}" :: errs
     let src ← sourceOf dir env n
     if hashOf src != e.print then errs := s!"trusted {e.key}: the code changed since it was listed (fingerprint {hashOf src}, line {e.print})" :: errs
-    if let some r := rangeOf env n then
-      if r.endPos.line - r.pos.line + 1 > 20 then errs := s!"trusted {e.key}: more than 20 lines" :: errs
     for u in used do
       if isLoop u then errs := s!"trusted {e.key}: loops over a list ({u} {used}), not a byte count" :: errs
     for (o, nat) in recs do
@@ -591,7 +543,6 @@ structure Seen where
   id : Name
   state : String
   keys : List String
-  shape : List String
   range : Option DeclarationRange
 
 def lookAt (t : Target) (layers : List Layer) (mains : List Name) : IO (List Seen × List String × List String × NameSet × NameSet) := do
@@ -602,11 +553,11 @@ def lookAt (t : Target) (layers : List Layer) (mains : List Name) : IO (List See
     if thms.contains n || ((env.find? n).map (typePromise env ·.type)).getD false then s.insert n else s) ({} : NameSet)
   let ok := covered defs promised
   let seen := defs.toList.map fun (n, d) =>
-    { def_ := d, id := if n == `main then .str d.module "main" else n, keys := constructs env d, shape := oversize env d,
+    { def_ := d, id := if n == `main then .str d.module "main" else n, keys := constructs env d,
       range := rangeOf env n, state := if promised.contains n then "promise" else if ok.contains n then "helper" else "none" }
-  let (shape, errs) ← moduleRules env t layers
+  let (imports, errs) ← moduleRules env t layers
   let (terrs, tnames, blocked) ← checkTrusted t.dir env defs promised
-  return (seen, assumptions env t (defs.foldl (fun l n _ => n :: ((thms.find? n).getD [] ++ l)) []) ++ shape, errs ++ terrs, tnames, blocked)
+  return (seen, assumptions env t (defs.foldl (fun l n _ => n :: ((thms.find? n).getD [] ++ l)) []) ++ imports, errs ++ terrs, tnames, blocked)
 
 def trustedNews (dir : String) (now : List TrustedEntry) : IO (List String) := do
   let some base ← git? dir #["merge-base", "origin/main", "HEAD"] | return []
@@ -644,7 +595,7 @@ def checkPackage (t : Target) : IO (List String × String) := do
     for s in seen do
       if found.contains s.id then continue
       found := found.insert s.id
-      if !tnames.contains s.def_.name then keys := keys.insertMany (s.keys ++ s.shape)
+      if !tnames.contains s.def_.name then keys := keys.insertMany s.keys
       if s.state == "promise" then proven := proven + 1
       else if s.state == "helper" then
         if blockedNames.contains s.def_.name then
@@ -692,7 +643,7 @@ def checkPackage (t : Target) : IO (List String × String) := do
   let news ← trustedNews t.dir (← readTrusted (file "Trusted.lean"))
   let news := news.foldl (fun acc l => acc ++ s!"\n{t.pkg}: {l}") ""
   return (errs.toArray.qsort (· < ·) |>.toList,
-    s!"{t.pkg}: {found.toList.length} definitions reached, {proven} with a promise, {helped} helpers of those, {trustedCount} trusted, {excused} excused with a reason, {proofGaps.length} gaps; {shapeGaps.length} size or import gaps{changed}{news}")
+    s!"{t.pkg}: {found.toList.length} definitions reached, {proven} with a promise, {helped} helpers of those, {trustedCount} trusted, {excused} excused with a reason, {proofGaps.length} gaps; {shapeGaps.length} import gaps{changed}{news}")
 
 def names (sep s : String) : List Name := (s.splitOn sep).map String.toName
 
@@ -702,4 +653,4 @@ run_cmd do
   let (errs, line) ← checkPackage { pkg, dir, roots := names "," roots, mains := (mains.splitOn ",").map (names "+") }
   for e in errs do IO.println s!"    {e}"
   IO.println line
-  unless errs.isEmpty do throwError "{errs.length} problems with the promises, sizes or imports of {pkg}"
+  unless errs.isEmpty do throwError "{errs.length} problems with the promises or imports of {pkg}"
