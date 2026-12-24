@@ -4,7 +4,7 @@
 
 - **Toolchain:** Lean `4.35.0` / Lake `5.0.0` (`lean-toolchain`), `warningAsError := true` with 28 strict linters enabled identically across all 7 `lakefile.lean`s.
 - **Codebase:** 213 `.lean` files, 71,261 LOC, **0 tracked non-Lean code files**, **0 comments** (`--`/`/-`), **0** `sorry`/`admit`/`native_decide`/`axiom`/`unsafe`/`dbg_trace`.
-- **Verification:** machine-checked declarations per package, audited with `#print axioms` (standard axioms `propext`, `Classical.choice`, `Quot.sound` only): `leash` **522**, `leanos` **120**, `lean-grep` **88**, `cleanker` **105**, `tsp` **12**, `martel` **4** audited. `martel` has 6 small theorems about ELF header sizes and offsets, and 29 behind two sanity checks of its register-assignment statement (below). **No theorem says that code compiled by `martel` behaves like its Lean source**; that rests on the tests below. The proofs in the other packages are about their Lean definitions, not about the binaries `martel` builds from them. 7/7 automated workspace gates (`lake exe leanos-check`).
+- **Verification:** machine-checked declarations per package, audited with `#print axioms` (standard axioms `propext`, `Classical.choice`, `Quot.sound` only): `leash` **522**, `leanos` **120**, `lean-grep` **88**, `cleanker` **105**, `tsp` **12**, `martel` **4** audited. `martel` also has a few small theorems about ELF header sizes and the ones behind the statements described below. **No theorem says that code compiled by `martel` behaves like its Lean source**; that rests on the tests below. The proofs in the other packages are about their Lean definitions, not about the binaries `martel` builds from them. 7/7 automated workspace gates (`lake exe leanos-check`).
 - **License:** [Apache-2.0](LICENSE) (matching `leanprover/lean4`).
 
 ## Modular Workspace Layout
@@ -49,7 +49,8 @@ All timings below are wall-clock medians measured on x86-64 Linux (microseconds 
 
 - **Direct zero-C x86-64 ELF64 binaries (`leanos-x86-emit`):** `lean-x86-hello` (`201 B`), `lean-x86-arith` (`219 B`), `lean-x86-stat` (`1,059 B`), `lean-x86-grep` (`980 B`) — zero C, zero `gcc`, zero `libc`.
 - **Note on generated C helpers:** `leanos-build` uses Lean-emitted C compiled via `gcc` for PID 1 / service-supervisor helpers (`lean-init`, `lean-svc`, `lean-switch`, `lean-stat`) and the AVX-512 `lean-grep` binary; `martel`, `leash`, `cleanker`, `martel-ir-export-native`, and all four `lean-x86-*` binaries are emitted directly as native x86-64 ELF64 without any C compiler.
-- **Negative law tests:** `7/7` invalid host configurations (secret in adapter URL, sealed-cell breach, cyclic service DAG, duplicate mount, duplicate port, mutable path escape, persist path escape) are rejected at compile time by `decide`.
+- **Host configuration laws:** proven for every accepted host: ports are between 1 and 65535 and no two are the same (`hostValid_ports`), some order starts every service after the ones it needs (`hostValid_order`), and no URL, repository or revision contains `password=`, `token=` or `guard=` in upper or lower case (`hostValid_no_secret`).
+- **Negative law tests:** `4/4` invalid host configurations (sealed-cell breach, duplicate mount, mutable path escape, persist path escape) are rejected at compile time by `decide`. The rules behind these four are weaker than their names: a mount, mutable or persist path may be a parent of `/leanos/store`, such as `/leanos` or `/`, and one cell's root may lie inside another's.
 - **Headless KVM QEMU E2E:** Minimal VM (`17/17` markers in `0.52 s`) and generic `martel-desktop` profile (`20/20` markers in `0.64 s`, 10 services READY in proved topological DAG order across all 13 dependency edges, atomic Gen 1 → Gen 2 switch and zero-residue rollback).
 
 ## Quickstart
@@ -120,11 +121,13 @@ Known differences from stock Lean: `martel` rejects programs that use runtime ca
 
 **Threads are not covered.** `.spawnThread` counts as stuck, so the statement says nothing about a program after its first thread. That affects `lean-grep`'s search, `martel`'s own build driver, and `leash` at `Leash/Render.lean:461`.
 
-`Martel/Semantics/Sanity.lean` proves two things about the statement, so that it is known not to hold trivially:
-- `spill_across_call_runs`: the checker accepts a small program that keeps a value in a spill slot across a call. With its assigned registers, the program can return the right value for every argument, and its only other possible ending is running out of stack.
-- `shared_register_breaks_conclusion`: the checker rejects an assignment that puts two live values in one register, and with that assignment the statement's conclusion is false.
+How much the two statements settle is proven for every program, in `Martel/Semantics/Calls/OneResult.lean`. All of it is about runs that get the same answers from the system, where no run of the unlimited version with those answers can hit an error:
+- `allocations_open_only_in_placement`: any two register assignments that keep the statement's promise give the same behaviour. The one thing left open is where stack frames are placed and what old bytes they contain.
+- `calls_open_only_in_placement`: the same for any two ways of compiling calls that keep `CallsPreserved`, which additionally leaves open what is in the result register when a program returns no value. `calls_one_result` gives one result outright for a program whose own meaning has only one.
+- `helpers_one_result`: any two descriptions of the reference-count helpers that match what `martel` emits stand for the same bytes.
+- `machine_goes_on`: every partial run of the compiled code goes on to an ending or runs forever, so there is always a behaviour to compare.
 
-An earlier version of the checker made the statement false: it accepted a branch to a label without a full owner record, and a function with 2^32 registers. `Martel/Semantics/Rejected.lean` proves that both programs which showed this are now rejected.
+`accepted_narrow` in `Martel/Semantics/Rejected.lean` proves that no accepted function has 2^32 registers or more, which an earlier version of the checker allowed. `spill_across_call_runs` in `Sanity.lean` shows that the checker accepts a program that keeps a value in a spill slot across a call.
 
 The statement and everything it depends on are frozen. `martel check` fails and names the file if one of the files in `Martel/Frozen.lean` no longer matches its sha256. It also fails if the statement reaches a definition, or imports a file, that is not on that list. There is no option to skip this. To change a frozen file on purpose, update its hash in `Martel/Frozen.lean` in a commit of its own.
 
@@ -201,7 +204,7 @@ For every file whose contents it decides to replace:
    - A blank outside protected text may go, and a blank may be added in front of a byte outside protected text.
    - Every other byte is copied, in the same order. So blanks, blank lines and line ends inside a string stay, and nothing is added inside it.
 
-   For every language except HTML, Python and TSX, no cut touches a string, so each string is in the new file whole (`each_string_is_kept`). `trimming_a_string_is_refused` and `dropping_a_blank_line_of_a_string_is_refused` show that two results an earlier version gave now break the promise. For those three languages, see below. Leaving all blanks aside, the new text is the old text minus the cuts (`only_cuts_change_text`).
+   For every language except HTML, Python and TSX, no cut touches a string, so each string is in the new file whole (`each_string_is_kept`). A new file from which any protected run of bytes is missing breaks the promise (`changing_a_string_fails`). For those three languages, see below. Leaving all blanks aside, the new text is the old text minus the cuts (`only_cuts_change_text`).
 3. **Every removable comment goes,** apart from those `Directives.lean` says to keep, for every language except HTML, Python and TSX (`exactly_the_comments`). A Cleanker that changes nothing breaks this (`doing_nothing_fails`).
 4. **No skipping without cause.** A file that needs cleaning is only refused as risky if cleaning it would change its code brackets or empty a JSX container (`Danger` in `Clean.lean`).
 5. **One result.** Any two results the promise allows have the same lines, except for how many blank lines there are outside protected text (`one_result_up_to_loose_blank_lines`).
@@ -299,7 +302,7 @@ The functions are in `Leash/Redirect.lean`: `openOne`, `openAll`, `run`, `writeA
 
 > This exact file, run with these exact arguments, is proven to make exactly these system calls and exit 0, provided the processor and Linux behave as the proof assumes.
 
-The files' bytes are part of the theorems `tiny_runs`, `line_runs` and `rule_runs`. Each covers one run, with the program started under the name `p`: `rule` with the one argument `ab`, the other two with none. What the proof assumes of the processor and Linux is in `OutputCheck/Sem.lean`: the meaning of each instruction, and `World.Linux`. `OutputCheck/Refused.lean` holds small programs that the checker must refuse.
+The files' bytes are part of the theorems `tiny_runs`, `line_runs` and `rule_runs`. Each covers one run, with the program started under the name `p`: `rule` with the one argument `ab`, the other two with none. What the proof assumes of the processor and Linux is in `OutputCheck/Sem.lean`: the meaning of each instruction, and `World.Linux`. The checker can accept only one ending, one list of system calls and one path for a file, whatever number of steps it is given (`acceptsTrace_one_result`), and two files accepted with the same claim do the same on every allowed Linux (`accepted_alike`). Whether the meanings in `OutputCheck/Sem.lean` match a real processor is assumed, not proven.
 
 ```sh
 lake build OutputCheck
@@ -356,7 +359,7 @@ LEANOS_KERNEL=/path/to/bzImage lake exe leanos-check
 - **Gate 0:** Package boundaries (6/6 standalone builds, 0 cross-package imports, 0 `Leash.`/`LeanOS.` refs in `martel`, 7/7 identical `lean-toolchain` and strict `leanOptions`).
 - **Gate 1:** Hard repo purity (`git ls-files` allowlist, 0 comments, 0 forbidden tokens, 0 `partial` in `leash`).
 - **Gate 2:** Axiom audit across all 7 axiom scripts (844 declarations across `leash`, `leanos`, `lean-grep`, `cleanker` and `tsp`; `martel check` audits the 4 in `martel`; standard axioms only).
-- **Gate 3:** 7/7 negative compile-time law tests rejected by `decide`.
+- **Gate 3:** 4/4 negative compile-time law tests rejected by `decide`.
 - **Gate 4:** 4/4 zero-C static x86-64 ELF64 host execution tests.
 - **Gate 5:** Pure-Lean `leash` CLI, streaming, memory-safety, NDJSON `--json`, and `--sandbox` E2E tests.
 - **Gate 6:** Headless KVM QEMU E2E for minimal and `martel-desktop` profiles.
