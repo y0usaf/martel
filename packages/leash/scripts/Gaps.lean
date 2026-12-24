@@ -345,7 +345,6 @@ unproven Leash.Eval.runCmdSubFuel
 unproven Leash.Eval.runExitTrap
 unproven Leash.Eval.runForeground
 unproven Leash.Eval.runLets
-unproven Leash.Eval.runLines
 unproven Leash.Eval.runPipeline
 unproven Leash.Eval.runTrapCmd
 unproven Leash.Eval.runsOutside
