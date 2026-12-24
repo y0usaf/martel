@@ -106,14 +106,14 @@ def regular (path : String) : IO Bool := do
   try return (← System.FilePath.metadata path).type matches .file catch _ => return false
 
 def apart (args : List String) (at_ : String → IO (Except String String) := fun a => pure (.ok a))
-    (failing : Bool := false) :
+    (failing : Bool := false) (checkStdin : Bool := true) :
     IO { checked : Option Apart // ∀ a, checked = some a → a.args = args } := do
   let outs ← (if failing then [1, 2] else [1]).filterM fun out => return (← Posix.lseek out 0 1) != 0xFFFFFFFFFFFFFFFF
   if outs.isEmpty then return ⟨some ⟨args⟩, fun _ same => Option.some.inj same ▸ rfl⟩
   withPage fun page => do
     for out in outs do
       if !(← fileStat page out) then continue
-      if ← isFile page 0 then return ⟨none, nofun⟩
+      if checkStdin && (← isFile page 0) then return ⟨none, nofun⟩
       for name in args do
         let .ok path ← at_ name | continue
         if ← regular path then
@@ -121,7 +121,7 @@ def apart (args : List String) (at_ : String → IO (Except String String) := fu
             let fd ← openHigh path .read
             try if ← isFile page fd then return ⟨none, nofun⟩
             finally closeFd fd
-          catch _ => pure ()
+          catch _ => return ⟨none, nofun⟩
     return ⟨some ⟨args⟩, fun _ same => Option.some.inj same ▸ rfl⟩
 
 def program (env : Env) (cmd found : String) (args : List String) : IO { path : Option String // path ≠ none → Allowed env cmd args } := do
