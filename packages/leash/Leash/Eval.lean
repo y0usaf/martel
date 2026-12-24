@@ -2586,10 +2586,7 @@ def scmdHandlesOwnErrexit : SCmd → Bool
   | .redir c _ => scmdHandlesOwnErrexit c
   | _ => false
 
-def bareStage (s : ReplState) (c : SCmd) : ReplState :=
-  if c matches .simple _ _ _ | .subshell _ | .at _ _ (.simple _ _ _) | .at _ _ (.subshell _) then { s with x.bare := true } else s
-
-def errexitEnds (supp : Bool) (c : SCmd) (r : ReplState × EvalResult) : ReplState × EvalResult :=
+@[inline] def errexitEnds (supp : Bool) (c : SCmd) (r : ReplState × EvalResult) : ReplState × EvalResult :=
   if r.1.errexit && r.2.exitCode != 0 && !supp && !r.2.shouldExit && r.2.flow == .none && !scmdHandlesOwnErrexit c then
     (r.1, { r.2 with shouldExit := true, flow := .exit r.2.exitCode })
   else r
@@ -2603,10 +2600,6 @@ def runLines {m : Type → Type} [Monad m] (run : ReplState → SCmd → m (Repl
     let (s1, r1) := errexitEnds r.1.x.calm c r
     if r1.shouldExit || r1.flow != .none || s1.x.abort.isSome then pure (s1, mergeResult acc r1)
     else runLines run tail s1 (mergeResult acc r1) rest
-
-theorem bareStage_keeps (s : ReplState) (c : SCmd) :
-    (bareStage s c).errexit = s.errexit ∧ (bareStage s c).traps = s.traps ∧ (bareStage s c).vars = s.vars := by
-  unfold bareStage; split <;> exact ⟨rfl, rfl, rfl⟩
 
 theorem errexitEnds_stops (c : SCmd) (r : ReplState × EvalResult) (on : r.1.errexit = true) (bad : r.2.exitCode ≠ 0)
     (going : r.2.shouldExit = false) (plain : r.2.flow = .none) (leaf : scmdHandlesOwnErrexit c = false) :
@@ -4326,6 +4319,19 @@ def prefixNames (s : ReplState) (assigns : List (String × SWord)) : List String
 
 def seesPrefix (s : ReplState) (cmd : String) : Bool :=
   (getFunc s cmd).isSome || cmd == "eval" || cmd == "source" || cmd == "."
+
+def quietStage (s : ReplState) : SCmd → Bool
+  | .at _ _ c => quietStage s c
+  | .simple _ (w :: _) _ => match Leash.ShellParse.wordAsLit w with
+    | some name => !(seesPrefix s name || name == "command" || name == "builtin")
+    | none => false
+  | .simple .. => true
+  | _ => false
+
+theorem a_function_in_a_pipeline_obeys_errexit (s : ReplState) (a : List (String × SWord)) (w : SWord) (ws : List SWord)
+    (r : List SRedir) (name : String) (word : Leash.ShellParse.wordAsLit w = some name) (known : (getFunc s name).isSome = true) :
+    quietStage s (.simple a (w :: ws) r) = false := by
+  simp [quietStage, seesPrefix, word, known]
 
 def splitUnsetFlags (args : List String) : List Char :=
   (args.takeWhile (fun a => a.startsWith "+" || a.startsWith "-")).flatMap (fun a =>
@@ -6902,8 +6908,6 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
       | _ => return ← evalSCmdFuel f s inner stdinOpt suppressErrexit
     let calm := s.x.calm
     let suppressErrexit := suppressErrexit || calm
-    let bare := s.x.bare
-    let s := if bare then setExt s ({ · with bare := false }) else s
     let quiets := suppressErrexit && !calm && (match cmd with
       | .simple assigns words _ => assigns.any (wordHasCmdSub ·.2) || words.any wordHasCmdSub
       | _ => false)
@@ -6931,7 +6935,7 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
             | [single] => evalSCmdFuel f s single stdinOpt (suppressErrexit || neg)
             | stages =>
               let s ← settleJobs s
-              let (s', res) ← runPipeline (fun st c => evalSCmdFuel f (bareStage st c) c stdinOpt (suppressErrexit || neg)) s stages
+              let (s', res) ← runPipeline (fun st c => evalSCmdFuel f st c stdinOpt (suppressErrexit || neg || quietStage st c)) s stages
               pure (setLastExit (← settleJobs s') res.exitCode, res)
           let (s'', r2) ←
             if cmds.length ≥ 2 then leafPost (fun st c => evalSCmdFuel f st c none true) (suppressErrexit || neg) rawRes.codes (s', rawRes)
@@ -7054,11 +7058,11 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
             finally
               redirRestore saved
               closeProcSubs psRef
-          leafPost (fun st c => evalSCmdFuel f st c none true) (suppressErrexit || bare) [] r
+          leafPost (fun st c => evalSCmdFuel f st c none true) suppressErrexit [] r
         | .subshell body =>
           if jobControl s then
             let (s', res) ← runPipeline (fun st c => evalSCmdFuel f st c stdinOpt suppressErrexit) (← settleJobs s) [cmd]
-            return ← emitRes (← leafPost (fun st c => evalSCmdFuel f st c none true) (suppressErrexit || bare) [] (setLastExit (← settleJobs s') res.exitCode, res))
+            return ← emitRes (← leafPost (fun st c => evalSCmdFuel f st c none true) suppressErrexit [] (setLastExit (← settleJobs s') res.exitCode, res))
           let sub : ReplState := {
             detachJobs (freshLocals (subTraps s)) true with
             x.place.depth := s.x.place.depth + (if s.x.place.on && s.x.direct != 2 then 1 else 0)
@@ -7072,9 +7076,9 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
             if skipsExitTrap s done then pure done
             else runExitTrap (fun st c => evalSCmdFuel f st c none true) done
           let _ ← syncSignals subFinal s
-          leafPost (fun st c => evalSCmdFuel f st c none true) (suppressErrexit || bare) [] (finishSubshell (adoptStatuses s subFinal) subFinal resFinal)
+          leafPost (fun st c => evalSCmdFuel f st c none true) suppressErrexit [] (finishSubshell (adoptStatuses s subFinal) subFinal resFinal)
         | .group body =>
-          errexitEnds suppressErrexit body <$> evalSCmdFuel f s body stdinOpt suppressErrexit
+          pure (errexitEnds suppressErrexit body (← evalSCmdFuel f s body stdinOpt suppressErrexit))
         | .redir inner rs =>
           let psRef ← IO.mkRef ([] : List UInt32)
           let saved ← IO.mkRef ([] : List (UInt32 × Option UInt32))
@@ -7111,7 +7115,7 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
             catch e =>
               pure (setLastExit s 254, errRes s!"leash: {e}" 254)
         | .ifC branches els =>
-          evalIfPosixM (fun st c supp => errexitEnds supp c <$> evalSCmdFuel f st c stdinOpt supp) suppressErrexit els s "" "" branches
+          evalIfPosixM (fun st c supp => do pure (errexitEnds supp c (← evalSCmdFuel f st c stdinOpt supp))) suppressErrexit els s "" "" branches
         | .forC var wordsOpt body => withProcSubs fun psRef => do
           let (sW, itemsRes) ←
             match wordsOpt with
@@ -7123,7 +7127,7 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
           | .ok items =>
             if !items.isEmpty && isReadonly sW var then
               return ← emitRes (← leafPost (fun st c => evalSCmdFuel f st c none true) suppressErrexit [] (arithFault sW s!"{var}: readonly variable"))
-            let run := fun st c => errexitEnds suppressErrexit c <$> evalSCmdFuel f st c stdinOpt suppressErrexit
+            let run := fun st c => do pure (errexitEnds suppressErrexit c (← evalSCmdFuel f st c stdinOpt suppressErrexit))
             if !s.x.place.on then evalForLoopM run var body sW "" "" 0 items
             else evalForLoopM (fun st c => do
               let (s1, r) ← runTrapCmd (fun st c => evalSCmdFuel f st c none true) "DEBUG" (arrive st s.x.place.line s.x.place.text st.x.place.now).1 okRes
@@ -7151,9 +7155,9 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
               | .ok raw =>
                 let (st, raw) := getSpecialParam.rolled st raw
                 pure (st, .ok raw)
-              | .error e => pure (st, .error e)) (fun st c => errexitEnds suppressErrexit c <$> evalSCmdFuel f st c stdinOpt suppressErrexit) condPs stepPs body) { cur := s1 }
+              | .error e => pure (st, .error e)) (fun st c => do pure (errexitEnds suppressErrexit c (← evalSCmdFuel f st c stdinOpt suppressErrexit))) condPs stepPs body) { cur := s1 }
         | .whileC isUntil cond body =>
-          runLoop (whileRound (fun st c supp => errexitEnds supp c <$> evalSCmdFuel f st c stdinOpt supp) isUntil suppressErrexit cond body) { cur := s }
+          runLoop (whileRound (fun st c supp => do pure (errexitEnds supp c (← evalSCmdFuel f st c stdinOpt supp))) isUntil suppressErrexit cond body) { cur := s }
         | .caseC word arms => withProcSubs fun psRef => do
           let (sW, wr) ← expandWordToStrFuel f s word (some psRef)
           match wr with
@@ -7161,7 +7165,7 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
           | .ok target =>
             evalCaseArmsM (fun st w => do
               let (st, r) ← expandCondPatFuel f st w Leash.ShellGlob.escapeLit (some psRef) true
-              pure (st, r.map fun t => if t.contains '\x00' then (t.takeWhile (· != '\x00')).toString else t)) (fun st c => errexitEnds suppressErrexit c <$> evalSCmdFuel f st c stdinOpt suppressErrexit) target sW arms
+              pure (st, r.map fun t => if t.contains '\x00' then (t.takeWhile (· != '\x00')).toString else t)) (fun st c => do pure (errexitEnds suppressErrexit c (← evalSCmdFuel f st c stdinOpt suppressErrexit))) target sW arms
         | .funDef name src =>
           let s := if s.x.place.on then { s with x.place.bodies := (name, s.x.place.line, s.x.place.file) :: s.x.place.bodies.filter (·.1 != name) } else s
           pure (setLastExit (setFunc s name src) 0, okRes)

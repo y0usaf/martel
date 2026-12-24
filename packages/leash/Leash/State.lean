@@ -91,7 +91,6 @@ structure ShellExt where
   prompting : Bool := false
   inputFlag : String := ""
   jobStdin : Nat := 0
-  bare : Bool := false
   sigMask : Nat := 0
   holdTraps : Bool := false
   abort : Option Int := none
