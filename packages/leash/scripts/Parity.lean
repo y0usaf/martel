@@ -1183,7 +1183,8 @@ def partialCases : List (String × String) :=
     ("args: a list index that changes its own variable", "p() { printf '<%s>' \"$@\"; echo; }; n=0 x='u w'; p $((n[n++]?0:x))")]
 
 def ownLineCases : List (String × String) :=
-  [ ("set -e lines: if body", "set -e\nif true; then false; fi\necho end"),
+  [ ("not twice", "! ! true; echo $?; ! ! false; echo $?; ! ! ! true; echo $?; ! ! true | false; echo $?; if ! ! true; then echo y; else echo n; fi; ! ! { false; }; echo $?; ! !; echo $?; ! ! ; echo $?; time ! ! true 2>/dev/null; echo $?; while ! ! false; do echo no; break; done; echo $?; set -e; ! ! true; ! true; echo on; ! ! false; echo no"),
+    ("set -e lines: if body", "set -e\nif true; then false; fi\necho end"),
     ("set -e lines: if body two lines", "set -e\nif true; then\n  false\nfi\necho end"),
     ("set -e lines: if body two commands", "set -e\nif true; then\n  echo a\n  false\nfi\necho end"),
     ("set -e lines: if one line", "set -e; if true; then false; fi; echo end"),

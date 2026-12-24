@@ -2554,7 +2554,7 @@ def pPrefix : Nat → Bool → Option Bool → PSt → Bool × Option Bool × PS
   | 0, neg, timing, st => (neg, timing, st)
   | fuel + 1, neg, timing, st =>
     match peekWordLit st with
-    | some ("!", rest) => pPrefix fuel (if timing.isSome then !neg else true) timing (pSkipHwsComment rest)
+    | some ("!", rest) => pPrefix fuel (!neg) timing (pSkipHwsComment rest)
     | some ("time", rest) =>
       let s := pSkipHwsComment rest
       let (posix, s) := match peekWordLit s with
@@ -2674,14 +2674,15 @@ def pPipelineF (fuel : Nat) (st : PSt) : Except SynErr (SCmd × PSt) :=
   match fuel with
   | 0 => .error (fuelErr st)
   | f + 1 => do
-  let (neg, timing, s1) := pPrefix (loopFuel st) false none (pSkipHwsComment st)
+  let began := pSkipHwsComment st
+  let (neg, timing, s1) := pPrefix (loopFuel st) false none began
   let wrap := fun (c : SCmd) => match timing with
     | some posix => SCmd.timed posix c
     | none => c
   let ended := match pPeek s1 with
     | none | some '\n' | some ';' | some '&' | some ')' => true
     | _ => false
-  if (timing.isSome || neg) && ended then
+  if (timing.isSome || neg || s1.pos != began.pos) && ended then
     return (wrap (if neg then .pipe true [.seq []] else .seq []), s1)
   let s1 := pPrefix.marked s1
   let (first, cur0) ← pCmdF f s1
