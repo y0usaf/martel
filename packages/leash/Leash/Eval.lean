@@ -2580,6 +2580,7 @@ def scmdHandlesOwnErrexit : SCmd → Bool
   | .whileC _ _ _ => true
   | .timed _ body => scmdHandlesOwnErrexit body
   | .forC _ _ _ => true
+  | .forArith _ _ _ _ => true
   | .caseC _ _ => true
   | .pipe true _ => true
   | .seq _ | .group _ => true
@@ -4319,19 +4320,6 @@ def prefixNames (s : ReplState) (assigns : List (String × SWord)) : List String
 
 def seesPrefix (s : ReplState) (cmd : String) : Bool :=
   (getFunc s cmd).isSome || cmd == "eval" || cmd == "source" || cmd == "."
-
-def quietStage (s : ReplState) : SCmd → Bool
-  | .at _ _ c => quietStage s c
-  | .simple _ (w :: _) _ => match Leash.ShellParse.wordAsLit w with
-    | some name => !(seesPrefix s name || name == "command" || name == "builtin")
-    | none => false
-  | .simple .. => true
-  | _ => false
-
-theorem a_function_in_a_pipeline_obeys_errexit (s : ReplState) (a : List (String × SWord)) (w : SWord) (ws : List SWord)
-    (r : List SRedir) (name : String) (word : Leash.ShellParse.wordAsLit w = some name) (known : (getFunc s name).isSome = true) :
-    quietStage s (.simple a (w :: ws) r) = false := by
-  simp [quietStage, seesPrefix, word, known]
 
 def splitUnsetFlags (args : List String) : List Char :=
   (args.takeWhile (fun a => a.startsWith "+" || a.startsWith "-")).flatMap (fun a =>
@@ -6936,7 +6924,7 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
             | [single] => evalSCmdFuel f s single stdinOpt (suppressErrexit || neg)
             | stages =>
               let s ← settleJobs s
-              let (s', res) ← runPipeline (fun st c => evalSCmdFuel f { st with x.stageFuel := if c matches .at _ _ _ then f - 2 else f - 1 } c stdinOpt (suppressErrexit || neg || quietStage st c)) s stages
+              let (s', res) ← runPipeline (fun st c => evalSCmdFuel f { st with x.stageFuel := if c matches .at _ _ _ then f - 2 else f - 1 } c stdinOpt (suppressErrexit || neg)) s stages
               pure (setLastExit (← settleJobs s') res.exitCode, res)
           let (s'', r2) ←
             if cmds.length ≥ 2 then leafPost (fun st c => evalSCmdFuel f st c none true) (suppressErrexit || neg) rawRes.codes (s', rawRes)
