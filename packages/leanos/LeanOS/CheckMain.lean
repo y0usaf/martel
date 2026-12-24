@@ -174,7 +174,7 @@ def gate3 (r : Fails) : IO Unit := do
   let files := (← System.FilePath.readDir "packages/leanos/tests/negative").map (·.fileName)
     |>.filter (fun f => f.endsWith ".lean")
     |>.qsort (fun a b => a < b)
-  chk r (files.size == 7) s!"found {files.size} negative tests (expected 7)"
+  chk r (files.size == 4) s!"found {files.size} negative tests (expected 4)"
   let results ← parMap files.toList (fun f => leanRunPkg "packages/leanos" s!"tests/negative/{f}")
   for (f, res) in files.toList.zip results do
     let txt := res.out ++ res.err

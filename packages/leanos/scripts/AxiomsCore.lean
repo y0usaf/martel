@@ -21,6 +21,12 @@ import LeanOS
 #print axioms LeanOS.hostValid_implies_adaptersClean
 #print axioms LeanOS.hostValid_implies_kernelModulesValid
 #print axioms LeanOS.hostValid_implies_persistPathsSafe
+#print axioms LeanOS.portsUnique_iff
+#print axioms LeanOS.hostValid_ports
+#print axioms LeanOS.hostValid_order
+#print axioms LeanOS.listPrefix_iff
+#print axioms LeanOS.listContains_iff
+#print axioms LeanOS.hostValid_no_secret
 #print axioms LeanOS.activate_updates_current
 #print axioms LeanOS.activate_zero_residue
 #print axioms LeanOS.rollback_after_activate_restores_gen

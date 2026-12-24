@@ -549,4 +549,49 @@ theorem hostValid_implies_persistPathsSafe {h : HostConfig} (hv : HostValid h = 
   simp only [HostValid, Bool.and_eq_true] at hv
   exact hv.2
 
+theorem portsUnique_iff (h : HostConfig) :
+    portsUnique h = true ↔ (∀ p ∈ allPorts h.services, 0 < p ∧ p ≤ 65535) ∧ (allPorts h.services).Nodup := by
+  simp only [portsUnique, Bool.and_eq_true, List.all_eq_true, validPort, decide_eq_true_eq, allDistinct_iff_nodup, gt_iff_lt]
+
+theorem hostValid_ports {h : HostConfig} (hv : HostValid h = true) :
+    (∀ p ∈ allPorts h.services, 0 < p ∧ p ≤ 65535) ∧ (allPorts h.services).Nodup :=
+  (portsUnique_iff h).mp (hostValid_implies_portsUnique hv)
+
+theorem hostValid_order {h : HostConfig} (hv : HostValid h = true) :
+    depsExist h.services = true ∧ ∃ cand, List.Perm cand h.services ∧ respectsDepsPrefix [] cand :=
+  (topoSort_iff_exists_valid_order _).mp (hostValid_implies_acyclic hv)
+
+theorem listPrefix_iff [DecidableEq α] : ∀ (a b : List α), listPrefix a b = true ↔ a <+: b
+  | [], _ => by simp [listPrefix]
+  | _ :: _, [] => by simp [listPrefix]
+  | x :: xs, y :: ys => by simp [listPrefix, listPrefix_iff xs ys, List.cons_prefix_cons]
+
+theorem listContains_iff [DecidableEq α] (a : List α) : ∀ b : List α, listContains a b = true ↔ a <:+: b
+  | [] => by simp [listContains]
+  | y :: ys => by simp [listContains, listPrefix_iff, listContains_iff a ys, List.infix_cons_iff]
+
+def adapterTexts : SourceAdapter → List String
+  | .url uri _ => [uri]
+  | .git repo rev _ => [repo, rev]
+  | .steamDepot .. => []
+  | .magnet infoHash _ => [infoHash]
+
+theorem hostValid_no_secret {h : HostConfig} (hv : HostValid h = true) {p : Package} (known : p ∈ h.packages) {text : String}
+    (used : text ∈ adapterTexts p.source) {mark : String} (secret : mark ∈ ["password=", "token=", "guard="]) :
+    ¬ mark.toList <:+: text.toList.map asciiLower := by
+  have clean := List.all_eq_true.mp (hostValid_implies_adaptersClean hv) p known
+  have none' : hasSecretMarker text = false := by
+    revert clean used
+    cases p.source <;> simp only [adapterTexts, adapterClean, List.mem_cons, List.not_mem_nil, or_false, false_implies,
+      Bool.and_eq_true, Bool.not_eq_true']
+    · rintro rfl h; exact h.2
+    · rintro (rfl | rfl) h
+      · exact h.1.2
+      · exact h.2
+    · rintro rfl h; exact h.2
+  simp only [hasSecretMarker, Bool.or_eq_false_iff] at none'
+  intro there
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at secret
+  rcases secret with rfl | rfl | rfl <;> rw [(listContains_iff _ _).mpr there] at none' <;> simp at none'
+
 end LeanOS
