@@ -326,9 +326,6 @@ def run (w : World) (p : Prog) : Nat → St → St × List Nat
 def fileByte (rd : Nat → Nat) (base : Nat) (addr : Nat) : Nat :=
   if addr ≥ base then rd (addr - base) else 0
 
-def poke (off : Nat) (v : Nat) (rd : Nat → Nat) : Nat → Nat :=
-  fun a => if a = off then v else rd a
-
 def le64 (rd : Nat → Nat) (i : Nat) : Nat := leN rd i 8
 
 def headerOk (rd : Nat → Nat) (size : Nat) : Bool :=

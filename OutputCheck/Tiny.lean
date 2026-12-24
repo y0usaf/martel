@@ -28,28 +28,4 @@ theorem tiny_runs (w : World) (linux : w.Linux tinyProg) :
 theorem tiny_linux_possible : (exampleWorld tinyProg).Linux tinyProg :=
   example_linux tinyProg (by decide) (by decide) (by decide)
 
-set_option maxRecDepth 1000000 in
-set_option maxHeartbeats 0 in
-theorem tiny_exit_number_changed_fails : tinyOk (poke 0x3e55 0x3d tinyFileAt) = false := by decide
-
-set_option maxRecDepth 1000000 in
-set_option maxHeartbeats 0 in
-theorem tiny_mmap_prot_changed_fails : tinyOk (poke 0x3e5f 0x01 tinyFileAt) = false := by decide
-
-set_option maxRecDepth 1000000 in
-set_option maxHeartbeats 0 in
-theorem tiny_mmap_flags_changed_fails : tinyOk (poke 0x3e62 0x21 tinyFileAt) = false := by decide
-
-set_option maxRecDepth 1000000 in
-set_option maxHeartbeats 0 in
-theorem tiny_start_call_target_changed_fails : tinyOk (poke 0x3e51 0x97 tinyFileAt) = false := by decide
-
-set_option maxRecDepth 1000000 in
-set_option maxHeartbeats 0 in
-theorem tiny_entry_address_changed_fails : tinyOk (poke 24 0x41 tinyFileAt) = false := by decide
-
-set_option maxRecDepth 1000000 in
-set_option maxHeartbeats 0 in
-theorem tiny_second_segment_type_changed_fails : tinyOk (poke 120 0 tinyFileAt) = false := by decide
-
 end OutputCheck

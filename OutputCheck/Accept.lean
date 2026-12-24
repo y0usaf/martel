@@ -217,6 +217,56 @@ theorem acceptsTrace_sound {p : Prog} {n status : Nat} {events : List Event} {ri
   have hs := result_sound l hr
   exact ⟨by rw [hs.1.outcome]; exact h.1.1, by rw [hs.1.events]; exact h.1.2, by rw [hs.2]; exact h.2⟩
 
+theorem run_settled {w : World} {p : Prog} {status : Nat} : ∀ (n k : Nat) {s : St},
+    (run w p n s).1.outcome = some status → run w p (n + k) s = run w p n s := by
+  intro n
+  induction n with
+  | zero =>
+    intro k s h
+    replace h : s.outcome = some status := h
+    cases k with
+    | zero => rfl
+    | succ k => simp only [run, h]
+  | succ n ih =>
+    intro k s h
+    rw [Nat.succ_add]
+    cases e : s.outcome with
+    | some x => simp only [run, e]
+    | none =>
+      simp only [run, e] at h ⊢
+      rw [ih k h]
+
+theorem run_one_ending {w : World} {p : Prog} {a b : Nat} {s : St} {n m : Nat} (h : (run w p n s).1.outcome = some a)
+    (k : (run w p m s).1.outcome = some b) : run w p n s = run w p m s := by
+  rcases Nat.le_total n m with le | le <;> obtain ⟨d, rfl⟩ := Nat.exists_eq_add_of_le le
+  · exact (run_settled n d h).symm
+  · exact run_settled m d k
+
+theorem accepts_one_result {p : Prog} {n m a b : Nat} {events events' : List Event} (h : accepts p n a events = true)
+    (k : accepts p m b events' = true) (w : World) (linux : w.Linux p) : a = b ∧ events = events' := by
+  have ⟨h1, h2⟩ := accepts_sound h w linux
+  have ⟨k1, k2⟩ := accepts_sound k w linux
+  have same := run_one_ending h1 k1
+  rw [same] at h1 h2
+  exact ⟨Option.some.inj (h1.symm.trans k1), h2.symm.trans k2⟩
+
+theorem acceptsTrace_one_result {p : Prog} {n m a b : Nat} {events events' : List Event} {rips rips' : List Nat}
+    (h : acceptsTrace p n a events rips = true) (k : acceptsTrace p m b events' rips' = true) (w : World) (linux : w.Linux p) :
+    a = b ∧ events = events' ∧ rips = rips' := by
+  have ⟨h1, h2, h3⟩ := acceptsTrace_sound h w linux
+  have ⟨k1, k2, k3⟩ := acceptsTrace_sound k w linux
+  have same := run_one_ending h1 k1
+  rw [same] at h1 h2 h3
+  exact ⟨Option.some.inj (h1.symm.trans k1), h2.symm.trans k2, h3.symm.trans k3⟩
+
+theorem accepted_alike {p q : Prog} {n m status : Nat} {events : List Event} (h : accepts p n status events = true)
+    (k : accepts q m status events = true) (w v : World) (lw : w.Linux p) (lv : v.Linux q) :
+    (run w p n (start w p)).1.outcome = (run v q m (start v q)).1.outcome ∧
+    (run w p n (start w p)).1.events = (run v q m (start v q)).1.events := by
+  have ⟨h1, h2⟩ := accepts_sound h w lw
+  have ⟨k1, k2⟩ := accepts_sound k v lv
+  exact ⟨h1.trans k1.symm, h2.trans k2.symm⟩
+
 def exampleWorld (p : Prog) : World :=
   { sp := 0x7ffc12345670, strs := 0x7ffc12347003, mmap := 0x7f1234567000, stack := fun a => a,
     reply := fun _ ev => match ev with

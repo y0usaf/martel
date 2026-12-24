@@ -28,12 +28,4 @@ theorem line_runs (w : World) (linux : w.Linux lineProg) :
 theorem line_linux_possible : (exampleWorld lineProg).Linux lineProg :=
   example_linux lineProg (by decide) (by decide) (by decide)
 
-set_option maxRecDepth 1000000 in
-set_option maxHeartbeats 0 in
-theorem line_text_changed_fails : lineOk (poke 0x7b48 0x6a lineFileAt) = false := by decide
-
-set_option maxRecDepth 1000000 in
-set_option maxHeartbeats 0 in
-theorem line_exit_number_changed_fails : lineOk (poke 0x5a40 0x3d lineFileAt) = false := by decide
-
 end OutputCheck

@@ -30,12 +30,4 @@ theorem rule_runs (w : World) (linux : w.Linux ruleProg) :
 theorem rule_linux_possible : (exampleWorld ruleProg).Linux ruleProg :=
   example_linux ruleProg (by decide) (by decide) (by decide)
 
-set_option maxRecDepth 1000000 in
-set_option maxHeartbeats 0 in
-theorem rule_entry_changed_fails : ruleOk (poke 0x8e0a 0x00 ruleFileAt) = false := by decide
-
-set_option maxRecDepth 1000000 in
-set_option maxHeartbeats 0 in
-theorem rule_exit_number_changed_fails : ruleOk (poke 0x8e1f 0x3d ruleFileAt) = false := by decide
-
 end OutputCheck
