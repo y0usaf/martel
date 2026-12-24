@@ -1,4 +1,8 @@
+import Leash.Sys
+
 namespace Leash.Proven
+
+open Leash.Sys
 
 abbrev Env := List (String × String)
 abbrev Bytes := List UInt8
@@ -81,12 +85,37 @@ def Allowed (env : Env) (cmd : String) (args : List String) : Prop :=
 def compiled (path : String) : IO Bool := do
   try return (← (← IO.FS.Handle.mk path .read).read 4).toList == [127, 69, 76, 70] catch _ => return false
 
+structure Apart where
+  private mk ::
+  args : List String
+
+def identity (fd : UInt32) : IO (List UInt8) := withPage fun page => do
+  let _ ← Posix.syscall6 5 fd.toUSize page 0 0 0 0
+  return (← peek page 16).toList
+
+def regular (path : String) : IO Bool := do
+  try return (← System.FilePath.metadata path).type matches .file catch _ => return false
+
+def apart (args : List String) (at_ : String → IO (Except String String) := fun a => pure (.ok a)) : IO (Option Apart) := do
+  for out in [1, 2] do
+    if ← regular (fdPath out) then
+      let written ← identity out
+      for name in fdPath 0 :: args do
+        let .ok path ← at_ name | continue
+        if ← regular path then
+          try
+            let fd ← openHigh path .read
+            try if (← identity fd) == written then return none
+            finally closeFd fd
+          catch _ => pure ()
+  return some ⟨args⟩
+
 def program (env : Env) (cmd found : String) (args : List String) : IO { path : Option String // path ≠ none → Allowed env cmd args } := do
   match known : rules.lookup cmd, env.lookup "LEASH_PROVEN" with
   | some rule, some dir =>
     if ok : (dir.startsWith "/" ∧ args.all (·.utf8ByteSize ≤ 4096)) ∧ rule env args = true then
       let path := dir ++ "/" ++ cmd
-      if (← compiled found) && (← compiled path) then return ⟨some path, fun _ => ⟨rule, known, ok.2⟩⟩
+      if (← compiled found) && (← compiled path) && (← apart args).isSome then return ⟨some path, fun _ => ⟨rule, known, ok.2⟩⟩
     return ⟨none, nofun⟩
   | _, _ => return ⟨none, nofun⟩
 
