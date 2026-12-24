@@ -858,129 +858,82 @@ def buildReadDir (rt : RtIds) : IrFunc := mkFn .i64 do
 
 def buildReadBinFileFast (rt : RtIds) : IrFunc := mkFn .i64 do
     let path ← allocI64
-    let dirfd ← cI64 (-100)
     let cstr ← ibinImm .add path 32
     let z ← cI64 0
-    let cloexec ← cI64 0x80000
-    let fd ← syscall 257 #[dirfd, cstr, cloexec, z]
     let failed ← allocI64
-    let lbl_rfail ← freshLbl
+    let where_ ← allocI64
+    mov where_ path
     let lbl_err ← freshLbl
-    brCmpImm .lt fd 0 lbl_err
     let st_off ← allocStack 160
     let st ← stackAddr st_off
-    let frc ← syscall 5 #[fd, st]
+    let src ← syscall 4 #[cstr, st]
+    mov failed src
+    brCmpImm .lt src 0 lbl_err
+    let dirfd ← cI64 (-100)
+    let cloexec ← cI64 0x80000
+    let fd ← syscall 257 #[dirfd, cstr, cloexec, z]
+    mov failed fd
+    brCmpImm .lt fd 0 lbl_err
     let fsize ← load .i64 st 48
-    let lbl_stream ← freshLbl
-    brCmpImm .lt frc 0 lbl_stream
-    brCmpImm .le fsize 0 lbl_stream
-    let total ← ibinImm .add fsize 24
-    let ba ← call rt.alloc #[total]
-    storeImm .u32 ba 0 1
-    storeImm .u16 ba 4 1
-    storeImm .u8 ba 6 0
-    storeImm .u8 ba 7 tagSArray.toNat
-    store .i64 ba 16 fsize
-    let dst ← ibinImm .add ba 24
+    let cap ← ibinImm .add fsize 1
+    let lbl_sized ← freshLbl
+    brCmpImm .gt fsize 0 lbl_sized
+    let c4096 ← cI64 4096
+    mov cap c4096
+    label lbl_sized
+    let newArr (cap : VReg) : BldM VReg := do
+      let total ← ibinImm .add cap 24
+      let ba ← call rt.alloc #[total]
+      storeImm .u32 ba 0 1
+      storeImm .u16 ba 4 1
+      storeImm .u8 ba 6 0
+      storeImm .u8 ba 7 tagSArray.toNat
+      store .i64 ba 16 cap
+      pure ba
+    let ba ← newArr cap
     let off ← cI64 0
-    let lbl_rl ← freshLbl
-    let lbl_rd ← freshLbl
-    label lbl_rl
-    brCmp .uge off fsize lbl_rd
-    let p ← ibin .add dst off
-    let rem ← ibin .sub fsize off
+    let lbl_read ← freshLbl
+    let lbl_done ← freshLbl
+    let lbl_got ← freshLbl
+    label lbl_read
+    let p ← lea ba off 1 24
+    let rem ← ibin .sub cap off
     let got ← syscall 0 #[fd, p, rem]
-    let lbl_rpos ← freshLbl
-    brCmpImm .gt got 0 lbl_rpos
-    brCmpImm .eq got (-4) lbl_rl
-    brCmpImm .eq got 0 lbl_rd
+    brCmpImm .gt got 0 lbl_got
+    brCmpImm .eq got (-4) lbl_read
+    brCmpImm .eq got 0 lbl_done
     callVoid rt.free #[ba]
+    let _ ← syscall 3 #[fd]
     mov failed got
-    jmp lbl_rfail
-    label lbl_rpos
+    let noPath ← cI64 1
+    mov where_ noPath
+    jmp lbl_err
+    label lbl_got
     let off1 ← ibin .add off got
     mov off off1
-    jmp lbl_rl
-    label lbl_rd
+    brCmp .ult off cap lbl_read
+    let ncap ← ibinImm .shl cap 1
+    let nba ← newArr ncap
+    let ci ← cI64 0
+    let lbl_cp ← freshLbl
+    label lbl_cp
+    let by_ ← loadIdx .u8 ba ci 1 24
+    storeIdx .u8 nba ci 1 24 by_
+    let ci1 ← ibinImm .add ci 1
+    mov ci ci1
+    brCmp .ult ci off lbl_cp
+    callVoid rt.free #[ba]
+    mov ba nba
+    mov cap ncap
+    jmp lbl_read
+    label lbl_done
     store .i64 ba 8 off
     let _ ← syscall 3 #[fd]
     let ok ← call rt.ioMakeOk #[ba]
     ret ok
-    label lbl_stream
-    let cap ← cI64 65536
-    let sbuf ← call rt.alloc #[cap]
-    let slen ← cI64 0
-    let lbl_sl ← freshLbl
-    let lbl_sd ← freshLbl
-    label lbl_sl
-    let rem_cap ← ibin .sub cap slen
-    let lbl_sfit ← freshLbl
-    brCmpImm .uge rem_cap 4096 lbl_sfit
-    let ncap ← ibinImm .shl cap 1
-    let nbuf ← call rt.alloc #[ncap]
-    let ci ← cI64 0
-    let lbl_cp ← freshLbl
-    let lbl_cpd ← freshLbl
-    label lbl_cp
-    brCmp .uge ci slen lbl_cpd
-    let by_ ← loadIdx .u8 sbuf ci 1 0
-    storeIdx .u8 nbuf ci 1 0 by_
-    let ci1 ← ibinImm .add ci 1
-    mov ci ci1
-    jmp lbl_cp
-    label lbl_cpd
-    callVoid rt.free #[sbuf]
-    mov sbuf nbuf
-    mov cap ncap
-    label lbl_sfit
-    let sp ← ibin .add sbuf slen
-    let srem ← ibin .sub cap slen
-    let sg ← syscall 0 #[fd, sp, srem]
-    let lbl_spos ← freshLbl
-    brCmpImm .gt sg 0 lbl_spos
-    brCmpImm .eq sg (-4) lbl_sl
-    brCmpImm .eq sg 0 lbl_sd
-    callVoid rt.free #[sbuf]
-    mov failed sg
-    jmp lbl_rfail
-    label lbl_spos
-    let slen1 ← ibin .add slen sg
-    mov slen slen1
-    jmp lbl_sl
-    label lbl_sd
-    let _ ← syscall 3 #[fd]
-    let stot ← ibinImm .add slen 24
-    let sba ← call rt.alloc #[stot]
-    storeImm .u32 sba 0 1
-    storeImm .u16 sba 4 1
-    storeImm .u8 sba 6 0
-    storeImm .u8 sba 7 tagSArray.toNat
-    store .i64 sba 8 slen
-    store .i64 sba 16 slen
-    let sdst ← ibinImm .add sba 24
-    let si ← cI64 0
-    let lbl_sc ← freshLbl
-    let lbl_scd ← freshLbl
-    label lbl_sc
-    brCmp .uge si slen lbl_scd
-    let by_ ← loadIdx .u8 sbuf si 1 0
-    storeIdx .u8 sdst si 1 0 by_
-    let si1 ← ibinImm .add si 1
-    mov si si1
-    jmp lbl_sc
-    label lbl_scd
-    callVoid rt.free #[sbuf]
-    let ok2 ← call rt.ioMakeOk #[sba]
-    ret ok2
-    label lbl_rfail
-    let _ ← syscall 3 #[fd]
-    let feno ← ibin .sub z failed
-    let noPath ← cI64 1
-    let ferr ← call rt.ioErrnoErr #[feno, noPath]
-    ret ferr
     label lbl_err
-    let eno ← ibin .sub z fd
-    let err ← call rt.ioErrnoErr #[eno, path]
+    let eno ← ibin .sub z failed
+    let err ← call rt.ioErrnoErr #[eno, where_]
     ret err
     pure #[(path, .i64)]
 
