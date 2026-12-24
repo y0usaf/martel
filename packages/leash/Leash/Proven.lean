@@ -89,26 +89,28 @@ structure Apart where
   private mk ::
   args : List String
 
-def identity (fd : UInt32) : IO (Option (List Nat)) := withPage fun page => do
+def identity (page : USize) (fd : UInt32) : IO (Option (List Nat)) := do
   if (← Posix.syscall6 5 fd.toUSize page 0 0 0 0) != 0 then return none
-  let byte := fun (at_ : Nat) => (List.range 256).findM? fun c => return (← Posix.memrchr (page + at_.toUSize) c.toUInt32 1) != 0
-  if (← byte 25).map (· / 16) != some 8 then return none
-  (List.range 16).mapM fun at_ => return (← byte at_).getD 0
+  let has := fun (at_ c : Nat) => return (← Posix.memrchr (page + at_.toUSize) c.toUInt32 1) != 0
+  if !(← (List.range' 128 16).anyM (has 25)) then return none
+  some <$> (List.range 16).mapM fun at_ => do
+    for c in [0:256] do if ← has at_ c then return c
+    return 0
 
 def regular (path : String) : IO Bool := do
   try return (← System.FilePath.metadata path).type matches .file catch _ => return false
 
 def apart (args : List String) (at_ : String → IO (Except String String) := fun a => pure (.ok a)) :
-    IO { checked : Option Apart // ∀ a, checked = some a → a.args = args } := do
+    IO { checked : Option Apart // ∀ a, checked = some a → a.args = args } := withPage fun page => do
   for out in [1, 2] do
-    let some written ← identity out | continue
-    if (← identity 0) == some written then return ⟨none, nofun⟩
+    let some written ← identity page out | continue
+    if (← identity page 0) == some written then return ⟨none, nofun⟩
     for name in args do
       let .ok path ← at_ name | continue
       if ← regular path then
         try
           let fd ← openHigh path .read
-          try if (← identity fd) == some written then return ⟨none, nofun⟩
+          try if (← identity page fd) == some written then return ⟨none, nofun⟩
           finally closeFd fd
         catch _ => pure ()
   return ⟨some ⟨args⟩, fun _ same => Option.some.inj same ▸ rfl⟩
