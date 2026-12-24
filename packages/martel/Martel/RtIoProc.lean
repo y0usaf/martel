@@ -161,9 +161,10 @@ def buildProcessSpawn (rt : RtIds) (ro : RodataPool) : IrFunc × RodataPool :=
       let out_mode ← load .u8 stdio_cfg 9
       let err_mode ← load .u8 stdio_cfg 10
       let nargs ← load .i64 args_arr 8
-      let argv_cnt ← ibinImm .add nargs 2
+      let argv_cnt ← ibinImm .add nargs 3
       let argv_bytes ← ibinImm .shl argv_cnt 3
-      let argv_ptr ← call rt.alloc #[argv_bytes]
+      let argv_buf ← call rt.alloc #[argv_bytes]
+      let argv_ptr ← ibinImm .add argv_buf 8
       let cmd_cstr ← ibinImm .add cmd_str 32
       store .i64 argv_ptr 0 cmd_cstr
       let ai ← cI64 0
@@ -310,6 +311,21 @@ def buildProcessSpawn (rt : RtIds) (ro : RodataPool) : IrFunc × RodataPool :=
       storeIdx .i64 child_envp to_ 8 0 z
       jmp lbl_item
       label lbl_items
+      let exec (path : VReg) : BldM VReg := do
+        let rc ← syscall 59 #[path, argv_ptr, child_envp]
+        let lbl_ran ← freshLbl
+        brCmpImm .ne rc (-8) lbl_ran
+        let sh_off ← allocStack 8
+        let sh ← stackAddr sh_off
+        let sh_text ← cI64 0x68732f6e69622f
+        store .i64 sh 0 sh_text
+        store .i64 argv_buf 0 sh
+        store .i64 argv_buf 8 path
+        let sh_rc ← syscall 59 #[sh, argv_buf, child_envp]
+        mov rc sh_rc
+        store .i64 argv_buf 8 cmd_cstr
+        label lbl_ran
+        pure rc
       let pipes_off ← allocStack 32
       let in_p ← stackAddr pipes_off
       let out_p ← stackAddr (pipes_off + 8)
@@ -341,7 +357,7 @@ def buildProcessSpawn (rt : RtIds) (ro : RodataPool) : IrFunc × RodataPool :=
       let lbl_fork_err ← freshLbl
       brCmpImm .eq pid 0 lbl_child
       callVoid rt.free #[child_envp]
-      callVoid rt.free #[argv_ptr]
+      callVoid rt.free #[argv_buf]
       brCmpImm .lt pid 0 lbl_fork_err
       let ep_r ← load .u32 exec_p 0
       let ep_w ← load .u32 exec_p 4
@@ -487,7 +503,7 @@ def buildProcessSpawn (rt : RtIds) (ro : RodataPool) : IrFunc × RodataPool :=
       let lbl_path_search ← freshLbl
       let lbl_exec_fail ← freshLbl
       brCmpImm .eq has_slash 0 lbl_path_search
-      let erc ← syscall 59 #[cmd_cstr, argv_ptr, child_envp]
+      let erc ← exec cmd_cstr
       let eno_d ← ibin .sub z erc
       mov last_eno eno_d
       jmp lbl_exec_fail
@@ -555,7 +571,7 @@ def buildProcessSpawn (rt : RtIds) (ro : RodataPool) : IrFunc × RodataPool :=
       label lbl_ccd
       let end_off ← ibin .add woff cmd_len
       storeIdx .u8 cand end_off 1 0 z
-      let erc2 ← syscall 59 #[cand, argv_ptr, child_envp]
+      let erc2 ← exec cand
       let eno2 ← ibin .sub z erc2
       let lbl_keep_eno ← freshLbl
       brCmpImm .ne eno2 13 lbl_keep_eno
