@@ -105,9 +105,10 @@ def isFile (written : USize) (fd : UInt32) : IO Bool := do
 def regular (path : String) : IO Bool := do
   try return (← System.FilePath.metadata path).type matches .file catch _ => return false
 
-def apart (args : List String) (at_ : String → IO (Except String String) := fun a => pure (.ok a)) :
+def apart (args : List String) (at_ : String → IO (Except String String) := fun a => pure (.ok a))
+    (failing : Bool := false) :
     IO { checked : Option Apart // ∀ a, checked = some a → a.args = args } := do
-  let outs ← [1, 2].filterM fun out => return (← Posix.lseek out 0 1) != 0xFFFFFFFFFFFFFFFF
+  let outs ← (if failing then [1, 2] else [1]).filterM fun out => return (← Posix.lseek out 0 1) != 0xFFFFFFFFFFFFFFFF
   if outs.isEmpty then return ⟨some ⟨args⟩, fun _ same => Option.some.inj same ▸ rfl⟩
   withPage fun page => do
     for out in outs do
@@ -128,7 +129,7 @@ def program (env : Env) (cmd found : String) (args : List String) : IO { path : 
   | some rule, some dir =>
     if ok : (dir.startsWith "/" ∧ args.all (·.utf8ByteSize ≤ 4096)) ∧ rule env args = true then
       let path := dir ++ "/" ++ cmd
-      if (← compiled found) && (← compiled path) && (← apart args).val.isSome then return ⟨some path, fun _ => ⟨rule, known, ok.2⟩⟩
+      if (← compiled found) && (← compiled path) && (← apart args (failing := true)).val.isSome then return ⟨some path, fun _ => ⟨rule, known, ok.2⟩⟩
     return ⟨none, nofun⟩
   | _, _ => return ⟨none, nofun⟩
 
