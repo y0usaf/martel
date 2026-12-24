@@ -1175,7 +1175,6 @@ def knownDifferences : List (String × String) := [
     ("a readonly name in {a}> refuses before the file is created", "readonly a; exec {a}>f; echo $?; ls"),
     ("a write to a here-string descriptor reports no error", "echo 1<<<x; echo $?"),
     ("args: a tilde after a colon in a default", "p() { printf '<%s>' \"$@\"; echo; }; HOME=/h; v=q; p ${u:-~:$v} ${u:-~:$(echo ran >&2)}"),
-    ("an ERR trap under set -E runs once more for a subshell in a pipeline", "exec 2>&1\nset -E\ntrap 'echo ERR' ERR\n(false) | cat\necho end"),
     ("args: a tilde in an argument under POSIXLY_CORRECT", "p() { printf '<%s>' \"$@\"; echo; }; HOME=/h; POSIXLY_CORRECT=1; p a=~")]
 
 def partialCases : List (String × String) :=
@@ -1287,14 +1286,23 @@ def ownLineCases : List (String × String) :=
     ("set -e lines: ERR set -e f() { false; echo in; }; f | cat", "exec 2>&1\nset -E\ntrap 'echo ERR' ERR\nset -e\nf() { false; echo in; }; f | cat\necho go\necho end"),
     ("set -e lines: ERR { false; echo in; } | cat", "exec 2>&1\nset -E\ntrap 'echo ERR' ERR\n{ false; echo in; } | cat\necho go\necho end"),
     ("set -e lines: ERR set -e { false; echo in; } | cat", "exec 2>&1\nset -E\ntrap 'echo ERR' ERR\nset -e\n{ false; echo in; } | cat\necho go\necho end"),
+    ("set -e lines: ERR (false) | cat", "exec 2>&1\nset -E\ntrap 'echo ERR' ERR\n(false) | cat\necho go\necho end"),
+    ("set -e lines: ERR set -e (false) | cat", "exec 2>&1\nset -E\ntrap 'echo ERR' ERR\nset -e\n(false) | cat\necho go\necho end"),
     ("set -e lines: ERR [[ a == b ]] | cat", "exec 2>&1\nset -E\ntrap 'echo ERR' ERR\n[[ a == b ]] | cat\necho go\necho end"),
     ("set -e lines: ERR set -e [[ a == b ]] | cat", "exec 2>&1\nset -E\ntrap 'echo ERR' ERR\nset -e\n[[ a == b ]] | cat\necho go\necho end"),
+    ("set -e lines: ERR f() { return 3; }; f | cat", "exec 2>&1\nset -E\ntrap 'echo ERR' ERR\nf() { return 3; }; f | cat\necho go\necho end"),
+    ("set -e lines: ERR set -e f() { return 3; }; f | cat", "exec 2>&1\nset -E\ntrap 'echo ERR' ERR\nset -e\nf() { return 3; }; f | cat\necho go\necho end"),
+    ("set -e lines: ERR eval false | cat", "exec 2>&1\nset -E\ntrap 'echo ERR' ERR\neval false | cat\necho go\necho end"),
+    ("set -e lines: ERR set -e eval false | cat", "exec 2>&1\nset -E\ntrap 'echo ERR' ERR\nset -e\neval false | cat\necho go\necho end"),
     ("set -e lines: ERR . ./lib | cat", "exec 2>&1\nset -E\ntrap 'echo ERR' ERR\neval 'echo l1\nfalse\necho l2' | cat\necho go\necho end"),
     ("set -e lines: ERR set -e . ./lib | cat", "exec 2>&1\nset -E\ntrap 'echo ERR' ERR\nset -e\neval 'echo l1\nfalse\necho l2' | cat\necho go\necho end"),
     ("set -e lines: ERR ((0)) | cat", "exec 2>&1\nset -E\ntrap 'echo ERR' ERR\n((0)) | cat\necho go\necho end"),
     ("set -e lines: ERR set -e ((0)) | cat", "exec 2>&1\nset -E\ntrap 'echo ERR' ERR\nset -e\n((0)) | cat\necho go\necho end"),
     ("set -e lines: ERR false | false", "exec 2>&1\nset -E\ntrap 'echo ERR' ERR\nfalse | false\necho go\necho end"),
-    ("set -e lines: ERR set -e false | false", "exec 2>&1\nset -E\ntrap 'echo ERR' ERR\nset -e\nfalse | false\necho go\necho end") ]
+    ("set -e lines: ERR set -e false | false", "exec 2>&1\nset -E\ntrap 'echo ERR' ERR\nset -e\nfalse | false\necho go\necho end"),
+    ("set -e lines: ERR (false; echo q) | cat", "exec 2>&1\nset -E\ntrap 'echo ERR' ERR\n(false; echo q) | cat\necho go\necho end"),
+    ("set -e lines: ERR set -e (false; echo q) | cat", "exec 2>&1\nset -E\ntrap 'echo ERR' ERR\nset -e\n(false; echo q) | cat\necho go\necho end"),
+    ("set -e lines: a cleanup in an ERR trap runs once", "set -E\ntrap 'echo x >> ran' ERR\n(false) | cat\nf() { return 3; }\nf | cat\neval false | cat\nf\nwc -l < ran") ]
 
 def allCases : List (String × String) := ownLineCases ++ argCases ++ partialCases ++ listingCases ++ cases ++ jobCases ++ loopCases ++ arithCases ++ hashCases ++ killCases ++ appendCases ++ exitTrapCases ++ arithErrorCases ++ modeCases ++ timeCases ++ processCases ++ quitCases ++ nameCases ++ printfCases ++ quoteCases ++ allexportCases ++ subscriptCases ++ keptCases ++ smallCases ++ readSignalCases ++ errexitCases ++ failedWriteCases ++ orderCases ++ noclobberCases ++ ambiguousCases ++ umaskCases ++ wordCases ++ procSubCases.map (fun (name, script) => (name, eachMode script)) ++ operatorCases ++ wholeTextCases ++ aliasCases ++ placeCases ++ refusedCases ++ scriptCases ++ restCases ++ formCases
 

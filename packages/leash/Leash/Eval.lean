@@ -5241,10 +5241,11 @@ def trapLine (sig act : String) : String :=
   s!"trap -- '{q}' {if (signalOf sig).isSome then "SIG" ++ sig else sig}"
 
 def leafPost (run : ReplState → SCmd → IO (ReplState × EvalResult)) (supp : Bool) (codes : List Int)
-    (r : ReplState × EvalResult) : IO (ReplState × EvalResult) := do
+    (r : ReplState × EvalResult) (left : Nat := 0) : IO (ReplState × EvalResult) := do
   let (s0, res) := r
   let s := { s0 with x.pipeStatus := if codes.isEmpty then [res.exitCode] else codes }
   if supp || res.exitCode == 0 || res.shouldExit || res.flow != .none then return (s, res)
+  if left != 0 && s.x.stageFuel == left then return (s, res)
   match getTrap s "ERR" with
   | none => pure (s, res)
   | some tc =>
@@ -6935,7 +6936,7 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
             | [single] => evalSCmdFuel f s single stdinOpt (suppressErrexit || neg)
             | stages =>
               let s ← settleJobs s
-              let (s', res) ← runPipeline (fun st c => evalSCmdFuel f st c stdinOpt (suppressErrexit || neg || quietStage st c)) s stages
+              let (s', res) ← runPipeline (fun st c => evalSCmdFuel f { st with x.stageFuel := if c matches .at _ _ _ then f - 2 else f - 1 } c stdinOpt (suppressErrexit || neg || quietStage st c)) s stages
               pure (setLastExit (← settleJobs s') res.exitCode, res)
           let (s'', r2) ←
             if cmds.length ≥ 2 then leafPost (fun st c => evalSCmdFuel f st c none true) (suppressErrexit || neg) rawRes.codes (s', rawRes)
@@ -7058,11 +7059,11 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
             finally
               redirRestore saved
               closeProcSubs psRef
-          leafPost (fun st c => evalSCmdFuel f st c none true) suppressErrexit [] r
+          leafPost (fun st c => evalSCmdFuel f st c none true) suppressErrexit [] r f
         | .subshell body =>
           if jobControl s then
             let (s', res) ← runPipeline (fun st c => evalSCmdFuel f st c stdinOpt suppressErrexit) (← settleJobs s) [cmd]
-            return ← emitRes (← leafPost (fun st c => evalSCmdFuel f st c none true) suppressErrexit [] (setLastExit (← settleJobs s') res.exitCode, res))
+            return ← emitRes (← leafPost (fun st c => evalSCmdFuel f st c none true) suppressErrexit [] (setLastExit (← settleJobs s') res.exitCode, res) f)
           let sub : ReplState := {
             detachJobs (freshLocals (subTraps s)) true with
             x.place.depth := s.x.place.depth + (if s.x.place.on && s.x.direct != 2 then 1 else 0)
@@ -7076,7 +7077,7 @@ def evalSCmdFuel (fuel : Nat) (s : ReplState) (cmd : SCmd) (stdinOpt : Option St
             if skipsExitTrap s done then pure done
             else runExitTrap (fun st c => evalSCmdFuel f st c none true) done
           let _ ← syncSignals subFinal s
-          leafPost (fun st c => evalSCmdFuel f st c none true) suppressErrexit [] (finishSubshell (adoptStatuses s subFinal) subFinal resFinal)
+          leafPost (fun st c => evalSCmdFuel f st c none true) suppressErrexit [] (finishSubshell (adoptStatuses s subFinal) subFinal resFinal) f
         | .group body =>
           pure (errexitEnds suppressErrexit body (← evalSCmdFuel f s body stdinOpt suppressErrexit))
         | .redir inner rs =>
