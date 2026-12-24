@@ -89,47 +89,39 @@ structure Apart where
   private mk ::
   args : List String
 
-def fileStat (page : USize) (fd : UInt32) : IO Bool := do
-  if (← Posix.syscall6 5 fd.toUSize page 0 0 0 0) != 0 then return false
-  (List.range' 128 16).anyM fun c => return (← Posix.memrchr (page + 25) c.toUInt32 1) != 0
+def fileStat (at_ : USize) (fd : UInt32) : IO Bool := do
+  if (← Posix.syscall6 5 fd.toUSize at_ 0 0 0 0) != 0 then return false
+  (List.range' 128 16).anyM fun c => return (← Posix.memrchr (at_ + 25) c.toUInt32 1) != 0
 
-def identity (page : USize) (fd : UInt32) : IO (Option (Array Nat)) := do
-  if !(← fileStat page fd) then return none
-  let mut bytes := Array.replicate 16 0
-  let mut left := 16
+def sameByte (a b : USize) : IO Bool := do
   for c in [0:256] do
-    if left == 0 then break
-    let mut before := 16
-    for _ in [0:16] do
-      if before == 0 then break
-      let found ← Posix.memrchr page c.toUInt32 before.toUSize
-      if found == 0 then break
-      before := (found - page).toNat
-      bytes := bytes.set! before c
-      left := left - 1
-  return some bytes
+    if (← Posix.memrchr a c.toUInt32 1) != 0 then return (← Posix.memrchr b c.toUInt32 1) != 0
+  return true
 
-def isFile (page : USize) (written : Array Nat) (fd : UInt32) : IO Bool := do
-  if !(← fileStat page fd) then return false
-  (List.range 16).allM fun i => return (← Posix.memrchr (page + i.toUSize) (written[i]!).toUInt32 1) != 0
+def isFile (written : USize) (fd : UInt32) : IO Bool := do
+  if !(← fileStat (written + 256) fd) then return false
+  ([8, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3, 4, 5, 6, 7] : List USize).allM fun i => sameByte (written + i) (written + 256 + i)
 
 def regular (path : String) : IO Bool := do
   try return (← System.FilePath.metadata path).type matches .file catch _ => return false
 
 def apart (args : List String) (at_ : String → IO (Except String String) := fun a => pure (.ok a)) :
-    IO { checked : Option Apart // ∀ a, checked = some a → a.args = args } := withPage fun page => do
-  for out in [1, 2] do
-    let some written ← identity page out | continue
-    if ← isFile page written 0 then return ⟨none, nofun⟩
-    for name in args do
-      let .ok path ← at_ name | continue
-      if ← regular path then
-        try
-          let fd ← openHigh path .read
-          try if ← isFile page written fd then return ⟨none, nofun⟩
-          finally closeFd fd
-        catch _ => pure ()
-  return ⟨some ⟨args⟩, fun _ same => Option.some.inj same ▸ rfl⟩
+    IO { checked : Option Apart // ∀ a, checked = some a → a.args = args } := do
+  let outs ← [1, 2].filterM fun out => return (← Posix.lseek out 0 1) != 0xFFFFFFFFFFFFFFFF
+  if outs.isEmpty then return ⟨some ⟨args⟩, fun _ same => Option.some.inj same ▸ rfl⟩
+  withPage fun page => do
+    for out in outs do
+      if !(← fileStat page out) then continue
+      if ← isFile page 0 then return ⟨none, nofun⟩
+      for name in args do
+        let .ok path ← at_ name | continue
+        if ← regular path then
+          try
+            let fd ← openHigh path .read
+            try if ← isFile page fd then return ⟨none, nofun⟩
+            finally closeFd fd
+          catch _ => pure ()
+    return ⟨some ⟨args⟩, fun _ same => Option.some.inj same ▸ rfl⟩
 
 def program (env : Env) (cmd found : String) (args : List String) : IO { path : Option String // path ≠ none → Allowed env cmd args } := do
   match known : rules.lookup cmd, env.lookup "LEASH_PROVEN" with
