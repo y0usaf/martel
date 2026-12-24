@@ -30,22 +30,6 @@ def emitCstrEqPrefix (entry : VReg) (key : VReg) (klen : VReg) : BldM VReg := do
   label lbl_done
   pure out
 
-def emitFreeSpawnBufs (rt : RtIds) (argv_ptr : VReg) (envp : VReg) (from_ : VReg) (to_ : VReg) : BldM Unit := do
-  let i ← allocI64
-  mov i from_
-  let lbl_loop ← freshLbl
-  let lbl_done ← freshLbl
-  label lbl_loop
-  brCmp .uge i to_ lbl_done
-  let kv ← loadIdx .i64 envp i 8 0
-  callVoid rt.free #[kv]
-  let i1 ← ibinImm .add i 1
-  mov i i1
-  jmp lbl_loop
-  label lbl_done
-  callVoid rt.free #[envp]
-  callVoid rt.free #[argv_ptr]
-
 def emitSetSig (act : VReg) (sig : Int) (handler : Int) : BldM Unit := do
   let h ← cI64 handler
   let z ← cI64 0
@@ -214,104 +198,118 @@ def buildProcessSpawn (rt : RtIds) (ro : RodataPool) : IrFunc × RodataPool :=
       label lbl_bc_skip
       let max_env ← ibin .add base_cnt env_ov_n
       let max_env1 ← ibinImm .add max_env 1
-      let env_bytes ← ibinImm .shl max_env1 3
-      let child_envp ← call rt.alloc #[env_bytes]
-      let out_ei ← cI64 0
-      let bi ← cI64 0
-      let lbl_ebl ← freshLbl
-      let lbl_ebd ← freshLbl
-      label lbl_ebl
-      brCmp .uge bi base_cnt lbl_ebd
-      let bent ← loadIdx .i64 base_envp bi 8 0
-      let overridden ← cI64 0
-      let oi ← cI64 0
-      let lbl_ovl ← freshLbl
-      let lbl_ovd ← freshLbl
-      label lbl_ovl
-      brCmp .uge oi env_ov_n lbl_ovd
-      let pair ← loadIdx .i64 env_arr oi 8 24
-      let kstr ← load .i64 pair 8
-      let kmsz ← load .i64 kstr 8
-      let klen ← ibinImm .sub kmsz 1
-      let kptr ← ibinImm .add kstr 32
-      let m ← emitCstrEqPrefix bent kptr klen
-      let lbl_nom ← freshLbl
-      brCmpImm .eq m 0 lbl_nom
-      let c1m ← cI64 1
-      mov overridden c1m
-      jmp lbl_ovd
-      label lbl_nom
-      let oi1 ← ibinImm .add oi 1
-      mov oi oi1
-      jmp lbl_ovl
-      label lbl_ovd
-      let lbl_skip_be ← freshLbl
-      brCmpImm .ne overridden 0 lbl_skip_be
-      storeIdx .i64 child_envp out_ei 8 0 bent
-      let oei1 ← ibinImm .add out_ei 1
-      mov out_ei oei1
-      label lbl_skip_be
-      let bi1 ← ibinImm .add bi 1
-      mov bi bi1
-      jmp lbl_ebl
-      label lbl_ebd
-      let ov_start ← allocI64
-      mov ov_start out_ei
-      let oi2 ← cI64 0
-      let lbl_addl ← freshLbl
-      let lbl_addd ← freshLbl
-      label lbl_addl
-      brCmp .uge oi2 env_ov_n lbl_addd
-      let pair ← loadIdx .i64 env_arr oi2 8 24
+      let ptr_bytes ← ibinImm .shl max_env1 3
+      let env_bytes ← allocI64
+      mov env_bytes ptr_bytes
+      let si ← cI64 0
+      let lbl_size ← freshLbl
+      let lbl_sized ← freshLbl
+      label lbl_size
+      brCmp .uge si env_ov_n lbl_sized
+      let pair ← loadIdx .i64 env_arr si 8 24
       let kstr ← load .i64 pair 8
       let vopt ← load .i64 pair 16
-      let lbl_skip_add ← freshLbl
-      brTestImm vopt 1 false lbl_skip_add
-      let vstr ← load .i64 vopt 8
       let kmsz ← load .i64 kstr 8
-      let klen ← ibinImm .sub kmsz 1
+      let with_key ← ibin .add env_bytes kmsz
+      mov env_bytes with_key
+      let si1 ← ibinImm .add si 1
+      mov si si1
+      brTestImm vopt 1 false lbl_size
+      let vstr ← load .i64 vopt 8
       let vmsz ← load .i64 vstr 8
-      let vlen ← ibinImm .sub vmsz 1
-      let kv_len0 ← ibin .add klen vlen
-      let kv_len ← ibinImm .add kv_len0 2
-      let kv_buf ← call rt.alloc #[kv_len]
+      let with_val ← ibin .add env_bytes vmsz
+      mov env_bytes with_val
+      jmp lbl_size
+      label lbl_sized
+      let child_envp ← call rt.alloc #[env_bytes]
+      let text ← ibin .add child_envp ptr_bytes
+      let bi ← cI64 0
+      let lbl_base ← freshLbl
+      let lbl_based ← freshLbl
+      label lbl_base
+      brCmp .uge bi base_cnt lbl_based
+      let bent ← loadIdx .i64 base_envp bi 8 0
+      storeIdx .i64 child_envp bi 8 0 bent
+      let bi1 ← ibinImm .add bi 1
+      mov bi bi1
+      jmp lbl_base
+      label lbl_based
+      storeIdx .i64 child_envp base_cnt 8 0 z
+      let oi ← cI64 0
+      let lbl_item ← freshLbl
+      let lbl_items ← freshLbl
+      let lbl_next ← freshLbl
+      label lbl_item
+      brCmp .uge oi env_ov_n lbl_items
+      let pair ← loadIdx .i64 env_arr oi 8 24
+      let oi1 ← ibinImm .add oi 1
+      mov oi oi1
+      let kstr ← load .i64 pair 8
+      let vopt ← load .i64 pair 16
       let kp ← ibinImm .add kstr 32
+      let klen ← cI64 0
+      let lbl_key ← freshLbl
+      let lbl_keyd ← freshLbl
+      label lbl_key
+      let kc ← loadIdx .u8 kp klen 1 0
+      brCmpImm .eq kc 0 lbl_keyd
+      brCmpImm .eq kc 61 lbl_item
+      storeIdx .u8 text klen 1 0 kc
+      let klen1 ← ibinImm .add klen 1
+      mov klen klen1
+      jmp lbl_key
+      label lbl_keyd
+      brCmpImm .eq klen 0 lbl_item
+      let entry ← cI64 0
+      brTestImm vopt 1 false lbl_next
+      mov entry text
+      let vstr ← load .i64 vopt 8
       let vp ← ibinImm .add vstr 32
-      let ki ← cI64 0
-      let lbl_kc ← freshLbl
-      let lbl_kcd ← freshLbl
-      label lbl_kc
-      brCmp .uge ki klen lbl_kcd
-      let bch ← loadIdx .u8 kp ki 1 0
-      storeIdx .u8 kv_buf ki 1 0 bch
-      let ki1 ← ibinImm .add ki 1
-      mov ki ki1
-      jmp lbl_kc
-      label lbl_kcd
       let c61 ← cI64 61
-      storeIdx .u8 kv_buf klen 1 0 c61
-      let dst_v ← lea kv_buf klen 1 1
+      storeIdx .u8 text klen 1 0 c61
+      let dst ← lea text klen 1 1
       let vi ← cI64 0
-      let lbl_vc ← freshLbl
-      let lbl_vcd ← freshLbl
-      label lbl_vc
-      brCmp .uge vi vlen lbl_vcd
-      let vch ← loadIdx .u8 vp vi 1 0
-      storeIdx .u8 dst_v vi 1 0 vch
+      let lbl_val ← freshLbl
+      label lbl_val
+      let vc ← loadIdx .u8 vp vi 1 0
+      storeIdx .u8 dst vi 1 0 vc
       let vi1 ← ibinImm .add vi 1
       mov vi vi1
-      jmp lbl_vc
-      label lbl_vcd
-      storeIdx .u8 dst_v vlen 1 0 z
-      storeIdx .i64 child_envp out_ei 8 0 kv_buf
-      let oei2 ← ibinImm .add out_ei 1
-      mov out_ei oei2
-      label lbl_skip_add
-      let oi2n ← ibinImm .add oi2 1
-      mov oi2 oi2n
-      jmp lbl_addl
-      label lbl_addd
-      storeIdx .i64 child_envp out_ei 8 0 z
+      brCmpImm .ne vc 0 lbl_val
+      let text1 ← ibin .add dst vi
+      mov text text1
+      label lbl_next
+      let from_ ← cI64 0
+      let to_ ← cI64 0
+      let lbl_walk ← freshLbl
+      let lbl_keep ← freshLbl
+      let lbl_end ← freshLbl
+      let lbl_term ← freshLbl
+      label lbl_walk
+      let ent ← loadIdx .i64 child_envp from_ 8 0
+      brCmpImm .eq ent 0 lbl_end
+      let from1 ← ibinImm .add from_ 1
+      mov from_ from1
+      let same ← emitCstrEqPrefix ent kp klen
+      brCmpImm .eq same 0 lbl_keep
+      brTestImm vopt 1 false lbl_walk
+      brCmpImm .eq entry 0 lbl_keep
+      mov ent entry
+      mov entry z
+      label lbl_keep
+      storeIdx .i64 child_envp to_ 8 0 ent
+      let to1 ← ibinImm .add to_ 1
+      mov to_ to1
+      jmp lbl_walk
+      label lbl_end
+      brCmpImm .eq entry 0 lbl_term
+      storeIdx .i64 child_envp to_ 8 0 entry
+      let to2 ← ibinImm .add to_ 1
+      mov to_ to2
+      label lbl_term
+      storeIdx .i64 child_envp to_ 8 0 z
+      jmp lbl_item
+      label lbl_items
       let pipes_off ← allocStack 32
       let in_p ← stackAddr pipes_off
       let out_p ← stackAddr (pipes_off + 8)
@@ -342,7 +340,8 @@ def buildProcessSpawn (rt : RtIds) (ro : RodataPool) : IrFunc × RodataPool :=
       let lbl_child ← freshLbl
       let lbl_fork_err ← freshLbl
       brCmpImm .eq pid 0 lbl_child
-      emitFreeSpawnBufs rt argv_ptr child_envp ov_start out_ei
+      callVoid rt.free #[child_envp]
+      callVoid rt.free #[argv_ptr]
       brCmpImm .lt pid 0 lbl_fork_err
       let ep_r ← load .u32 exec_p 0
       let ep_w ← load .u32 exec_p 4

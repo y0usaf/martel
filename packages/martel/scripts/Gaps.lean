@@ -743,7 +743,6 @@ unproven Martel.LeanIr.emitFastRuntime
 unproven Martel.LeanIr.emitFixPtr
 unproven Martel.LeanIr.emitFixSlots
 unproven Martel.LeanIr.emitFreePop
-unproven Martel.LeanIr.emitFreeSpawnBufs
 unproven Martel.LeanIr.emitFreeUnshared
 unproven Martel.LeanIr.emitIntAddCore
 unproven Martel.LeanIr.emitIntIsNeg
