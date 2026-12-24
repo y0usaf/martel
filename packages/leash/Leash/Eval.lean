@@ -515,6 +515,7 @@ def evalGrep (s : ReplState) (ci lineNum countOnly : Bool) (pat : String) (path 
     (stdinOpt : Option String) : IO (ReplState × EvalResult) := do
   match path, stdinOpt with
   | none, some data =>
+    if (← Proven.apart []).val.isNone then return (s, errRes "grep: (standard input): input file is also the output" 2)
     let (lines, cnt) := grepContent ci lineNum countOnly pat "" data
     if countOnly then
       return (s, { ok := cnt > 0, exitCode := if cnt > 0 then 0 else 1, stdout := s!"{cnt}\n", stderr := "" })
@@ -531,7 +532,7 @@ def evalGrep (s : ReplState) (ci lineNum countOnly : Bool) (pat : String) (path 
         return (s, errRes s!"grep: {raw}: No such file or directory")
       let isD ← fp.isDir
       if !isD then
-        if (← Proven.apart [full]).val.isNone then return (s, errRes s!"grep: {raw}: input file is also the output" 2)
+        if (← Proven.apart [full] (checkStdin := false)).val.isNone then return (s, errRes s!"grep: {raw}: can't be read, or is also the output" 2)
         let (lines, cnt) ← grepFile ci lineNum countOnly pat "" full
         if countOnly then
           return (s, { ok := cnt > 0, exitCode := if cnt > 0 then 0 else 1, stdout := s!"{cnt}\n", stderr := "" })
@@ -543,7 +544,7 @@ def evalGrep (s : ReplState) (ci lineNum countOnly : Bool) (pat : String) (path 
         let mut outLines : List String := []
         let mut totalMatches : Nat := 0
         for f in sortStrings files do
-          if (← Proven.apart [f]).val.isNone then continue
+          if (← Proven.apart [f] (checkStdin := false)).val.isNone then continue
           let disp := relPath full f
           let (lines, cnt) ← grepFile ci lineNum countOnly pat disp f
           totalMatches := totalMatches + cnt
