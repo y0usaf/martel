@@ -5276,25 +5276,29 @@ def runTrapCmd (run : ReplState → SCmd → IO (ReplState × EvalResult)) (sig 
 def readStdinText : IO String := do
   pure (decode (← readAll 0))
 
-def fastFilesOk (s : ReplState) (args : List String) : IO Bool := do
+def fastFilesOk (s : ReplState) (args : List String) : IO (Option Bool) := do
   let mut seen := false
+  let mut failing := false
   for a in args do
-    if a == "-" then return false
-    if a.startsWith "-" then continue
+    if a == "-" then return none
+    if a.startsWith "-" then
+      failing := failing || a == "--"
+      continue
     match ← resolveSandboxPath s a with
-    | .error _ => pure ()
+    | .error _ => failing := true
     | .ok full =>
       let fp := System.FilePath.mk full
       if ← fp.pathExists then
         let md ← fp.metadata
         match md.type with
         | .file =>
-          if md.byteSize > 1048576 then return false
-          let bytes ← try IO.FS.readBinFile fp catch _ => return false
-          if (String.fromUTF8? bytes).isNone || bytes.foldl (fun found x => found || x == 0) false then return false
+          if md.byteSize > 1048576 then return none
+          let bytes ← try IO.FS.readBinFile fp catch _ => return none
+          if (String.fromUTF8? bytes).isNone || bytes.foldl (fun found x => found || x == 0) false then return none
           seen := true
-        | _ => return false
-  pure seen
+        | _ => return none
+      else failing := true
+  pure (if seen then some failing else none)
 where
   opening (path : String) (n : Nat) : IO ByteArray := do
     try (← IO.FS.Handle.mk path .read).read (USize.ofNat n) catch _ => pure (encode "\x7fELF")
@@ -6617,21 +6621,23 @@ def evalArgvFuel (fuel : Nat) (s : ReplState) (cmdEnv : List (String × String))
         | "patch", _ => pure (s, errRes "patch: usage: patch <path> <old> <new>")
         | "cat", cargs =>
           if !s.interactiveTty then
-            match ← (do if (← fastFilesOk s cargs) && (← fastFilesOk.own cmdEnv cmd) then (← Proven.apart cargs (resolveSandboxPath s)).val.bindM (evalCatFast s) else pure none) with
+            let shut := !(← isOpen 1)
+            let found ← fastFilesOk s cargs
+            match ← (do if found.isSome && (← fastFilesOk.own cmdEnv cmd) then (← Proven.apart cargs (resolveSandboxPath s) (found == some true || shut)).val.bindM (evalCatFast s) else pure none) with
             | some res => pure (s, res)
             | none => evalExternalState s cmdEnv cmd cargs stdinOpt
           else
             evalExternalState s cmdEnv cmd cargs stdinOpt
         | "tail", targs =>
           if !s.interactiveTty then
-            match ← (do if (← fastFilesOk s targs) && (← fastFilesOk.own cmdEnv cmd) then (← Proven.apart targs (resolveSandboxPath s)).val.bindM (evalTailFast s) else pure none) with
+            match ← (do if (← fastFilesOk s targs).isSome && (← fastFilesOk.own cmdEnv cmd) then (← Proven.apart targs (resolveSandboxPath s)).val.bindM (evalTailFast s) else pure none) with
             | some res => pure (s, res)
             | none => evalExternalState s cmdEnv cmd targs stdinOpt
           else
             evalExternalState s cmdEnv cmd targs stdinOpt
         | "wc", wargs =>
           if !s.interactiveTty then
-            match ← (do if (← fastFilesOk s wargs) && (← fastFilesOk.own cmdEnv cmd) then (← Proven.apart wargs (resolveSandboxPath s)).val.bindM (evalWcFast s) else pure none) with
+            match ← (do if (← fastFilesOk s wargs).isSome && (← fastFilesOk.own cmdEnv cmd) then (← Proven.apart wargs (resolveSandboxPath s)).val.bindM (evalWcFast s) else pure none) with
             | some res => pure (s, res)
             | none => evalExternalState s cmdEnv cmd wargs stdinOpt
           else
@@ -6682,7 +6688,7 @@ def evalArgvFuel (fuel : Nat) (s : ReplState) (cmdEnv : List (String × String))
             | [pat, path] => evalGrep s ci ln co pat (some path) none
             | _ => pure (s, errRes "grep: sandbox mode usage: grep [-i|-n|-c] <pat> [path]")
           else if !s.interactiveTty then
-            match ← (do if (← fastFilesOk s gargs) && (← fastFilesOk.own cmdEnv cmd) then (← Proven.apart gargs (resolveSandboxPath s)).val.bindM (evalGrepFast s) else pure none) with
+            match ← (do if (← fastFilesOk s gargs).isSome && (← fastFilesOk.own cmdEnv cmd) then (← Proven.apart gargs (resolveSandboxPath s)).val.bindM (evalGrepFast s) else pure none) with
             | some res => pure (s, res)
             | none =>
               let (s', res) ← evalExternalState s cmdEnv cmd gargs stdinOpt
