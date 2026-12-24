@@ -30,7 +30,7 @@ def allowedTracked (p : String) : Bool :=
   (b.endsWith ".lean" && b != ".lean") || allowedNames.contains b
 
 def pkgSpecs : List (String × List String) :=
-  [ ("martel", ["Martel", "MartelKernel", "MartelExport", "Lean", "Std", "Init", "Lake"])
+  [ ("martel", ["Martel", "MartelKernel", "MartelExport", "MartelDigest", "MartelPins", "Lean", "Std", "Init", "Lake"])
   , ("leash", ["Leash", "Std", "Init", "Lake"])
   , ("cleanker", ["Cleanker", "Std", "Init", "Lake"])
   , ("lean-grep", ["LeanGrep", "Std", "Init", "Lake"])
@@ -194,6 +194,10 @@ world
     let s := String.fromUTF8! (ByteArray.mk (d.data.map (fun c => if c < 128 then c else 63)))
     chk r (LeanOS.MkImage.isElf d && !contains s "ld-linux" && !contains s "libc.so")
       s!"{p}: static ELF64, {d.size} bytes, no interp/libc"
+  let trust ← run "lean" #["--run", "packages/martel/scripts/TrustTest.lean", "packages/martel/.lake/build/bin/martel"]
+  unless trust.code == 0 do
+    say r s!"{trust.out}{trust.err}"
+  chk r (trust.code == 0) s!"martel cache, toolchain and output tests (rc={trust.code})"
   let h ← run "build/bin/lean-x86-hello" #[]
   chk r (h.code == 0 && h.out.trimAscii.toString == "LEANOS_X86_ELF_VERIFIED: 0_C 0_GCC 0_LIBC") s!"lean-x86-hello rc={h.code} out={h.out.trimAscii}"
   let a ← run "build/bin/lean-x86-arith" #[]

@@ -1,4 +1,5 @@
 import Martel.Compat
+import MartelDigest
 
 namespace Martel.BuildCache
 
@@ -212,22 +213,31 @@ def lirCachePath (cacheDir targetName : String) : String :=
 def binCachePath (cacheDir targetName : String) : String :=
   s!"{cacheDir}/bin/{targetName}.hash"
 
-def readCacheHash (path : String) : IO (Option String) := do
+def fileExistsNonEmpty (path : String) : IO (Option String) := do
   try
-    let s ← IO.FS.readFile path
-    return some s.trimAscii.toString
+    let md ← (System.FilePath.mk path).metadata
+    if md.type == .file && md.byteSize > 0 then return some (← MartelDigest.ofFile path)
+    return none
   catch _ =>
     return none
 
-def writeCacheHash (path hash : String) : IO Unit := do
-  ensureParentDir path
-  IO.FS.writeFile path (hash ++ "\n")
-
-def fileExistsNonEmpty (path : String) : IO Bool := do
+def readCacheHash (record key file : String) : IO (Option String) := do
   try
-    let md ← (System.FilePath.mk path).metadata
-    return md.type == .file && md.byteSize > 0
+    match (← IO.FS.readFile record).trimAscii.toString.splitOn "\n" with
+    | [savedKey, savedDigest] =>
+      if savedKey != key then return none
+      match ← fileExistsNonEmpty file with
+      | some d => return if d == savedDigest then some d else none
+      | none => return none
+    | _ => return none
   catch _ =>
-    return false
+    return none
+
+def writeCacheHash (record key file : String) : IO String := do
+  let some d ← fileExistsNonEmpty file
+    | throw (IO.userError s!"{file} is missing or empty after it was built")
+  ensureParentDir record
+  IO.FS.writeFile record (key ++ "\n" ++ d ++ "\n")
+  return d
 
 end Martel.BuildCache
