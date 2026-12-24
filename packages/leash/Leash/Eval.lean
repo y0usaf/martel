@@ -531,7 +531,7 @@ def evalGrep (s : ReplState) (ci lineNum countOnly : Bool) (pat : String) (path 
         return (s, errRes s!"grep: {raw}: No such file or directory")
       let isD ← fp.isDir
       if !isD then
-        if (← Proven.apart [full]).isNone then return (s, errRes s!"grep: {raw}: input file is also the output" 2)
+        if (← Proven.apart [full]).val.isNone then return (s, errRes s!"grep: {raw}: input file is also the output" 2)
         let (lines, cnt) ← grepFile ci lineNum countOnly pat "" full
         if countOnly then
           return (s, { ok := cnt > 0, exitCode := if cnt > 0 then 0 else 1, stdout := s!"{cnt}\n", stderr := "" })
@@ -543,7 +543,7 @@ def evalGrep (s : ReplState) (ci lineNum countOnly : Bool) (pat : String) (path 
         let mut outLines : List String := []
         let mut totalMatches : Nat := 0
         for f in sortStrings files do
-          if (← Proven.apart [f]).isNone then continue
+          if (← Proven.apart [f]).val.isNone then continue
           let disp := relPath full f
           let (lines, cnt) ← grepFile ci lineNum countOnly pat disp f
           totalMatches := totalMatches + cnt
@@ -6617,21 +6617,21 @@ def evalArgvFuel (fuel : Nat) (s : ReplState) (cmdEnv : List (String × String))
         | "patch", _ => pure (s, errRes "patch: usage: patch <path> <old> <new>")
         | "cat", cargs =>
           if !s.interactiveTty then
-            match ← (do if (← fastFilesOk s cargs) && (← fastFilesOk.own cmdEnv cmd) then (← Proven.apart cargs (resolveSandboxPath s)).bindM (evalCatFast s) else pure none) with
+            match ← (do if (← fastFilesOk s cargs) && (← fastFilesOk.own cmdEnv cmd) then (← Proven.apart cargs (resolveSandboxPath s)).val.bindM (evalCatFast s) else pure none) with
             | some res => pure (s, res)
             | none => evalExternalState s cmdEnv cmd cargs stdinOpt
           else
             evalExternalState s cmdEnv cmd cargs stdinOpt
         | "tail", targs =>
           if !s.interactiveTty then
-            match ← (do if (← fastFilesOk s targs) && (← fastFilesOk.own cmdEnv cmd) then (← Proven.apart targs (resolveSandboxPath s)).bindM (evalTailFast s) else pure none) with
+            match ← (do if (← fastFilesOk s targs) && (← fastFilesOk.own cmdEnv cmd) then (← Proven.apart targs (resolveSandboxPath s)).val.bindM (evalTailFast s) else pure none) with
             | some res => pure (s, res)
             | none => evalExternalState s cmdEnv cmd targs stdinOpt
           else
             evalExternalState s cmdEnv cmd targs stdinOpt
         | "wc", wargs =>
           if !s.interactiveTty then
-            match ← (do if (← fastFilesOk s wargs) && (← fastFilesOk.own cmdEnv cmd) then (← Proven.apart wargs (resolveSandboxPath s)).bindM (evalWcFast s) else pure none) with
+            match ← (do if (← fastFilesOk s wargs) && (← fastFilesOk.own cmdEnv cmd) then (← Proven.apart wargs (resolveSandboxPath s)).val.bindM (evalWcFast s) else pure none) with
             | some res => pure (s, res)
             | none => evalExternalState s cmdEnv cmd wargs stdinOpt
           else
@@ -6682,7 +6682,7 @@ def evalArgvFuel (fuel : Nat) (s : ReplState) (cmdEnv : List (String × String))
             | [pat, path] => evalGrep s ci ln co pat (some path) none
             | _ => pure (s, errRes "grep: sandbox mode usage: grep [-i|-n|-c] <pat> [path]")
           else if !s.interactiveTty then
-            match ← (do if (← fastFilesOk s gargs) && (← fastFilesOk.own cmdEnv cmd) then (← Proven.apart gargs (resolveSandboxPath s)).bindM (evalGrepFast s) else pure none) with
+            match ← (do if (← fastFilesOk s gargs) && (← fastFilesOk.own cmdEnv cmd) then (← Proven.apart gargs (resolveSandboxPath s)).val.bindM (evalGrepFast s) else pure none) with
             | some res => pure (s, res)
             | none =>
               let (s', res) ← evalExternalState s cmdEnv cmd gargs stdinOpt
