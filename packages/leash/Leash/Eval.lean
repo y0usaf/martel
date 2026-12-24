@@ -511,19 +511,21 @@ def grepFile (ci lineNum countOnly : Bool) (pat displayPath fullPath : String) :
     catch _ => return ([], 0)
   pure (grepContent ci lineNum countOnly pat displayPath content)
 
-def evalGrep (s : ReplState) (ci lineNum countOnly : Bool) (pat : String) (path : Option String)
-    (stdinOpt : Option String) : IO (ReplState × EvalResult) := do
-  match path, stdinOpt with
-  | none, some data =>
-    if (← Proven.apart []).val.isNone then return (s, errRes "grep: (standard input): input file is also the output" 2)
-    let (lines, cnt) := grepContent ci lineNum countOnly pat "" data
+def readStdinText : IO String := do
+  pure (decode (← readAll 0))
+
+def evalGrep (s : ReplState) (ci lineNum countOnly : Bool) (pat : String) (path : Option String) :
+    IO (ReplState × EvalResult) := do
+  match path with
+  | none =>
+    if !countOnly && (← Proven.apart []).val.isNone then return (s, errRes "grep: (standard input): input file is also the output" 2)
+    let (lines, cnt) := grepContent ci lineNum countOnly pat "" (← readStdinText)
     if countOnly then
       return (s, { ok := cnt > 0, exitCode := if cnt > 0 then 0 else 1, stdout := s!"{cnt}\n", stderr := "" })
     else
       let out := unlines lines
       return (s, { ok := cnt > 0, exitCode := if cnt > 0 then 0 else 1, stdout := out, stderr := "" })
-  | _, _ =>
-    let raw := path.getD "."
+  | some raw =>
     match ← resolveSandboxPath s raw with
     | .error e => return (s, errRes s!"grep: {e}")
     | .ok full =>
@@ -532,7 +534,7 @@ def evalGrep (s : ReplState) (ci lineNum countOnly : Bool) (pat : String) (path 
         return (s, errRes s!"grep: {raw}: No such file or directory")
       let isD ← fp.isDir
       if !isD then
-        if (← Proven.apart [full] (checkStdin := false)).val.isNone then return (s, errRes s!"grep: {raw}: can't be read, or is also the output" 2)
+        if !countOnly && (← Proven.apart [full] (checkStdin := false)).val.isNone then return (s, errRes s!"grep: {raw}: can't be read, or is also the output" 2)
         let (lines, cnt) ← grepFile ci lineNum countOnly pat "" full
         if countOnly then
           return (s, { ok := cnt > 0, exitCode := if cnt > 0 then 0 else 1, stdout := s!"{cnt}\n", stderr := "" })
@@ -544,7 +546,7 @@ def evalGrep (s : ReplState) (ci lineNum countOnly : Bool) (pat : String) (path 
         let mut outLines : List String := []
         let mut totalMatches : Nat := 0
         for f in sortStrings files do
-          if (← Proven.apart [f] (checkStdin := false)).val.isNone then continue
+          if !countOnly && (← Proven.apart [f] (checkStdin := false)).val.isNone then continue
           let disp := relPath full f
           let (lines, cnt) ← grepFile ci lineNum countOnly pat disp f
           totalMatches := totalMatches + cnt
@@ -5274,16 +5276,15 @@ def runTrapCmd (run : ReplState → SCmd → IO (ReplState × EvalResult)) (sig 
         return (s2, { tr with stdout := res.stdout ++ tr.stdout, stderr := res.stderr ++ tr.stderr })
       pure (setLastExit s2 s.lastExit, { res with stdout := res.stdout ++ tr.stdout, stderr := res.stderr ++ tr.stderr })
 
-def readStdinText : IO String := do
-  pure (decode (← readAll 0))
-
 def fastFilesOk (s : ReplState) (args : List String) : IO (Option Bool) := do
   let mut seen := false
   let mut failing := false
+  let mut options := true
   for a in args do
     if a == "-" then return none
-    if a.startsWith "-" then
-      failing := failing || a == "--"
+    if options && a.startsWith "-" then
+      options := a != "--"
+      failing := failing || !options
       continue
     match ← resolveSandboxPath s a with
     | .error _ => failing := true
@@ -6685,8 +6686,8 @@ def evalArgvFuel (fuel : Nat) (s : ReplState) (cmdEnv : List (String × String))
           if s.sandboxRoot.isSome then
             let (ci, ln, co, rest) := parseGrepFlags gargs
             match rest with
-            | [pat] => evalGrep s ci ln co pat none (some (← readStdinText))
-            | [pat, path] => evalGrep s ci ln co pat (some path) none
+            | [pat] => evalGrep s ci ln co pat none
+            | [pat, path] => evalGrep s ci ln co pat (some path)
             | _ => pure (s, errRes "grep: sandbox mode usage: grep [-i|-n|-c] <pat> [path]")
           else if !s.interactiveTty then
             match ← (do if (← fastFilesOk s gargs).isSome && (← fastFilesOk.own cmdEnv cmd) then (← Proven.apart gargs (resolveSandboxPath s)).val.bindM (evalGrepFast s) else pure none) with
@@ -6697,8 +6698,8 @@ def evalArgvFuel (fuel : Nat) (s : ReplState) (cmdEnv : List (String × String))
               else
                 let (ci, ln, co, rest) := parseGrepFlags gargs
                 match rest with
-                | [pat] => evalGrep s ci ln co pat none (some (← readStdinText))
-                | [pat, path] => evalGrep s ci ln co pat (some path) none
+                | [pat] => evalGrep s ci ln co pat none
+                | [pat, path] => evalGrep s ci ln co pat (some path)
                 | _ => pure (s, res)
           else
             let (s', res) ← evalExternalState s cmdEnv cmd gargs stdinOpt
@@ -6706,8 +6707,8 @@ def evalArgvFuel (fuel : Nat) (s : ReplState) (cmdEnv : List (String × String))
             else
               let (ci, ln, co, rest) := parseGrepFlags gargs
               match rest with
-              | [pat] => evalGrep s ci ln co pat none (some (← readStdinText))
-              | [pat, path] => evalGrep s ci ln co pat (some path) none
+              | [pat] => evalGrep s ci ln co pat none
+              | [pat, path] => evalGrep s ci ln co pat (some path)
               | _ => pure (s, res)
         | "stat", sargs =>
           if s.sandboxRoot.isSome then
