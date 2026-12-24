@@ -2604,6 +2604,30 @@ def runLines {m : Type → Type} [Monad m] (run : ReplState → SCmd → m (Repl
     if r1.shouldExit || r1.flow != .none || s1.x.abort.isSome then pure (s1, mergeResult acc r1)
     else runLines run tail s1 (mergeResult acc r1) rest
 
+theorem bareStage_keeps (s : ReplState) (c : SCmd) :
+    (bareStage s c).errexit = s.errexit ∧ (bareStage s c).traps = s.traps ∧ (bareStage s c).vars = s.vars := by
+  unfold bareStage; split <;> exact ⟨rfl, rfl, rfl⟩
+
+theorem errexitEnds_stops (c : SCmd) (r : ReplState × EvalResult) (on : r.1.errexit = true) (bad : r.2.exitCode ≠ 0)
+    (going : r.2.shouldExit = false) (plain : r.2.flow = .none) (leaf : scmdHandlesOwnErrexit c = false) :
+    errexitEnds false c r = (r.1, { r.2 with shouldExit := true, flow := .exit r.2.exitCode }) := by
+  have h : (Flow.none == Flow.none) = true := rfl
+  simp [errexitEnds, on, bad, going, plain, leaf, h]
+
+theorem errexitEnds_keeps (supp : Bool) (c : SCmd) (r : ReplState × EvalResult)
+    (h : r.1.errexit = false ∨ r.2.exitCode = 0 ∨ supp = true) : errexitEnds supp c r = r := by
+  rcases h with h | h | h <;> simp [errexitEnds, h]
+
+theorem a_failed_line_ends_the_script (run : ReplState → SCmd → ReplState × EvalResult) (s : ReplState) (acc : EvalResult)
+    (c : SCmd) (rest : List SCmd) (r : ReplState × EvalResult) (ran : settleFault (run s c) = r) (on : r.1.errexit = true)
+    (calm : r.1.x.calm = false) (bad : r.2.exitCode ≠ 0) (going : r.2.shouldExit = false) (plain : r.2.flow = .none)
+    (leaf : scmdHandlesOwnErrexit c = false) :
+    runLines (m := Id) run false s acc (c :: rest) =
+      (r.1, mergeResult acc { r.2 with shouldExit := true, flow := .exit r.2.exitCode }) := by
+  have e := errexitEnds_stops c r on bad going plain leaf
+  subst ran
+  simp only [runLines, Bool.false_and, Bool.false_eq_true, ite_false, bind, pure, calm, e, Bool.true_or, ite_true]
+
 def evalLines {m : Type → Type} [Monad m] (run : ReplState → SCmd → m (ReplState × EvalResult))
     (s : ReplState) (cmds : List SCmd) : m (ReplState × EvalResult) :=
   runLines run s.x.execTail (if s.x.execTail then { s with x.execTail := false } else s) okRes cmds
