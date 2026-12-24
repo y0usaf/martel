@@ -87,6 +87,7 @@ def cases : List (String × String) :=
     ("deleted directory at startup", "s=$(readlink /proc/$$/exe); mkdir d; cd d; rm -r ../d; \"$s\" -c 'env echo hi; touch t; echo $?; cd ..; ls'"),
     ("recreated directory", "mkdir d; cd d; rm -r ../d; mkdir ../d; echo x > ../d/old; echo y > f; echo $?; touch g; echo $?; ls; cat old; echo *; cd ..; ls d"),
     ("renamed parent directory", "mkdir -p a/b; cd a/b; mv ../../a ../../z; touch t; echo x > f; (cd ..; ls); env pwd | sed 's|.*/z|z|'; touch g & wait; ls; cd ..; pwd | sed 's|.*/z|z|'; echo k > k; ls"),
+    ("input that is also the output", "printf 'a1\\n' > a; printf 'x1\\n' > b; cat b >> b; echo $?; grep x b >> b; echo $?; { cat a b; } > b; echo $?; head -n 5 a b >> b; echo $?; head -n 5 < a >> a; echo $?; cat a b"),
     ("redirect into missing directory", "echo x > nodir/f; echo $?; env echo x >> nodir/a/f; echo $?; { echo y; } > nodir/f; echo $?; echo z > nodir/../f; echo $?; ls") ]
 
 def jobCases : List (String × String) :=
