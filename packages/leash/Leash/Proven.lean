@@ -1,4 +1,8 @@
+import Leash.Sys
+
 namespace Leash.Proven
+
+open Leash.Sys
 
 abbrev Env := List (String × String)
 abbrev Bytes := List UInt8
@@ -81,12 +85,51 @@ def Allowed (env : Env) (cmd : String) (args : List String) : Prop :=
 def compiled (path : String) : IO Bool := do
   try return (← (← IO.FS.Handle.mk path .read).read 4).toList == [127, 69, 76, 70] catch _ => return false
 
+structure Apart where
+  private mk ::
+  args : List String
+
+def fileStat (at_ : USize) (fd : UInt32) : IO Bool := do
+  if (← Posix.syscall6 5 fd.toUSize at_ 0 0 0 0) != 0 then return false
+  (List.range' 128 16).anyM fun c => return (← Posix.memrchr (at_ + 25) c.toUInt32 1) != 0
+
+def sameByte (a b : USize) : IO Bool := do
+  for c in [0:256] do
+    if (← Posix.memrchr a c.toUInt32 1) != 0 then return (← Posix.memrchr b c.toUInt32 1) != 0
+  return true
+
+def isFile (written : USize) (fd : UInt32) : IO Bool := do
+  if !(← fileStat (written + 256) fd) then return false
+  ([8, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3, 4, 5, 6, 7] : List USize).allM fun i => sameByte (written + i) (written + 256 + i)
+
+def regular (path : String) : IO Bool := do
+  try return (← System.FilePath.metadata path).type matches .file catch _ => return false
+
+def apart (args : List String) (at_ : String → IO (Except String String) := fun a => pure (.ok a))
+    (failing : Bool := false) (checkStdin : Bool := true) :
+    IO { checked : Option Apart // ∀ a, checked = some a → a.args = args } := do
+  let outs ← (if failing then [1, 2] else [1]).filterM fun out => return (← Posix.lseek out 0 1) != 0xFFFFFFFFFFFFFFFF
+  if outs.isEmpty then return ⟨some ⟨args⟩, fun _ same => Option.some.inj same ▸ rfl⟩
+  withPage fun page => do
+    for out in outs do
+      if !(← fileStat page out) then continue
+      if checkStdin && (← isFile page 0) then return ⟨none, nofun⟩
+      for name in args do
+        let .ok path ← at_ name | continue
+        if ← regular path then
+          try
+            let fd ← openHigh path .read
+            try if ← isFile page fd then return ⟨none, nofun⟩
+            finally closeFd fd
+          catch _ => return ⟨none, nofun⟩
+    return ⟨some ⟨args⟩, fun _ same => Option.some.inj same ▸ rfl⟩
+
 def program (env : Env) (cmd found : String) (args : List String) : IO { path : Option String // path ≠ none → Allowed env cmd args } := do
   match known : rules.lookup cmd, env.lookup "LEASH_PROVEN" with
   | some rule, some dir =>
     if ok : (dir.startsWith "/" ∧ args.all (·.utf8ByteSize ≤ 4096)) ∧ rule env args = true then
       let path := dir ++ "/" ++ cmd
-      if (← compiled found) && (← compiled path) then return ⟨some path, fun _ => ⟨rule, known, ok.2⟩⟩
+      if (← compiled found) && (← compiled path) && (← apart args (failing := true)).val.isSome then return ⟨some path, fun _ => ⟨rule, known, ok.2⟩⟩
     return ⟨none, nofun⟩
   | _, _ => return ⟨none, nofun⟩
 
