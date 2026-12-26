@@ -16,6 +16,7 @@ inductive Event where
   | tick
   | key (k : Key)
   | paste (text : String)
+  | clipboard (payload : String)
   | action (id act : String) (value : Json) (item : String)
   | select (id item : String)
   | activate (id item : String)
@@ -35,6 +36,7 @@ inductive Event where
 inductive Item where
   | key (k : Key)
   | paste (text : String)
+  | clipboard (payload : String)
   | reply (j : Json)
   | event (j : Json)
   | da1
@@ -75,6 +77,18 @@ def tsp (body : List UInt8) : Item :=
     match strip (ascii "tsp;e;") body with
     | some j => ((decode j).map Item.event).getD .ignored
     | none => .ignored
+
+def oscEnd (acc : List UInt8) : List UInt8 → Option (List UInt8 × List UInt8)
+  | [] => none
+  | 7 :: rest => some (acc.reverse, rest)
+  | 27 :: 92 :: rest => some (acc.reverse, rest)
+  | [27] => none
+  | b :: rest => oscEnd (b :: acc) rest
+
+def osc (body : List UInt8) : Item :=
+  match strip (ascii "5522;") body with
+  | some rest => .clipboard (decodeText rest)
+  | none => .ignored
 
 def withMods (k : Key) (m : Nat) : Key :=
   let m := m - 1
@@ -195,7 +209,8 @@ def next (final : Bool) (l : List UInt8) : Option (Item × List UInt8) :=
     (until_ [27, 91, 50, 48, 49, 126] [] rest).map fun (t, r) => (.paste (decodeText t), r)
   | 27 :: 91 :: rest => (csiEnd [] rest).map fun (body, f, r) => (csi body f, r)
   | 27 :: 95 :: rest => (until_ [27, 92] [] rest).map fun (body, r) => (tsp body, r)
-  | 27 :: 93 :: rest | 27 :: 80 :: rest => (until_ [27, 92] [] rest).map fun (_, r) => (.ignored, r)
+  | 27 :: 93 :: rest => (oscEnd [] rest).map fun (body, r) => (osc body, r)
+  | 27 :: 80 :: rest => (until_ [27, 92] [] rest).map fun (_, r) => (.ignored, r)
   | 27 :: 79 :: c :: rest => some (((letterName c).map fun name => Item.key { name }).getD .ignored, rest)
   | [27, 79] => if final then some (.key { name := "o", alt := true }, []) else none
   | 27 :: rest => (plain rest).map fun (k, r) => (.key { k with alt := true, text := "" }, r)

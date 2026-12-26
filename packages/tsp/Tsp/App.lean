@@ -17,6 +17,7 @@ structure App (σ : Type) where
   drawn : σ → σ := id
   mood : σ → String := fun _ => "idle"
   page : σ → Option View := fun _ => none
+  pasteEvents : Bool := false
 
 namespace App
 
@@ -170,6 +171,7 @@ def handle {σ : Type} (app : App σ) (l : Live σ) (i : Item) : IO (Option (Liv
   match i with
   | .key k => if k.ctrl && k.name == "c" then pure none else forward app l (.key k)
   | .paste s => forward app l (.paste s)
+  | .clipboard s => forward app l (.clipboard s)
   | .event j =>
     if j.getStr "ev" == "ack" then pure (some (if j.getStr "sf" == pageSurface
       then { l with page := l.page.map (·.ack (j.getNat "s")) }
@@ -236,7 +238,8 @@ def run {σ : Type} (app : App σ) (init : IO σ) : IO (Option σ) := do
   let some link ← connect app.name | return none
   try
     let limit := limitOf link.hello
-    let _ ← Sys.writeAll 1 (message .open limit 0 app.opening ++ "\x1b[?2004h\x1b[>1u".toUTF8)
+    let modes := if app.pasteEvents then "\x1b[?2004h\x1b[>1u\x1b[?5522h" else "\x1b[?2004h\x1b[>1u"
+    let _ ← Sys.writeAll 1 (message .open limit 0 app.opening ++ modes.toUTF8)
     let live : Live σ :=
       { state := ← init, held := link.held, limit
         session := .start surface (max 1 (link.hello.getNat "credits" 2)) }
@@ -251,7 +254,8 @@ def run {σ : Type} (app : App σ) (init : IO σ) : IO (Option σ) := do
   finally
     if app.inline.isSome then
       let _ ← Sys.writeAll 1 "\x1b]7501;state=clear\x1b\\".toUTF8
-    let _ ← Sys.writeAll 1 (closing surface ++ "\x1b[<u\x1b[?2004l".toUTF8)
+    let off := if app.pasteEvents then "\x1b[?5522l\x1b[<u\x1b[?2004l" else "\x1b[<u\x1b[?2004l"
+    let _ ← Sys.writeAll 1 (closing surface ++ off.toUTF8)
     restore link.saved link.signals
 
 end App
