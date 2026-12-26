@@ -43,7 +43,7 @@ def textOps (id : String) (before after : Option Json) : List Json :=
   else match before, after with
     | some (.str a), some (.str b) =>
       if a != "" && b.startsWith a then
-        [op "text" id [.str "append", .str (String.ofList (b.toList.drop a.length))]]
+        [op "text" id [.str "append", .str (b.drop a.length).toString]]
       else [op "text" id [.str "replace", .str b]]
     | _, some (.str b) => [op "text" id [.str "replace", .str b]]
     | _, _ => [op "set" id [.obj [("text", .null)]]]
@@ -95,6 +95,54 @@ def place (parent : String) (before : Prior) (start : Placed) : List Tree → Pl
         { at_ with ops := diff ops t old, next := .str t.id }
 
 end
+
+def under (region : String) (change : List Tree → List Tree) : Tree → Tree
+  | mk id kind props children => mk id kind props (children.map fun
+    | mk child kind props kids => mk child kind props (if child == region then change kids else kids))
+
+def without (region : String) : Tree → Tree
+  | mk id kind props children => mk id kind props (children.filter (·.id != region))
+
+def region (name : String) (t : Tree) : List Tree :=
+  ((t.children.find? (·.id == name)).map children).getD []
+
+theorem region_without (name : String) (t : Tree) : (t.without name).region name = [] := by
+  cases t with
+  | mk id kind props kids =>
+    have : (kids.filter (·.id != name)).find? (·.id == name) = none := by
+      rw [List.find?_eq_none]
+      intro x hx
+      have := (List.mem_filter.1 hx).2
+      simpa using this
+    simp [region, without, children, this]
+
+theorem region_under (name : String) (change : List Tree → List Tree) (h : change [] = []) (t : Tree) :
+    (t.under name change).region name = change (t.region name) := by
+  cases t with
+  | mk id kind props kids =>
+    simp only [region, under, children]
+    induction kids with
+    | nil => simp [h]
+    | cons kid rest ih =>
+      cases kid with
+      | mk child kind props kids =>
+        by_cases e : child = name
+        · simp [e, Tree.id, children]
+        · simpa [e, Tree.id] using ih
+
+theorem under_elsewhere (name other : String) (change : List Tree → List Tree) (h : other ≠ name) (t : Tree) :
+    (t.under name change).region other = t.region other := by
+  cases t with
+  | mk id kind props kids =>
+    simp only [region, under, children]
+    induction kids with
+    | nil => rfl
+    | cons kid rest ih =>
+      cases kid with
+      | mk child kind props kids =>
+        by_cases e : child = other
+        · simp [e, h, Tree.id, children]
+        · simpa [e, Tree.id] using ih
 
 end Tree
 

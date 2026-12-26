@@ -159,6 +159,18 @@ def signalFd : IO UInt32 := do
   if failed fd then throw (IO.userError "signalfd failed")
   pure fd.toUInt32
 
+def openAt (path : String) (flags : USize) : IO (Option UInt32) := withPage fun page => do
+  poke page (path.toUTF8.push 0)
+  let fd ← call 257 0xFFFFFFFFFFFFFF9C page flags
+  pure (if failed fd then none else some fd.toUInt32)
+
+def openRead (path : String) : IO (Option UInt32) := openAt path 0x80000
+
+def readAt (fd : UInt32) (at_ size : Nat) : IO ByteArray := withPage fun page => do
+  let n ← call 17 fd.toUSize page (USize.ofNat (min size pageSize)) (USize.ofNat at_)
+  if failed n then throw (IO.userError "read failed")
+  peek page n.toNat
+
 def connectUnix (path : String) : IO (Except Nat UInt32) := do
   let name := path.toUTF8
   if name.size ≥ 108 || name.isEmpty then return .error 36

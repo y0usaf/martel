@@ -65,6 +65,22 @@ private def slot (name : String) (child : Option Node) (n : Node) : Node :=
     | mk kind key props refs children =>
       mk kind key props (refs ++ [(name, name)]) (children ++ [c.key name])
 
+def role (name : String) (n : Node) : Node := n.add [("role", .str name)]
+def anchored (to : Json) (n : Node) : Node := n.add [("anchor", to)]
+def took (ms : Option Nat) (n : Node) : Node := n.add (opt "took" ms)
+def startedAt (ms : Nat) (n : Node) : Node := n.add [("at", enc ms)]
+def preview (lines : Nat) (n : Node) : Node := n.add [("preview", .obj [("lines", enc lines)])]
+def previewBody (n : Node) : Node := n.add [("preview", .str "children")]
+def access (name : String) (n : Node) : Node := n.add [("access", .str name)]
+def wrapWords (n : Node) : Node := n.add [("wrap", .str "word")]
+def exited (code : Nat) (n : Node) : Node := n.add [("exit", enc code)]
+def shrink (share : Nat) (n : Node) : Node := n.add [("shrink", enc share)]
+def numbered (path : String) (n : Node) : Node := n.add [("path", .str path), ("numbers", .bool true)]
+def arriving (n : Node) : Node := n.add [("stream", .bool true)]
+def aged (ms : Nat) (n : Node) : Node := n.add [("age", enc ms)]
+def noWrap (n : Node) : Node := n.add [("wrap", .str "none")]
+def hostChips (names : List String) (n : Node) : Node := n.add [("hostChips", enc names)]
+def headed (n head : Node) : Node := n.slot "head" (some head)
 def tone (t : Tone) (n : Node) : Node := n.add [("tone", enc t)]
 def tooltip (s : String) (n : Node) : Node := n.add [("title", .str s)]
 def aria (s : String) (n : Node) : Node := n.add [("aria", .str s)]
@@ -247,9 +263,10 @@ def slider (value max : Dec) (min : Dec := 0) (step : Option Dec := none) (label
     opt "label" label ++ opt "format" format ++ flag "disabled" disabled)
 
 def input (f : Field) (placeholder : Option Text := none) (icon : Option Icon := none)
-    (keys : List String := []) (clear secret : Bool := false) : Node :=
+    (keys : List String := []) (clear secret : Bool := false) (prompt : Option String := none) : Node :=
   make "input" ([("text", .str f.text), ("cursor", enc f.offset)] ++ opt "placeholder" placeholder ++
-    opt "icon" icon ++ some1 "keys" keys ++ flag "clear" clear ++ flag "secret" secret)
+    opt "icon" icon ++ some1 "keys" keys ++ flag "clear" clear ++ flag "secret" secret ++
+    opt "prompt" prompt)
 
 def field (children : List Node) (label hint error : Option Text := none) : Node :=
   make "field" (opt "label" label ++ opt "hint" hint ++ opt "error" error) children
@@ -280,10 +297,241 @@ def heatmap (cells : List (List (Option Dec))) (rows : List String := []) (max :
   make "chart" ([("kind", enc ChartKind.heatmap)] ++ opt "summary" summary ++ opt "max" max ++
     [("cells", enc cells)] ++ some1 "rows" rows)
 
+def burst (t : Tone) : Node := make "spinner" [("style", .str "starburst"), ("tone", enc t)]
+
+def shimmer (t : Text) (low mid high : Token) : Node :=
+  make "shimmer" [("spans", enc t.spans), ("mode", .str "classic"),
+    ("palette", .obj [("low", .str low.word), ("mid", .str mid.word), ("high", .str high.word)])]
+
 def spinner (label : Option Text := none) : Node := make "spinner" (opt "label" label)
 
 def elapsed (ms : Nat) (stopped : Option Nat := none) (format : Option ElapsedFormat := none) : Node :=
   make "elapsed" ([("age", enc ms)] ++ opt "stopped" stopped ++ opt "format" format)
+
+def code (source : String) (lang : Option String := none) (wrap : Bool := false) : Node :=
+  make "code" ([("text", .str source)] ++ opt "lang" lang ++ flag "wrap" wrap)
+
+def ansi (output : String) (follow : Bool := false) : Node :=
+  make "ansi" ([("text", .str output)] ++ flag "follow" follow)
+
+structure ShellRun where
+  node : String
+  state : String
+  active : Bool := false
+  endedNs : Option Nat := none
+  steps : Option Nat := none
+
+instance : Enc ShellRun where
+  enc r := .obj ([("active", .bool r.active), ("state", .str r.state)] ++ opt "executedAtNs" r.endedNs ++
+    opt "executionSeq" r.steps)
+
+structure ShellPart where
+  text : String
+  style : String := ""
+  node : String := ""
+  range : Nat × Nat := (0, 0)
+  run : Option ShellRun := none
+  language : Option String := none
+  expanded : Option String := none
+  tip : Option String := none
+
+structure ShellEffect where
+  kind : String
+  glyph : String
+  label : String
+  why : String
+
+structure ShellRow where
+  id : String
+  depth : Nat
+  node : String := ""
+  range : Nat × Nat
+  role : String
+  parts : List ShellPart
+  run : Option ShellRun := none
+  effects : List ShellEffect := []
+  label : Option String := none
+  detail : Option String := none
+
+private def runProps (r : Option ShellRun) : Props :=
+  match r.map enc with | some (.obj ps) => ps | _ => []
+
+private def named (key value : String) : Props := if value == "" then [] else [(key, .str value)]
+
+instance : Enc ShellPart where
+  enc p := .obj ([("text", .str p.text), ("range", enc [p.range.1, p.range.2])] ++ runProps p.run ++
+    named "style" p.style ++ named "node" p.node ++ named "executionNode" ((p.run.map (·.node)).getD "") ++
+    opt "language" p.language ++ opt "expanded" p.expanded ++ opt "tip" p.tip)
+
+instance : Enc ShellEffect where
+  enc e := .obj [("kind", .str e.kind), ("glyph", .str e.glyph), ("label", .str e.label), ("why", .str e.why)]
+
+instance : Enc ShellRow where
+  enc r := .obj ([("id", .str r.id), ("depth", enc r.depth), ("range", enc [r.range.1, r.range.2]),
+    ("role", .str r.role), ("segments", enc r.parts), ("effects", enc r.effects)] ++ named "node" r.node ++
+    runProps r.run ++ opt "meta" r.label ++ opt "detail" r.detail)
+
+def shell (rows : List ShellRow) (output : String) (elapsedNs : Nat := 0) (steps : Nat := 0)
+    (running : Bool := false) : Node :=
+  let layers := ["color", "inline", "idioms", "effects", "unwrap"].map fun l => (l, Json.bool true)
+  let preferences := Json.obj [("view", .str "pseudo"), ("layers", .obj layers), ("split", .bool false),
+    ("playing", .bool false), ("speed", enc 1), ("expandedNodes", .arr [])]
+  let timeline := Json.obj [("length", enc steps), ("cursor", enc steps), ("elapsedNs", enc elapsedNs),
+    ("durationNs", enc elapsedNs)]
+  make "shell" [("lang", .str "bash"), ("replayEpoch", enc 0), ("liveOrigin", .bool true), ("steps", .bool true),
+    ("focus", .arr []), ("presentation", .obj [("preferences", preferences), ("rows", enc rows),
+      ("original", .arr []), ("output", .str output), ("running", .bool running), ("executing", .bool running),
+      ("watches", .arr []), ("timeline", timeline)])]
+
+structure Hunk where
+  oldStart : Nat
+  newStart : Nat
+  lines : List String
+
+instance : Enc Hunk where
+  enc h := .obj [("oldStart", enc h.oldStart), ("newStart", enc h.newStart), ("lines", enc h.lines)]
+
+def diff (hunks : List Hunk) (path : Option String := none) : Node :=
+  make "diff" ([("hunks", enc hunks)] ++ opt "path" path)
+
+def tool (name title : String) (status : Status) (children : List Node := [])
+    (frame : Frame := .inline) (command target href : Option String := none)
+    (targetKind : Option TargetKind := none) (detail : List String := [])
+    (collapsed : Option Bool := none) : Node :=
+  make "tool" ([("name", .str name), ("title", .str title), ("status", enc status), ("frame", enc frame),
+    ("collapsible", .bool collapsed.isSome)] ++ opt "collapsed" collapsed ++ opt "command" command ++
+    opt "target" target ++ opt "targetKind" targetKind ++ opt "href" href ++ some1 "meta" detail) children
+
+def editor (f : Field) (placeholder : Option Text := none) (maxLines : Option Nat := none) : Node :=
+  make "editor" ([("text", .str f.text), ("cursor", enc f.offset)] ++ opt "placeholder" placeholder ++
+    opt "maxLines" maxLines)
+
+def effort (level : String) (levels : List String) : Node :=
+  make "effort" [("level", .str level), ("levels", enc levels)]
+
+def status (children : List Node) (transparent : Bool := false) : Node :=
+  make "status" (flag "transparent" transparent) children
+
+def seg (t : Text) (icon : Option Icon := none) (priority : Nat := 0) : Node :=
+  make "seg" ([("spans", enc t.spans), ("priority", enc priority)] ++ opt "icon" icon)
+
+structure Mark where
+  text : String
+  seed : String
+  icon : Option String := none
+
+instance : Enc Mark where
+  enc m := .obj ([("text", .str m.text), ("seed", .str m.seed)] ++ opt "icon" m.icon)
+
+structure Scope where
+  id : String
+  label : String
+  mark : Option Mark := none
+  count : Option Nat := none
+  icon : Option Icon := none
+  group : Option String := none
+
+instance : Enc Scope where
+  enc s := .obj ([("id", .str s.id), ("label", .str s.label)] ++ opt "icon" s.icon ++ opt "mark" s.mark ++
+    opt "group" s.group ++ opt "count" s.count)
+
+structure FactColumn where
+  id : String
+  format : FactFormat := .text
+  head : Option String := none
+  priority : Option Nat := none
+
+instance : Enc FactColumn where
+  enc c := .obj ([("id", .str c.id), ("format", enc c.format)] ++ opt "head" c.head ++
+    opt "priority" c.priority)
+
+structure Entry where
+  id : String
+  label : String
+  mark : Option Mark := none
+  mono : Bool := false
+  facts : List (String × Json) := []
+  badges : List (String × Tone) := []
+  title : Option String := none
+  detail : Option Text := none
+  icon : Option Icon := none
+
+instance : Enc Entry where
+  enc e := .obj ([("id", .str e.id), ("label", .str e.label)] ++ opt "mark" e.mark ++ flag "mono" e.mono ++
+    (if e.facts.isEmpty then [] else [("facts", .obj e.facts)]) ++
+    (if e.badges.isEmpty then [] else
+      [("badges", .arr (e.badges.map fun (t, tone) => .obj [("text", .str t), ("tone", enc tone)]))]) ++
+    opt "title" e.title ++ opt "detail" e.detail ++ opt "icon" e.icon)
+
+structure EntryGroup where
+  id : String
+  label : Option String := none
+  entries : List String
+
+def EntryGroup.order (g : EntryGroup) : List Json :=
+  (g.label.map fun l => Json.obj [("group", .str g.id), ("label", .str l),
+    ("count", enc g.entries.length)]).toList ++ g.entries.map .str
+
+structure PickerAction where
+  id : String
+  label : String
+  keys : List String := []
+  primary : Bool := false
+  atEnd : Bool := false
+
+instance : Enc PickerAction where
+  enc a := .obj ([("id", .str a.id), ("label", .str a.label)] ++ some1 "keys" a.keys ++
+    flag "primary" a.primary ++ flag "end" a.atEnd)
+
+structure Level where
+  label : String
+  steps : List (String × String)
+  value : String
+  detail : Option String := none
+  icon : Option Icon := none
+
+structure Picker where
+  noun : String
+  query : Field := {}
+  icon : Option Icon := none
+  placeholder : Option String := none
+  empty : Option String := none
+  size : Size := .lg
+  layout : PickerLayout := .rows
+  search : Option PickerSearch := none
+  overComposer : Bool := false
+  scopes : List Scope := []
+  scope : Option String := none
+  columns : List FactColumn := []
+  entries : List Entry
+  groups : List EntryGroup
+  selected : Option String := none
+  current : List String := []
+  level : Option Level := none
+  actions : List PickerAction := []
+  title : Option String := none
+  side : List Node := []
+  rail : Bool := true
+  modal : Bool := true
+  flowUp : Bool := false
+  completion : Option String := none
+  snug : Bool := true
+
+def picker (p : Picker) : Node :=
+  make "picker" ([("noun", .str p.noun), ("size", enc p.size), ("layout", enc p.layout),
+    ("preview", .str (if p.side.isEmpty then "none" else "side")), ("query", .str p.query.text),
+    ("cursor", enc p.query.offset), ("items", enc p.entries),
+    ("order", .arr (p.groups.flatMap EntryGroup.order)), ("total", enc p.entries.length)] ++
+    opt "icon" p.icon ++ opt "placeholder" p.placeholder ++ opt "empty" p.empty ++ opt "search" p.search ++
+    (if p.overComposer then [("anchor", .str "composer")] else []) ++
+    (if p.modal then [] else [("modal", .bool false)]) ++
+    (if p.snug then [("density", .str "snug")] else []) ++
+    (if p.flowUp then [("flow", .str "up")] else []) ++ opt "completion" p.completion ++
+    (if p.scopes.isEmpty then [] else ("scopes", enc p.scopes) :: (if p.rail then [("scopeStyle", .str "rail")] else [])) ++
+    opt "scope" p.scope ++ some1 "columns" p.columns ++ opt "selected" p.selected ++
+    some1 "current" p.current ++ opt "level" (p.level.map fun l => Json.obj ([("label", .str l.label), ("value", .str l.value),
+      ("steps", .arr (l.steps.map fun s => .obj [("id", .str s.1), ("label", .str s.2)]))] ++
+      opt "detail" l.detail ++ opt "icon" l.icon)) ++ some1 "actions" p.actions ++ opt "title" p.title) p.side
 
 def empty (title : Text) (detail : Option Text := none) (icon : Option Icon := none)
     (variant : Option EmptyVariant := none) (children : List Node := []) : Node :=
@@ -322,15 +570,23 @@ end
 
 end Node
 
+structure Past where
+  epoch : Nat := 0
+  older : List Tree := []
+  settled : Nat := 0
+
 structure View where
   main : List Node
+  past : Past := {}
   dock : List Node := []
   layer : List Node := []
   focus : Option String := none
 
 def View.regions (v : View) : List Tree :=
-  [("main", v.main), ("dock", v.dock), ("layer", v.layer)].filterMap fun (id, nodes) =>
-    if nodes.isEmpty then none else some (.mk id "col" [] (Node.trees id {} 0 nodes))
+  [("main", v.past.epoch != 0, v.main), ("dock", false, v.dock), ("layer", false, v.layer)].filterMap
+    fun (id, always, nodes) =>
+      if nodes.isEmpty && !always then none
+      else some (.mk id "col" [] (Node.trees id {} 0 nodes))
 
 def View.tree (surface : String) (v : View) : Tree := .mk surface "col" [] v.regions
 

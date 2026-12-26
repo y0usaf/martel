@@ -8,11 +8,16 @@ structure App (σ : Type) where
   title : String := name
   font : Font := .sans
   closable : Bool := true
+  inline : Option String := none
   view : σ → View
   update : σ → Event → IO (Option σ)
   tick : σ → Option Nat := fun _ => none
   fds : σ → List UInt32 := fun _ => []
   blobs : σ → List Blob := fun _ => []
+  drawn : σ → σ := id
+  mood : σ → String := fun _ => "idle"
+  page : σ → Option View := fun _ => none
+  pasteEvents : Bool := false
 
 namespace App
 
@@ -31,10 +36,14 @@ structure Live (σ : Type) where
   chunk : Nat := 1
   due : Option Nat := none
   sent : List String := []
+  mood : String := ""
+  page : Option Session := none
 
 def fuel : Nat := 1 <<< 40
 
 def surface : String := "app"
+
+def pageSurface : String := "page"
 
 def limitOf (hello : Json) : Nat := match hello.getNat "apc" 65536 with
   | 0 => 65536
@@ -97,8 +106,9 @@ def connect (name : String) : IO (Option Link) := do
     pure none
 
 def opening {σ : Type} (app : App σ) : Json :=
-  .obj [("id", .str surface), ("mode", .str "screen"), ("title", .str app.title),
-    ("closable", .bool app.closable), ("font", enc app.font)]
+  .obj ([("id", .str surface), ("title", .str app.title)] ++ match app.inline with
+    | some role => [("mode", .str "inline"), ("role", .str role)]
+    | none => [("mode", .str "screen"), ("closable", .bool app.closable), ("font", enc app.font)])
 
 def sendBlobs {σ : Type} (app : App σ) (l : Live σ) : IO (Live σ) :=
   (app.blobs l.state).foldlM (init := l) fun l b => do
@@ -106,13 +116,53 @@ def sendBlobs {σ : Type} (app : App σ) (l : Live σ) : IO (Live σ) :=
     let _ ← Sys.writeAll 1 (blobMessage l.limit l.chunk b)
     pure { l with sent := b.id :: l.sent, chunk := l.chunk + 1 }
 
+def tellMood {σ : Type} (app : App σ) (l : Live σ) : IO (Live σ) := do
+  let mood := app.mood l.state
+  if app.inline.isNone || mood == l.mood then return l
+  let bell := if mood == "done" then "\x07" else ""
+  let _ ← Sys.writeAll 1 s!"{bell}\x1b]7501;state={mood}:app={app.name}\x1b\\".toUTF8
+  pure { l with mood }
+
+def closing (id : String) : ByteArray :=
+  message .close 65536 0 (.obj [("id", .str id), ("keep", .bool false)])
+
+theorem page_apart : pageSurface ≠ surface := by decide
+
+theorem same_mood_silent {σ : Type} (app : App σ) (l : Live σ) (h : app.mood l.state = l.mood) :
+    tellMood app l = pure l := by
+  simp [tellMood, h]
+
+theorem closing_names_it (id : String) (h : id = surface ∨ id = pageSurface) :
+    closing id = ("\x1b_tsp;x;{\"id\":\"" ++ id ++ "\",\"keep\":false}\x1b\\").toUTF8 := by
+  rcases h with rfl | rfl <;> decide +kernel
+
+def drawPage {σ : Type} (app : App σ) (l : Live σ) : IO (Live σ) := do
+  match app.page l.state, l.page with
+  | none, none => pure l
+  | none, some _ =>
+    let _ ← Sys.writeAll 1 (closing pageSurface)
+    pure { l with page := none }
+  | some view, page =>
+    if page.isNone then
+      let role := (app.inline.map fun r => ("role", Json.str r)).toList
+      let _ ← Sys.writeAll 1 (message .open l.limit l.chunk
+        (.obj ([("id", .str pageSurface), ("mode", .str "screen"), ("title", .str app.title)] ++ role)))
+    let (page, frame) := (page.getD (.start pageSurface l.session.flow.credits)).flush view
+    if let some frame := frame then
+      let _ ← Sys.writeAll 1 (message .frame l.limit (l.chunk + 1) frame)
+    pure { l with page := some page, chunk := l.chunk + 2 }
+
+theorem no_page_silent {σ : Type} (app : App σ) (l : Live σ) (h : app.page l.state = none) (none_open : l.page = none) :
+    drawPage app l = pure l := by
+  simp [drawPage, h, none_open]
+
 def draw {σ : Type} (app : App σ) (l : Live σ) : IO (Live σ) := do
-  let l ← sendBlobs app l
+  let l ← drawPage app (← sendBlobs app l)
   match l.session.flush (app.view l.state) with
-  | (session, none) => pure { l with session }
+  | (session, none) => tellMood app { l with session }
   | (session, some frame) =>
     let _ ← Sys.writeAll 1 (message .frame l.limit l.chunk frame)
-    pure { l with session, chunk := l.chunk + 1 }
+    tellMood app { l with session, chunk := l.chunk + 1, state := app.drawn l.state }
 
 def forward {σ : Type} (app : App σ) (l : Live σ) (e : Event) : IO (Option (Live σ)) := do
   pure ((← app.update l.state e).map fun state => { l with state })
@@ -121,12 +171,24 @@ def handle {σ : Type} (app : App σ) (l : Live σ) (i : Item) : IO (Option (Liv
   match i with
   | .key k => if k.ctrl && k.name == "c" then pure none else forward app l (.key k)
   | .paste s => forward app l (.paste s)
+  | .clipboard s => forward app l (.clipboard s)
   | .event j =>
-    if j.getStr "ev" == "ack" then pure (some { l with session := l.session.ack (j.getNat "s") })
+    if j.getStr "ev" == "ack" then pure (some (if j.getStr "sf" == pageSurface
+      then { l with page := l.page.map (·.ack (j.getNat "s")) }
+      else { l with session := l.session.ack (j.getNat "s") }))
     else match Input.event? j with
       | some e => forward app l e
       | none => pure (some l)
   | _ => pure (some l)
+
+theorem ctrl_c_ends {σ : Type} (app : App σ) (l : Live σ) (k : Key) (h : k.ctrl = true) (c : k.name = "c") :
+    handle app l (.key k) = pure none := by
+  simp [handle, h, c]
+
+theorem page_ack_stays {σ : Type} (app : App σ) (l : Live σ) (j : Json) (h : j.getStr "ev" = "ack")
+    (page : j.getStr "sf" = pageSurface) :
+    handle app l (.event j) = pure (some { l with page := l.page.map (·.ack (j.getNat "s")) }) := by
+  simp [handle, h, page]
 
 def handleAll {σ : Type} (app : App σ) (l : Live σ) (items : Array Item) : IO (Option (Live σ)) :=
   items.foldlM (init := some l) fun l i => match l with
@@ -176,7 +238,8 @@ def run {σ : Type} (app : App σ) (init : IO σ) : IO (Option σ) := do
   let some link ← connect app.name | return none
   try
     let limit := limitOf link.hello
-    let _ ← Sys.writeAll 1 (message .open limit 0 app.opening ++ "\x1b[?2004h\x1b[>1u".toUTF8)
+    let modes := if app.pasteEvents then "\x1b[?2004h\x1b[>1u\x1b[?5522h" else "\x1b[?2004h\x1b[>1u"
+    let _ ← Sys.writeAll 1 (message .open limit 0 app.opening ++ modes.toUTF8)
     let live : Live σ :=
       { state := ← init, held := link.held, limit
         session := .start surface (max 1 (link.hello.getNat "credits" 2)) }
@@ -186,10 +249,13 @@ def run {σ : Type} (app : App σ) (init : IO σ) : IO (Option σ) := do
       | some l => forward app l e
     let some live := begun | return live.state
     let some live ← handleAll app live link.early | return live.state
+    let live ← draw app live
     some <$> loop app link.signals fuel live
   finally
-    let bye := message .close 65536 0 (.obj [("id", .str surface), ("keep", .bool false)])
-    let _ ← Sys.writeAll 1 (bye ++ "\x1b[<u\x1b[?2004l".toUTF8)
+    if app.inline.isSome then
+      let _ ← Sys.writeAll 1 "\x1b]7501;state=clear\x1b\\".toUTF8
+    let off := if app.pasteEvents then "\x1b[?5522l\x1b[<u\x1b[?2004l" else "\x1b[<u\x1b[?2004l"
+    let _ ← Sys.writeAll 1 (closing surface ++ off.toUTF8)
     restore link.saved link.signals
 
 end App
