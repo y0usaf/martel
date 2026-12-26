@@ -11,6 +11,7 @@ structure Session where
   focus : Option String := none
   epoch : Nat := 0
   top : Option String := none
+  stale : List String := []
 
 def View.top (v : View) (epoch : Nat) (top : Option String) : Option String :=
   (v.past.older.head?.map (·.id)) <|> (if v.past.epoch == epoch then top else none) <|>
@@ -27,7 +28,7 @@ def changes (s : Session) (view : View) : List Json :=
   let start := if same || s.shown.children.all (·.id != "main") then #[] else #[Tree.op "del" "main" []]
   let live := next.region "main"
   let before := (if same then s.top else none) <|> (live.head?.map (·.id))
-  (Tree.diff start next (if same then s.shown else s.shown.without "main")).toList ++
+  s.stale.map (Tree.op "del" · []) ++ (Tree.diff start next (if same then s.shown else s.shown.without "main")).toList ++
     view.past.older.flatMap (fun t =>
       [Tree.op "add" t.id [.str "main", enc before, t.wire], Tree.op "settle" t.id []]) ++
     (live.take view.past.settled).map (fun t => Tree.op "settle" t.id []) ++
@@ -41,7 +42,7 @@ def flush (s : Session) (view : View) : Session × Option Json :=
     | none => (s, none)
     | some (n, flow) =>
       ({ s with flow, shown := (view.tree s.surface).under "main" (·.drop view.past.settled)
-                focus := view.focus, epoch := view.past.epoch, top := view.top s.epoch s.top },
+                focus := view.focus, epoch := view.past.epoch, top := view.top s.epoch s.top, stale := [] },
         some (.obj [("sf", .str s.surface), ("s", enc n), ("ops", .arr ops)]))
 
 def ack (s : Session) (n : Nat) : Session := { s with flow := s.flow.ack n }

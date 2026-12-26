@@ -18,6 +18,8 @@ structure App (σ : Type) where
   mood : σ → String := fun _ => "idle"
   page : σ → Option View := fun _ => none
   pasteEvents : Bool := false
+  adopts : List String := []
+  stays : IO Bool := pure false
 
 namespace App
 
@@ -107,7 +109,7 @@ def connect (name : String) : IO (Option Link) := do
 
 def opening {σ : Type} (app : App σ) : Json :=
   .obj ([("id", .str surface), ("title", .str app.title)] ++ match app.inline with
-    | some role => [("mode", .str "inline"), ("role", .str role)]
+    | some role => [("mode", .str "inline"), ("role", .str role)] ++ if app.adopts.isEmpty then [] else [("adopt", .bool true)]
     | none => [("mode", .str "screen"), ("closable", .bool app.closable), ("font", enc app.font)])
 
 def sendBlobs {σ : Type} (app : App σ) (l : Live σ) : IO (Live σ) :=
@@ -234,15 +236,23 @@ def loop {σ : Type} (app : App σ) (signals : UInt32) : Nat → Live σ → IO 
     | none => pure l.state
     | some l => loop app signals n l
 
+def farewell (inline pasteEvents : Bool) : ByteArray :=
+  let clear := if inline then "\x1b]7501;state=clear\x1b\\" else ""
+  let off := if pasteEvents then "\x1b[?5522l\x1b[<u\x1b[?2004l" else "\x1b[<u\x1b[?2004l"
+  clear.toUTF8 ++ closing surface ++ off.toUTF8
+
 def run {σ : Type} (app : App σ) (init : IO σ) : IO (Option σ) := do
   let some link ← connect app.name | return none
   try
     let limit := limitOf link.hello
     let modes := if app.pasteEvents then "\x1b[?2004h\x1b[>1u\x1b[?5522h" else "\x1b[?2004h\x1b[>1u"
-    let _ ← Sys.writeAll 1 (message .open limit 0 app.opening ++ modes.toUTF8)
+    let _ ← Sys.writeAll 1 (message .open limit 0 app.opening ++ if app.adopts.isEmpty then modes.toUTF8 else ByteArray.empty)
+    let credits := max 1 (link.hello.getNat "credits" 2)
+    let after ← IO.monoMsNow
     let live : Live σ :=
       { state := ← init, held := link.held, limit
-        session := .start surface (max 1 (link.hello.getNat "credits" 2)) }
+        session := if app.adopts.isEmpty then .start surface credits
+          else { Session.start surface credits with stale := app.adopts, flow := .resume credits after } }
     let greeting := #[Event.theme (link.hello.getBool "dark"), .resize (link.hello.getNat "cols"), .start]
     let begun ← greeting.foldlM (init := some live) fun l e => match l with
       | none => pure none
@@ -252,11 +262,12 @@ def run {σ : Type} (app : App σ) (init : IO σ) : IO (Option σ) := do
     let live ← draw app live
     some <$> loop app link.signals fuel live
   finally
-    if app.inline.isSome then
-      let _ ← Sys.writeAll 1 "\x1b]7501;state=clear\x1b\\".toUTF8
-    let off := if app.pasteEvents then "\x1b[?5522l\x1b[<u\x1b[?2004l" else "\x1b[<u\x1b[?2004l"
-    let _ ← Sys.writeAll 1 (closing surface ++ off.toUTF8)
-    restore link.saved link.signals
+    if ← app.stays then
+      Sys.closeFd link.signals
+      let _ ← Sys.maskSignals false
+    else
+      let _ ← Sys.writeAll 1 (farewell app.inline.isSome app.pasteEvents)
+      restore link.saved link.signals
 
 end App
 

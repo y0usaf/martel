@@ -10,6 +10,8 @@ namespace Flow
 
 def start (credits : Nat) : Flow := ⟨credits, 0, 0, by omega⟩
 
+def resume (credits after : Nat) : Flow := ⟨credits, after, after, by omega⟩
+
 def inFlight (f : Flow) : Nat := f.sent - f.acked
 
 def take (f : Flow) : Option (Nat × Flow) :=
