@@ -1227,7 +1227,7 @@ structure Shape where
   params : Nat
   loops : Bool
 
-def countFlag : UInt32 := 392
+def countFlag : UInt32 := Martel.LeanIr.bssMtFlag
 
 def countFunction (registers : Nat) (insts : Array Inst) (callArgs : CallArgs) : IrFunc :=
   { params := #[(⟨0⟩, .i64), (⟨1⟩, .i64)], vregClasses := .replicate registers .gpr, vregTys := .replicate registers .i64

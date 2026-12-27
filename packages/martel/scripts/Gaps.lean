@@ -568,8 +568,6 @@ unproven Martel.LeanIr.brStrMid
 unproven Martel.LeanIr.bssArgv0
 unproven Martel.LeanIr.bssEnvp
 unproven Martel.LeanIr.bssFreelist
-unproven Martel.LeanIr.bssHeapCur
-unproven Martel.LeanIr.bssHeapEnd
 unproven Martel.LeanIr.bssHeapLock
 unproven Martel.LeanIr.bssInitDone
 unproven Martel.LeanIr.bssMemoBase
@@ -773,9 +771,6 @@ unproven Martel.LeanIr.findParamPosGo
 unproven Martel.LeanIr.fnRefsGo
 unproven Martel.LeanIr.forUp
 unproven Martel.LeanIr.getJpM
-unproven Martel.LeanIr.heapClasses
-unproven Martel.LeanIr.heapDirectCache
-unproven Martel.LeanIr.heapDirectMin
 unproven Martel.LeanIr.instBEqRtFn.beq
 unproven Martel.LeanIr.instBEqU64Pair.beq
 unproven Martel.LeanIr.instFastHashU64Pair

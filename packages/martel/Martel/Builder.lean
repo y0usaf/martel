@@ -14,18 +14,20 @@ def tagRef : UInt8 := 251
 def tagTask : UInt8 := 252
 def tagHandle : UInt8 := 253
 
-def bssHeapCur : UInt32 := 0
-def bssHeapEnd : UInt32 := 8
+def bssChunks : UInt32 := 0
+def bssInitDone : UInt32 := 8
 def bssEnvp : UInt32 := 16
 def bssArgv0 : UInt32 := 24
 def bssFreelist : UInt32 := 32
-def heapClasses : Int := 44
-def bssHeapLock : UInt32 := 384
-def bssMtFlag : UInt32 := 392
-def bssWinchFlag : UInt32 := 400
-def bssStdStreams : UInt32 := 408
-def bssInitDone : UInt32 := 432
-def bssMemoBase : UInt32 := 440
+def bssHeapLock : UInt32 := 808
+def bssMtFlag : UInt32 := 816
+def bssWinchFlag : UInt32 := 824
+def bssStdStreams : UInt32 := 832
+def bssSearch : UInt32 := 856
+def bssUnitsUsed : UInt32 := 888
+def bssUnitsLeft : UInt32 := 896
+def bssUnitsNew : UInt32 := 904
+def bssMemoBase : UInt32 := 912
 def taskStackBytes : Int := 2 * 1024 * 1024
 
 structure U64Pair where
@@ -263,12 +265,16 @@ structure RtIds where
   baPushSlow : UInt32
   ioRename : UInt32
   ioChmod : UInt32
+  takeUnits : UInt32
+  sweep : UInt32
+  giveBack : UInt32
+  wait : UInt32
   deriving Inhabited
 
 def RtIds.reserve (funcs : Array IrFunc) : RtIds × Array IrFunc := Id.run do
   let base := funcs.size
   let mut fs := funcs
-  for _ in [0:158] do
+  for _ in [0:162] do
     fs := fs.push {}
   let id (k : Nat) : UInt32 := (base + k).toUInt32
   let rt : RtIds := {
@@ -310,7 +316,7 @@ def RtIds.reserve (funcs : Array IrFunc) : RtIds × Array IrFunc := Id.run do
     strHash := id 143, strIsValidPos := id 144, nameEq := id 145, natGcd := id 146, regionRead := id 147
     allocSlow := id 148, freeSlow := id 149, allocCtorSlow := id 150, arrPushSlow := id 151
     arrPopSlow := id 152, arrSwapSlow := id 153, arrUsetSlow := id 154, baPushSlow := id 155
-    ioRename := id 156, ioChmod := id 157
+    ioRename := id 156, ioChmod := id 157, takeUnits := id 158, sweep := id 159, giveBack := id 160, wait := id 161
   }
   return (rt, fs)
 
@@ -334,7 +340,7 @@ def runtimeNames : Array String :=
     "taskMap", "taskBind", "mapTask", "promiseNew", "promiseResolve", "setStdin", "setStdout", "setStderr",
     "randomBytes", "strHash", "strIsValidPos", "nameEq", "natGcd", "regionRead", "allocSlow", "freeSlow",
     "allocCtorSlow", "arrPushSlow", "arrPopSlow", "arrSwapSlow", "arrUsetSlow", "baPushSlow",
-    "ioRename", "ioChmod"]
+    "ioRename", "ioChmod", "takeUnits", "sweep", "giveBack", "wait"]
 
 def setFn (fs : Array IrFunc) (id : UInt32) (f : IrFunc) : Array IrFunc := arrSet fs id.toNat f
 

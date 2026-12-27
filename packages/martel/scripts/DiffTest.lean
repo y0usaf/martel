@@ -1608,7 +1608,62 @@ def cmdSemantics (c : Cfg) (sem : String) (groups : Array (String × Array (Nat 
   IO.println s!"semantics: {tally vs}"
   return if vs.any (·.2 matches .bad ..) then 1 else 0
 
-def memorySource : String := "def grow (n : Nat) : IO Nat := do
+def memorySource : String := "@[extern \"syscall\"] opaque Posix.syscall6 (nr a b c d e f : USize) : BaseIO USize
+
+def next (s : UInt64) : UInt64 :=
+  let s := s ^^^ (s <<< 13)
+  let s := s ^^^ (s >>> 7)
+  s ^^^ (s <<< 17)
+
+def blockSize (r : UInt64) : Nat :=
+  let part := (r >>> 8).toNat % 1000
+  (r >>> 20).toNat % (if part < 700 then 520 else if part < 850 then 2100 else if part < 960 then 9000 else if part < 995 then 70000 else 400000)
+
+def intact (first : UInt8) (b : ByteArray) : Bool := Id.run do
+  for i in [0:b.size] do
+    if b.get! i != first + i.toUInt8 then return false
+  return true
+
+def make (first : UInt8) (n : Nat) : ByteArray := Id.run do
+  let mut b := ByteArray.empty
+  for i in [0:n] do b := b.push (first + i.toUInt8)
+  return b
+
+def churn (steps slots : Nat) (seed : UInt64) : IO Nat := do
+  let mut live : Array (UInt8 × ByteArray × List Nat) := Array.replicate slots (0, ByteArray.empty, [])
+  let mut s := seed
+  let mut wrong := 0
+  for _ in [0:steps] do
+    s := next s
+    let at_ := (s >>> 32).toNat % slots
+    let (first, b, l) := live[at_]!
+    unless intact first b && l == List.range l.length do wrong := wrong + 1
+    live := live.set! at_ (0, ByteArray.empty, [])
+    if b.isEmpty then live := live.set! at_ (s.toUInt8, make s.toUInt8 (blockSize s), List.range (blockSize s % 40))
+  for (first, b, l) in live do
+    unless intact first b && l == List.range l.length do wrong := wrong + 1
+  return wrong
+
+def privateKb : IO Nat := do
+  let _ ← Posix.syscall6 7 0 0 100 0 0 0
+  let some line := ((← IO.FS.readFile \"/proc/self/smaps_rollup\").splitOn \"\\n\").find? (·.startsWith \"Private_Dirty\") | return 0
+  return (line.toList.filter Char.isDigit).foldl (fun n c => 10 * n + (c.toNat - 48)) 0
+
+def givesBack (threads : Nat) : IO UInt32 := do
+  let start ← privateKb
+  let mut tasks := #[]
+  for t in [0:threads] do tasks := tasks.push (← IO.asTask (churn 4000 200 (t + 2).toUInt64))
+  let mut wrong ← churn 100000 1000 1
+  for t in tasks do
+    match t.get with
+    | .ok n => wrong := wrong + n
+    | .error _ => wrong := wrong + 1
+  let now ← privateKb
+  if wrong != 0 then IO.eprintln s!\"{wrong} blocks changed\"
+  if now > start + 1000 then IO.eprintln s!\"{start} KB at the start, {now} KB after all was freed\"
+  return if wrong == 0 && now ≤ start + 1000 then 0 else 1
+
+def grow (n : Nat) : IO Nat := do
   let mut xs : List Nat := []
   for i in [0:n] do xs := i :: xs
   return xs.length
@@ -1627,13 +1682,15 @@ def main (args : List String) : IO UInt32 := do
   match args.headD \"\" with
   | \"small\" => IO.println (← grow 10000000)
   | \"large\" => IO.println (← growBytes 1000)
+  | \"back\" => return ← givesBack 0
+  | \"backthreads\" => return ← givesBack 3
   | \"thread\" => IO.println (← growThreads 200)
   | _ => IO.println (← grow 1000)
   return 0
 "
 
 def memoryStep : String :=
-  "for k in none small large thread; do (ulimit -v 60000; ulimit -c 0; timeout -k 1 20 ./martel $k >$k.out 2>$k.err; echo $? >$k.rc); done"
+  "for k in none back backthreads small large thread; do (ulimit -v 60000; ulimit -c 0; timeout -k 1 20 ./martel $k >$k.out 2>$k.err; echo $? >$k.rc); done"
 
 def cmdMemory (c : Cfg) : IO UInt32 := do
   let dir := s!"{c.work}/memory"
@@ -1646,7 +1703,7 @@ def cmdMemory (c : Cfg) : IO UInt32 := do
     return 1
   let _ ← shell dir memoryStep
   let mut bad := 0
-  for (k, rc, err) in [("none", "0", ""), ("small", "1", "INTERNAL PANIC: out of memory\n"),
+  for (k, rc, err) in [("none", "0", ""), ("back", "0", ""), ("backthreads", "0", ""), ("small", "1", "INTERNAL PANIC: out of memory\n"),
       ("large", "1", "INTERNAL PANIC: out of memory\n"), ("thread", "1", "INTERNAL PANIC: out of memory\n")] do
     let gotRc := (← IO.FS.readFile s!"{dir}/{k}.rc").trimAscii.toString
     let gotErr ← IO.FS.readFile s!"{dir}/{k}.err"

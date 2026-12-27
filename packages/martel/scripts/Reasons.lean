@@ -95,4 +95,39 @@ unproven MartelDigest.ofToolchain | only reads the files of a Lean install and d
 unproven MartelDigest.toolchainFiles | the list of files of a Lean install that are digested
 unproven MartelPins.text | text written when martel is built
 unproven main of MartelPinTool | prints the record of the Lean and exporter martel is built with
+unproven Martel.LeanIr.buildGiveBack | runtime code martel emits; the memory step of scripts/DiffTest.lean fills, checks and frees random blocks and measures what is given back
+unproven Martel.LeanIr.buildSweep | runtime code martel emits; the memory step of scripts/DiffTest.lean fills, checks and frees random blocks and measures what is given back
+unproven Martel.LeanIr.buildTakeUnits | runtime code martel emits; the memory step of scripts/DiffTest.lean fills, checks and frees random blocks and measures what is given back
+unproven Martel.LeanIr.emitNewChunk | runtime code martel emits; the memory step of scripts/DiffTest.lean fills, checks and frees random blocks and measures what is given back
+unproven Martel.LeanIr.emitPutBack | runtime code martel emits; the memory step of scripts/DiffTest.lean fills, checks and frees random blocks and measures what is given back
+unproven Martel.LeanIr.emitPlace | runtime code martel emits; the memory step of scripts/DiffTest.lean fills, checks and frees random blocks and measures what is given back
+unproven Martel.LeanIr.emitUnitOf | runtime code martel emits; the memory step of scripts/DiffTest.lean fills, checks and frees random blocks and measures what is given back
+unproven Martel.LeanIr.buildWait | runtime code martel emits: poll, with a sweep once 20 ms pass without an event; the memory step of scripts/DiffTest.lean runs it
+unproven Martel.LeanIr.emitSpanBits | emitSpanBits_computes in Martel/Semantics/Heap.lean proves which bits the emitted instructions give
+unproven Martel.LeanIr.emitWholePages | emitWholePages_computes in Martel/Semantics/Heap.lean proves which bits the emitted instructions give
+unproven Martel.LeanIr.emitSpare | emitSpare_computes and spare_isSet in Martel/Semantics/Heap.lean prove that only pages without a used unit are given back
+unproven Martel.LeanIr.bssChunks | where the runtime keeps its first chunk
+unproven Martel.LeanIr.bssSearch | where the runtime keeps the place its next search starts
+unproven Martel.LeanIr.bssUnitsUsed | where the runtime counts the units in use
+unproven Martel.LeanIr.bssUnitsLeft | where the runtime counts down to its next sweep
+unproven Martel.LeanIr.bssUnitsNew | where the runtime counts units taken since it last gave memory back
+unproven Martel.LeanIr.unitBytes | a number: the bytes of one unit
+unproven Martel.LeanIr.unitFree | a number: place of the free count in a unit
+unproven Martel.LeanIr.unitBlocks | a number: place of the block count in a unit
+unproven Martel.LeanIr.unitChunk | a number: place of the chunk's address in a unit
+unproven Martel.LeanIr.smallMax | a number: the largest block that shares a unit
+unproven Martel.LeanIr.smallClasses | a number: how many sizes share a unit
+unproven Martel.LeanIr.spanMax | a number: the largest block kept in a chunk
+unproven Martel.LeanIr.classes | a number: how many lists of free blocks there are
+unproven Martel.LeanIr.largeCache | a number: the bytes of large blocks kept for reuse
+unproven Martel.LeanIr.chunkWords | a number: 64 units per word of a chunk's table
+unproven Martel.LeanIr.chunkBytes | a number: the bytes of a chunk
+unproven Martel.LeanIr.chunkUsed | a number: place of the used bits in a chunk
+unproven Martel.LeanIr.chunkTouched | a number: place of the touched bits in a chunk
+unproven Martel.LeanIr.chunkHead | a number: the bits of the units a chunk's own table takes
+unproven Martel.LeanIr.sweepLeast | a number: units handed out before a sweep is worth it
+unproven Martel.LeanIr.sweepShift | a number: the share of the units in use that is handed out before the next sweep
+unproven Martel.LeanIr.hugeLeast | a number: units in use before huge pages are asked for
+unproven Martel.LeanIr.restLeast | a number: units taken before giving back is worth it
+unproven Martel.LeanIr.restAfter | a number: milliseconds without an event that count as quiet
 "
