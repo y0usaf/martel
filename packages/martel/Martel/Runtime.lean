@@ -14,7 +14,11 @@ def emitCoreRuntime (funcs : Array IrFunc) (rt : RtIds) (ro : RodataPool)
     (papArities : Array Nat) : Array IrFunc × RodataPool := Id.run do
   let mut fs := funcs
   let mut ro := ro
-  fs := setFn fs rt.alloc buildAlloc
+  fs := setFn fs rt.alloc (buildAlloc rt)
+  fs := setFn fs rt.takeUnits (buildTakeUnits rt)
+  fs := setFn fs rt.sweep buildSweep
+  fs := setFn fs rt.giveBack (buildGiveBack rt)
+  fs := setFn fs rt.wait (buildWait rt)
   fs := setFn fs rt.free buildFree
   fs := setFn fs rt.del (buildDel rt)
   fs := setFn fs rt.inc buildInc

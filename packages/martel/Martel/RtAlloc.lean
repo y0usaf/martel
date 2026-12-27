@@ -4,211 +4,513 @@ namespace Martel.LeanIr
 
 open Martel.Ir Bld
 
-def heapDirectMin : Int := 64 * 1024
-def heapDirectCache : Int := 2048 * 1024
+def unitBytes : Nat := 1024
+def smallMax : Nat := 512
+def spanMax : Nat := 65520
+def smallClasses : Nat := 32
+def classes : Nat := 97
+def largeCache : Int := 2048 * 1024
+def unitFree : Int := 4
+def unitBlocks : Int := 6
+def unitChunk : Int := 8
+def chunkWords : Nat := 64
+def chunkBytes : Nat := chunkWords * 64 * unitBytes
+def chunkUsed : Int := 64
+def chunkTouched : Int := 576
+def chunkHead : Nat := 3
+def sweepLeast : Nat := 256
+def sweepShift : Nat := 2
+def hugeLeast : Nat := 12288
+def restLeast : Int := 16
+def restAfter : Int := 20
 
-def buildAlloc : IrFunc := mkFn .i64 do
-    let raw_sz ← allocI64
-    let sz_tmp ← ibinImm .add raw_sz 15
-    let sz ← ibinImm .and sz_tmp (-16)
-    let lbl_min_ok ← freshLbl
-    brCmpImm .uge sz 16 lbl_min_ok
-    let c16 ← cI64 16
-    mov sz c16
-    label lbl_min_ok
-    let lbl_direct ← freshLbl
-    brCmpImm .ugt sz heapDirectMin lbl_direct
-    let cls ← allocI64
-    let bsz ← allocI64
-    let lbl_have ← freshLbl
-    let lbl_big ← freshLbl
-    brCmpImm .ugt sz 512 lbl_big
-    let small_cls ← ibinImm .ushr sz 4
-    mov cls small_cls
-    let small_bsz ← ibinImm .add sz 16
-    mov bsz small_bsz
-    jmp lbl_have
-    label lbl_big
-    let pow ← cI64 1024
-    let c33 ← cI64 33
-    mov cls c33
-    let lbl_pow ← freshLbl
-    let lbl_pow_done ← freshLbl
-    label lbl_pow
-    brCmp .uge pow sz lbl_pow_done
-    let pow2 ← ibinImm .shl pow 1
-    mov pow pow2
+def emitUnitOf (obj : VReg) : BldM VReg := ibinImm .and obj (-unitBytes : Int)
+
+def emitSpanBits (units bit : VReg) : BldM VReg := do
+  let width ← cI64 64
+  let spare ← ibin .sub width units
+  let all ← cI64 (-1)
+  let ones ← ibin .ushr all spare
+  ibin .shl ones bit
+
+def emitPlace (chunk word bit : VReg) : BldM VReg := do
+  let row ← ibinImm .shl word 6
+  let place ← ibin .add row bit
+  let off ← ibinImm .shl place 10
+  ibin .add chunk off
+
+def emitNewChunk (last : VReg) : BldM VReg := do
+  let chunk ← allocI64
+  let bytes ← cI64 chunkBytes
+  emit (.mmapAnon chunk bytes)
+  let usedAt ← leaBss bssUnitsUsed
+  let used ← load .i64 usedAt 0
+  let lPlain ← freshLbl
+  brCmpImm .ult used hugeLeast lPlain
+  let huge ← cI64 14
+  let _ ← syscall 28 #[chunk, bytes, huge]
+  label lPlain
+  let lEnd ← freshLbl
+  let lEnded ← freshLbl
+  label lEnd
+  let after ← load .i64 last 0
+  brCmpImm .eq after 0 lEnded
+  mov last after
+  jmp lEnd
+  label lEnded
+  store .i64 last 0 chunk
+  storeImm .i64 chunk chunkUsed chunkHead
+  storeImm .i64 chunk chunkTouched chunkHead
+  pure chunk
+
+def buildTakeUnits (rt : RtIds) : IrFunc := mkFn .i64 do
+    let units ← allocI64
+    let search ← leaBss bssSearch
+    let leftAt ← leaBss bssUnitsLeft
+    let bits ← allocI64
+    let k ← allocI64
+    let lSearch ← freshLbl
+    let lChunk ← freshLbl
+    let lWord ← freshLbl
+    let lShrink ← freshLbl
+    let lShrunk ← freshLbl
+    let lNextWord ← freshLbl
+    let lFound ← freshLbl
+    label lSearch
+    let chunk ← load .i64 search 0
+    let word ← load .i64 search 8
+    let last ← leaBss bssChunks
+    let full ← cI64 1
+    label lChunk
+    let lSome ← freshLbl
+    brCmpImm .ne chunk 0 lSome
+    let fresh ← emitNewChunk last
+    mov chunk fresh
+    label lSome
+    label lWord
+    let taken ← loadIdx .i64 chunk word 8 chunkUsed
+    let free ← ibinImm .xor taken (-1)
+    brCmpImm .eq free 0 lNextWord
+    let lKnown ← freshLbl
+    brCmpImm .eq full 0 lKnown
+    store .i64 search 0 chunk
+    store .i64 search 8 word
+    let no ← cI64 0
+    mov full no
+    label lKnown
+    mov bits free
+    mov k units
+    label lShrink
+    brCmpImm .ule k 1 lShrunk
+    let half ← ibinImm .ushr k 1
+    let moved ← ibin .ushr bits half
+    let both ← ibin .and bits moved
+    mov bits both
+    let rest ← ibin .sub k half
+    mov k rest
+    jmp lShrink
+    label lShrunk
+    brCmpImm .ne bits 0 lFound
+    label lNextWord
+    let word1 ← ibinImm .add word 1
+    mov word word1
+    brCmpImm .ult word chunkWords lWord
+    let first ← cI64 0
+    mov word first
+    mov last chunk
+    let next ← load .i64 chunk 0
+    mov chunk next
+    jmp lChunk
+    label lFound
+    let bit ← un .tzcnt bits
+    let span ← emitSpanBits units bit
+    let left ← load .i64 leftAt 0
+    let touched ← loadIdx .i64 chunk word 8 chunkTouched
+    let known ← ibin .and touched span
+    let lTake ← freshLbl
+    brCmp .eq known span lTake
+    brCmpImm .gt left 0 lTake
+    callVoid rt.sweep #[]
+    jmp lSearch
+    label lTake
+    let touched1 ← ibin .or touched span
+    storeIdx .i64 chunk word 8 chunkTouched touched1
+    let used ← loadIdx .i64 chunk word 8 chunkUsed
+    let used1 ← ibin .or used span
+    storeIdx .i64 chunk word 8 chunkUsed used1
+    let less ← ibin .sub left units
+    store .i64 leftAt 0 less
+    for count in [bssUnitsNew, bssUnitsUsed] do
+      let countAt ← leaBss count
+      let old ← load .i64 countAt 0
+      let more ← ibin .add old units
+      store .i64 countAt 0 more
+    let unit ← emitPlace chunk word bit
+    store .i64 unit unitChunk chunk
+    ret unit
+    pure #[(units, .i64)]
+
+def buildSweep : IrFunc := mkFn .unit do
+    let usedAt ← leaBss bssUnitsUsed
+    let lists ← leaBss bssFreelist
+    let zero ← cI64 0
+    let cls ← cI64 1
+    let p ← allocI64
+    let link ← allocI64
+    let lClass ← freshLbl
+    let lCount ← freshLbl
+    let lPick ← freshLbl
+    let lKeep ← freshLbl
+    let lDrop ← freshLbl
+    let lNext ← freshLbl
+    label lClass
+    let list ← lea lists cls 8 0
+    let start ← load .i64 list 0
+    brCmpImm .eq start 0 lNext
+    let units ← ibinImm .sub cls smallClasses
+    let lUnits ← freshLbl
+    brCmpImm .gt units 0 lUnits
+    let one ← cI64 1
+    mov units one
+    label lUnits
+    mov p start
+    label lCount
+    let unit ← emitUnitOf p
+    let n ← load .u16 unit unitFree
+    let n1 ← ibinImm .add n 1
+    store .u16 unit unitFree n1
+    let q ← load .i64 p 8
+    mov p q
+    brCmpImm .ne p 0 lCount
+    mov p start
+    mov link list
+    label lPick
+    let unit ← emitUnitOf p
+    let q ← load .i64 p 8
+    let n ← load .u16 unit unitFree
+    brCmpImm .eq n 0 lKeep
+    brCmpImm .eq n 0xffff lDrop
+    storeImm .u16 unit unitFree 0
+    let blocks ← load .u16 unit unitBlocks
+    brCmp .ne n blocks lKeep
+    storeImm .u16 unit unitFree 0xffff
+    let chunk ← load .i64 unit unitChunk
+    let off ← ibin .sub unit chunk
+    let place ← ibinImm .ushr off 10
+    let word ← ibinImm .ushr place 6
+    let bit ← ibinImm .and place 63
+    let span ← emitSpanBits units bit
+    let old ← loadIdx .i64 chunk word 8 chunkUsed
+    let left ← ibin .sub old span
+    storeIdx .i64 chunk word 8 chunkUsed left
+    let used ← load .i64 usedAt 0
+    let fewer ← ibin .sub used units
+    store .i64 usedAt 0 fewer
+    jmp lDrop
+    label lKeep
+    store .i64 link 0 p
+    let tail ← ibinImm .add p 8
+    mov link tail
+    label lDrop
+    mov p q
+    brCmpImm .ne p 0 lPick
+    store .i64 link 0 zero
+    label lNext
     let cls1 ← ibinImm .add cls 1
     mov cls cls1
-    jmp lbl_pow
-    label lbl_pow_done
-    let big_bsz ← ibinImm .add pow 16
-    mov bsz big_bsz
-    label lbl_have
+    brCmpImm .ult cls classes lClass
+    let chunks ← leaBss bssChunks
+    let first ← load .i64 chunks 0
+    let search ← leaBss bssSearch
+    store .i64 search 0 first
+    store .i64 search 8 zero
+    let used ← load .i64 usedAt 0
+    let left ← ibinImm .ushr used sweepShift
+    let lLeft ← freshLbl
+    brCmpImm .uge left sweepLeast lLeft
+    let least ← cI64 sweepLeast
+    mov left least
+    label lLeft
+    let leftAt ← leaBss bssUnitsLeft
+    store .i64 leftAt 0 left
+    retVoid
+    pure #[]
+
+def emitWholePages (bits : VReg) (op : IBinOp) : BldM VReg := do
+  let one ← ibinImm .ushr bits 1
+  let two ← ibin op bits one
+  let next ← ibinImm .ushr two 2
+  let four ← ibin op two next
+  let firsts ← cU64 0x1111111111111111
+  let pages ← ibin .and four firsts
+  let pair ← ibinImm .shl pages 1
+  let pairs ← ibin .or pages pair
+  let rest ← ibinImm .shl pairs 2
+  ibin .or pairs rest
+
+def emitSpare (used touched : VReg) : BldM VReg := do
+  let unused ← ibinImm .xor used (-1)
+  let empty ← emitWholePages unused .and
+  let resident ← emitWholePages touched .or
+  ibin .and empty resident
+
+def buildGiveBack (rt : RtIds) : IrFunc := mkFn .unit do
     let locked ← emitHeapLock
-    let blk ← allocI64
-    let fl_base ← leaBss bssFreelist
-    let head ← loadIdx .i64 fl_base cls 8 0
-    let lbl_bump ← freshLbl
-    let lbl_out ← freshLbl
-    brCmpImm .eq head 0 lbl_bump
-    let next ← load .i64 head 8
-    storeIdx .i64 fl_base cls 8 0 next
-    mov blk head
-    jmp lbl_out
-    label lbl_bump
-    let cur_addr ← leaBss bssHeapCur
-    let end_addr ← leaBss bssHeapEnd
-    let cur ← load .i64 cur_addr 0
-    let end_ ← load .i64 end_addr 0
-    let nxt ← ibin .add cur bsz
-    let lbl_refill ← freshLbl
-    brCmpImm .eq cur 0 lbl_refill
-    brCmp .ugt nxt end_ lbl_refill
-    store .i64 cur_addr 0 nxt
-    mov blk cur
-    jmp lbl_out
-    label lbl_refill
-    let chunk_sz ← cI64 (16 * 1024 * 1024)
-    let p ← allocI64
-    emit (.mmapAnon p chunk_sz)
-    let lbl_first ← freshLbl
-    brCmpImm .eq cur 0 lbl_first
-    let advice ← cI64 14
-    let _ ← syscall 28 #[p, chunk_sz, advice]
-    label lbl_first
-    let new_end ← ibin .add p chunk_sz
-    let new_cur ← ibin .add p bsz
-    store .i64 cur_addr 0 new_cur
-    store .i64 end_addr 0 new_end
-    mov blk p
-    label lbl_out
-    emitHeapUnlock locked
-    store .i64 blk 0 cls
-    let obj ← ibinImm .add blk 16
-    ret obj
-    label lbl_direct
-    let dsz ← ibinImm .add sz (32 + 4095)
-    let dal ← ibinImm .and dsz (-4096)
-    let dp ← allocI64
-    let dlocked ← emitHeapLock
-    let link ← allocI64
-    let dc_head ← leaBss bssFreelist
-    mov link dc_head
-    let best ← allocI64
+    callVoid rt.sweep #[]
     let zero ← cI64 0
-    mov best zero
-    let best_len ← allocI64
-    let dq ← ibinImm .ushr dal 2
-    let dcap ← ibin .add dal dq
-    mov best_len dcap
-    let lbl_scan ← freshLbl
-    let lbl_next ← freshLbl
-    let lbl_scanned ← freshLbl
-    let lbl_miss ← freshLbl
-    let lbl_dhave ← freshLbl
-    label lbl_scan
+    let newAt ← leaBss bssUnitsNew
+    store .i64 newAt 0 zero
+    let cache ← leaBss bssFreelist
+    let large ← load .i64 cache 0
+    store .i64 cache 0 zero
+    let chunks ← leaBss bssChunks
+    let chunk ← load .i64 chunks 0
+    let advice ← cI64 4
+    let lChunk ← freshLbl
+    let lWord ← freshLbl
+    let lRun ← freshLbl
+    let lNextWord ← freshLbl
+    let lDone ← freshLbl
+    label lChunk
+    brCmpImm .eq chunk 0 lDone
+    let word ← cI64 0
+    label lWord
+    let used ← loadIdx .i64 chunk word 8 chunkUsed
+    let touched ← loadIdx .i64 chunk word 8 chunkTouched
+    let give ← emitSpare used touched
+    let kept ← ibinImm .xor give (-1)
+    let touched1 ← ibin .and touched kept
+    storeIdx .i64 chunk word 8 chunkTouched touched1
+    label lRun
+    brCmpImm .eq give 0 lNextWord
+    let bit ← un .tzcnt give
+    let one ← cI64 1
+    let low ← ibin .shl one bit
+    let carried ← ibin .add give low
+    let end_ ← cI64 64
+    let lEnd ← freshLbl
+    brCmpImm .eq carried 0 lEnd
+    let stop ← un .tzcnt carried
+    mov end_ stop
+    label lEnd
+    let start ← emitPlace chunk word bit
+    let run ← ibin .sub end_ bit
+    let bytes ← ibinImm .shl run 10
+    let _ ← syscall 28 #[start, bytes, advice]
+    let rest ← ibin .and give carried
+    mov give rest
+    jmp lRun
+    label lNextWord
+    let word1 ← ibinImm .add word 1
+    mov word word1
+    brCmpImm .ult word chunkWords lWord
+    let nextChunk ← load .i64 chunk 0
+    mov chunk nextChunk
+    jmp lChunk
+    label lDone
+    emitHeapUnlock locked
+    let lLarge ← freshLbl
+    let lRet ← freshLbl
+    label lLarge
+    brCmpImm .eq large 0 lRet
+    let after ← load .i64 large 24
+    let bytes ← load .i64 large 8
+    emit (.munmap large bytes)
+    mov large after
+    jmp lLarge
+    label lRet
+    retVoid
+    pure #[]
+
+def buildWait (rt : RtIds) : IrFunc := mkFn .i64 do
+    let fds ← allocI64
+    let count ← allocI64
+    let ms ← allocI64
+    let lWait ← freshLbl
+    let newAt ← leaBss bssUnitsNew
+    let new ← load .i64 newAt 0
+    brCmpImm .ult new restLeast lWait
+    brCmpImm .ule ms restAfter lWait
+    let short ← cI64 restAfter
+    let got ← syscall 7 #[fds, count, short]
+    let lQuiet ← freshLbl
+    brCmpImm .eq got 0 lQuiet
+    ret got
+    label lQuiet
+    callVoid rt.giveBack #[]
+    let sign ← ibinImm .and ms 0x80000000
+    brCmpImm .ne sign 0 lWait
+    let less ← ibinImm .sub ms restAfter
+    mov ms less
+    label lWait
+    let r ← syscall 7 #[fds, count, ms]
+    ret r
+    pure #[(fds, .i64), (count, .i64), (ms, .i64)]
+
+def buildAlloc (rt : RtIds) : IrFunc := mkFn .i64 do
+    let raw ← allocI64
+    let up ← ibinImm .add raw 15
+    let sz ← ibinImm .and up (-16)
+    let lSized ← freshLbl
+    brCmpImm .uge sz 16 lSized
+    let c16 ← cI64 16
+    mov sz c16
+    label lSized
+    let lLarge ← freshLbl
+    brCmpImm .ugt sz spanMax lLarge
+    let cls ← ibinImm .ushr sz 4
+    let units ← cI64 1
+    let lHave ← freshLbl
+    brCmpImm .ule sz smallMax lHave
+    let whole ← ibinImm .add sz (16 + unitBytes - 1)
+    let span ← ibinImm .ushr whole 10
+    mov units span
+    let wide ← ibinImm .add span smallClasses
+    mov cls wide
+    label lHave
+    let locked ← emitHeapLock
+    let lists ← leaBss bssFreelist
+    let obj ← loadIdx .i64 lists cls 8 0
+    let lEmpty ← freshLbl
+    let lOut ← freshLbl
+    brCmpImm .eq obj 0 lEmpty
+    let next ← load .i64 obj 8
+    storeIdx .i64 lists cls 8 0 next
+    jmp lOut
+    label lEmpty
+    let unit ← call rt.takeUnits #[units]
+    store .i64 unit 0 cls
+    let first ← ibinImm .add unit 16
+    mov obj first
+    let blocks ← cI64 1
+    let end_ ← ibinImm .add unit unitBytes
+    let link ← lea lists cls 8 0
+    let p ← ibin .add first sz
+    let lThread ← freshLbl
+    let lLast ← freshLbl
+    label lThread
+    let q ← ibin .add p sz
+    brCmp .ugt q end_ lLast
+    store .i64 link 0 p
+    let tail ← ibinImm .add p 8
+    mov link tail
+    mov p q
+    let blocks1 ← ibinImm .add blocks 1
+    mov blocks blocks1
+    jmp lThread
+    label lLast
+    storeImm .i64 link 0 0
+    store .u16 unit unitBlocks blocks
+    label lOut
+    emitHeapUnlock locked
+    ret obj
+    label lLarge
+    let wide ← ibinImm .add sz (16 + 4095)
+    let bytes ← ibinImm .and wide (-4096)
+    let locked ← emitHeapLock
+    let link ← allocI64
+    let cache ← leaBss bssFreelist
+    mov link cache
+    let best ← cI64 0
+    let quarter ← ibinImm .ushr bytes 2
+    let bestLen ← ibin .add bytes quarter
+    let lScan ← freshLbl
+    let lNext ← freshLbl
+    let lScanned ← freshLbl
+    let lMiss ← freshLbl
+    label lScan
     let cur ← load .i64 link 0
-    brCmpImm .eq cur 0 lbl_scanned
-    let clen ← load .i64 cur 8
-    brCmp .ult clen dal lbl_next
-    brCmp .ugt clen best_len lbl_next
+    brCmpImm .eq cur 0 lScanned
+    let len ← load .i64 cur 8
+    brCmp .ult len bytes lNext
+    brCmp .ugt len bestLen lNext
     mov best link
-    mov best_len clen
-    label lbl_next
-    let nl ← ibinImm .add cur 24
-    mov link nl
-    jmp lbl_scan
-    label lbl_scanned
-    brCmpImm .eq best 0 lbl_miss
+    mov bestLen len
+    label lNext
+    let after ← ibinImm .add cur 24
+    mov link after
+    jmp lScan
+    label lScanned
+    brCmpImm .eq best 0 lMiss
     let hit ← load .i64 best 0
-    let hnext ← load .i64 hit 24
-    store .i64 best 0 hnext
-    mov dp hit
-    jmp lbl_dhave
-    label lbl_miss
-    emitHeapUnlock dlocked
-    let dbase ← allocI64
-    emit (.mmapAnon dbase dal)
-    let dblk ← ibinImm .add dbase 16
-    let z ← cI64 0
-    store .i64 dblk 0 z
-    store .i64 dblk 8 dal
-    let dobj ← ibinImm .add dbase 32
-    ret dobj
-    label lbl_dhave
-    emitHeapUnlock dlocked
-    let hobj ← ibinImm .add dp 16
-    ret hobj
-    pure #[(raw_sz, .i64)]
+    let after ← load .i64 hit 24
+    store .i64 best 0 after
+    emitHeapUnlock locked
+    let obj ← ibinImm .add hit 16
+    ret obj
+    label lMiss
+    emitHeapUnlock locked
+    let base ← allocI64
+    emit (.mmapAnon base bytes)
+    store .i64 base 8 bytes
+    let obj ← ibinImm .add base 16
+    ret obj
+    pure #[(raw, .i64)]
+
+def emitPutBack (obj cls : VReg) : BldM Unit := do
+  storeImm .u32 obj 0 0
+  let lists ← leaBss bssFreelist
+  let head ← loadIdx .i64 lists cls 8 0
+  store .i64 obj 8 head
+  storeIdx .i64 lists cls 8 0 obj
 
 def buildFree : IrFunc := mkFn .unit do
     let obj ← allocI64
-    let lbl_ret ← freshLbl
-    brCmpImm .eq obj 0 lbl_ret
-    brTestImm obj 15 false lbl_ret
-    let blk ← ibinImm .sub obj 16
-    let cls ← load .i64 blk 0
-    let lbl_class ← freshLbl
-    brCmpImm .ne cls 0 lbl_class
-    let len ← load .i64 blk 8
-    let lbl_unmap ← freshLbl
-    brCmpImm .ugt len heapDirectCache lbl_unmap
-    let locked_d ← emitHeapLock
-    let head_addr ← leaBss bssFreelist
-    let old_head ← load .i64 head_addr 0
-    store .i64 blk 24 old_head
-    store .i64 head_addr 0 blk
+    let lRet ← freshLbl
+    brCmpImm .eq obj 0 lRet
+    brTestImm obj 15 false lRet
+    let page ← emitUnitOf obj
+    let cls ← load .u32 page 0
+    let lLarge ← freshLbl
+    brCmpImm .eq cls 0 lLarge
+    let locked ← emitHeapLock
+    emitPutBack obj cls
+    emitHeapUnlock locked
+    retVoid
+    label lLarge
+    let len ← load .i64 page 8
+    let lUnmap ← freshLbl
+    brCmpImm .ugt len largeCache lUnmap
+    let locked ← emitHeapLock
+    let cache ← leaBss bssFreelist
+    let head ← load .i64 cache 0
+    store .i64 page 24 head
+    store .i64 cache 0 page
     let total ← allocI64
     mov total len
     let link ← allocI64
-    let first_link ← ibinImm .add blk 24
-    mov link first_link
-    let victim ← allocI64
-    let zero ← cI64 0
-    mov victim zero
-    let lbl_walk ← freshLbl
-    let lbl_cut ← freshLbl
-    let lbl_walked ← freshLbl
-    label lbl_walk
+    let after ← ibinImm .add page 24
+    mov link after
+    let victim ← cI64 0
+    let lWalk ← freshLbl
+    let lCut ← freshLbl
+    let lWalked ← freshLbl
+    label lWalk
     let cur ← load .i64 link 0
-    brCmpImm .eq cur 0 lbl_walked
-    let clen ← load .i64 cur 8
-    let t2 ← ibin .add total clen
-    mov total t2
-    brCmpImm .ugt total heapDirectCache lbl_cut
-    let nl ← ibinImm .add cur 24
-    mov link nl
-    jmp lbl_walk
-    label lbl_cut
+    brCmpImm .eq cur 0 lWalked
+    let curLen ← load .i64 cur 8
+    let more ← ibin .add total curLen
+    mov total more
+    brCmpImm .ugt total largeCache lCut
+    let after ← ibinImm .add cur 24
+    mov link after
+    jmp lWalk
+    label lCut
     mov victim cur
-    store .i64 link 0 zero
-    label lbl_walked
-    emitHeapUnlock locked_d
-    let lbl_vloop ← freshLbl
-    label lbl_vloop
-    brCmpImm .eq victim 0 lbl_ret
-    let vnext ← load .i64 victim 24
-    let vlen ← load .i64 victim 8
-    let vbase ← ibinImm .sub victim 16
-    emit (.munmap vbase vlen)
-    mov victim vnext
-    jmp lbl_vloop
-    label lbl_unmap
-    let ubase ← ibinImm .sub blk 16
-    emit (.munmap ubase len)
-    retVoid
-    label lbl_class
-    brCmpImm .uge cls heapClasses lbl_ret
-    let z ← cI64 0
-    store .u32 obj 0 z
-    let locked ← emitHeapLock
-    let fl_base ← leaBss bssFreelist
-    let head ← loadIdx .i64 fl_base cls 8 0
-    store .i64 blk 8 head
-    storeIdx .i64 fl_base cls 8 0 blk
+    storeImm .i64 link 0 0
+    label lWalked
     emitHeapUnlock locked
-    label lbl_ret
+    let lDrop ← freshLbl
+    label lDrop
+    brCmpImm .eq victim 0 lRet
+    let next ← load .i64 victim 24
+    let bytes ← load .i64 victim 8
+    emit (.munmap victim bytes)
+    mov victim next
+    jmp lDrop
+    label lUnmap
+    emit (.munmap page len)
+    label lRet
     retVoid
     pure #[(obj, .i64)]
 
@@ -293,15 +595,10 @@ def emitFreeUnshared (rt : RtIds) (obj mt : VReg) : BldM Unit := do
   let lSlow ← freshLbl
   let lDone ← freshLbl
   brCmpImm .ne mt 0 lSlow
-  let blk ← ibinImm .sub obj 16
-  let cls ← load .i64 blk 0
+  let page ← emitUnitOf obj
+  let cls ← load .u32 page 0
   brCmpImm .eq cls 0 lSlow
-  brCmpImm .uge cls heapClasses lSlow
-  storeImm .u32 obj 0 0
-  let fl ← leaBss bssFreelist
-  let head ← loadIdx .i64 fl cls 8 0
-  store .i64 blk 8 head
-  storeIdx .i64 fl cls 8 0 blk
+  emitPutBack obj cls
   jmp lDone
   label lSlow
   callVoid rt.free #[obj]

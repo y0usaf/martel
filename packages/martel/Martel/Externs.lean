@@ -710,7 +710,7 @@ def emitUintOfNat (rt : RtIds) (a : VReg) : BldM VReg := do
   label lDone
   pure out
 
-def emitPosix (op : PosixOp) (args : Array VReg) : BldM VReg := do
+def emitPosix (rt : RtIds) (op : PosixOp) (args : Array VReg) : BldM VReg := do
   match op with
   | .sys nr zeros narrow =>
     let mut cargs := args
@@ -729,8 +729,21 @@ def emitPosix (op : PosixOp) (args : Array VReg) : BldM VReg := do
     label lblDone
     if narrow then un .zeroExt32 out else pure out
   | .dynamic =>
+    let nr := arrGetD args 0 VReg.none
+    let out ← allocI64
+    let lPlain ← freshLbl
+    let lDone ← freshLbl
+    if args.size > 4 then
+      brCmpImm .ne nr 7 lPlain
+      let r ← call rt.wait (args.extract 1 4)
+      mov out r
+      jmp lDone
+    label lPlain
     let (st, len) ← pushArgs (args.extract 1 args.size)
-    withDst (.syscall · (arrGetD args 0 VReg.none) st len)
+    let r ← withDst (.syscall · nr st len)
+    mov out r
+    label lDone
+    pure out
   | .signal =>
     let off ← allocStack 32
     let act ← stackAddr off
@@ -785,7 +798,7 @@ def emitExternCall (funName : String) (args : Array VReg) (rt : RtIds) :
             for k in [0:idxs.size] do
               cargs := cargs.push (arrGetD args (arrGetD idxs k 0) VReg.none)
             call (f.id rt) cargs
-        | .posix op => emitPosix op (args.extract 0 desc.minArity)
+        | .posix op => emitPosix rt op (args.extract 0 desc.minArity)
         | .const v => cI64 v
         | .identity i => pure (arrGetD args i VReg.none)
         | .childPid =>

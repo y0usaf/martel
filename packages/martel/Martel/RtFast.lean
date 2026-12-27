@@ -1,4 +1,5 @@
 import Martel.RtExt
+import Martel.RtAlloc
 
 namespace Martel.LeanIr
 
@@ -21,38 +22,18 @@ def brMt (l : UInt32) : BldM Unit := do
   brCmpImm .ne mt 0 l
 
 def emitFreePop (raw : VReg) (lSlow : UInt32) : BldM VReg := do
-  brCmpImm .eq raw 0 lSlow
-  brCmpImm .ugt raw 512 lSlow
+  brCmpImm .ugt raw smallMax lSlow
   brMt lSlow
   let t ← ibinImm .add raw 15
-  let sz ← ibinImm .and t (-16)
-  let cls ← ibinImm .ushr sz 4
+  let cls ← ibinImm .ushr t 4
   let fl ← leaBss bssFreelist
   let head ← loadIdx .i64 fl cls 8 0
-  let out ← allocI64
-  let lBump ← freshLbl
-  let lHave ← freshLbl
-  brCmpImm .eq head 0 lBump
+  brCmpImm .eq cls 0 lSlow
+  brCmpImm .eq head 0 lSlow
   let nx ← load .i64 head 8
   storeIdx .i64 fl cls 8 0 nx
   emit (.prefetchT0 { base := nx, disp := 8 })
-  mov out head
-  jmp lHave
-  label lBump
-  let curA ← leaBss bssHeapCur
-  let cur ← load .i64 curA 0
-  brCmpImm .eq cur 0 lSlow
-  let endA ← leaBss bssHeapEnd
-  let e ← load .i64 endA 0
-  let bsz ← ibinImm .add sz 16
-  let nxt ← ibin .add cur bsz
-  brCmp .ugt nxt e lSlow
-  store .i64 curA 0 nxt
-  mov out cur
-  label lHave
-  store .i64 out 0 cls
-  let o ← ibinImm .add out 16
-  pure o
+  pure head
 
 def buildAllocFast (rt : RtIds) : IrFunc := fastOr 1 rt.allocSlow fun ps lSlow => do
   let o ← emitFreePop (pArg ps 0) lSlow
@@ -74,16 +55,11 @@ def buildFreeFast (rt : RtIds) : IrFunc := buildFn 1 .unit fun ps => do
   let lSlow ← freshLbl
   brCmpImm .eq obj 0 lRet
   brTestImm obj 15 false lRet
-  let blk ← ibinImm .sub obj 16
-  let cls ← load .i64 blk 0
+  let unit ← emitUnitOf obj
+  let cls ← load .u32 unit 0
   brCmpImm .eq cls 0 lSlow
-  brCmpImm .uge cls heapClasses lRet
   brMt lSlow
-  storeImm .u32 obj 0 0
-  let fl ← leaBss bssFreelist
-  let head ← loadIdx .i64 fl cls 8 0
-  store .i64 blk 8 head
-  storeIdx .i64 fl cls 8 0 blk
+  emitPutBack obj cls
   label lRet
   retVoid
   label lSlow

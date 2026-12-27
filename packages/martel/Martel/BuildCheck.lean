@@ -292,7 +292,7 @@ def runInternalSelfTests : Array String := Id.run do
   let closure (count : I32) : Array Inst :=
     #[.storeImm .u8 ⟨0⟩ VReg.none 1 6 count, .leaFunc ⟨1⟩ 0, .store .i64 { base := ⟨0⟩, disp := 8 } ⟨1⟩, .ret none]
   let raise : Array Inst := #[.call VReg.none .gpr 0 0 1, .ret none]
-  let stubs : RtStubs := { inc := 0, dec := 2, allocCtor := 3, mtBss := 392 }
+  let stubs : RtStubs := { inc := 0, dec := 2, allocCtor := 3, mtBss := Martel.LeanIr.bssMtFlag }
   let few : SizeLimits := { functions := 2, instructions := 4 }
   let usual := Martel.LeanIr.buildInc
   let cases : Array (String × Option RtStubs × SizeLimits × Array IrFunc × String) := #[

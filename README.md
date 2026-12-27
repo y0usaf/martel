@@ -103,11 +103,15 @@ Programs ignore `SIGPIPE`, as with stock Lean, so a write to a closed pipe fails
 
 `martel` stops with an error and writes no executable when the program it would emit has more than 2,097,152 functions or 67,108,864 instructions in one function; when a call, tail call, closure, thread start or signal handler gives a function fewer arguments than it takes; or when the functions that raise and lower reference counts are not the ones its lowering writes. The rules are in `packages/martel/Martel/Limits.lean`.
 
+Freed memory goes back to Linux while a program waits. Blocks of up to 512 bytes share 1 KB units with others of their size, blocks of up to 64 KB take whole units, and larger ones are mapped on their own. A freed block goes on a list for its size, which costs the same as before. Two things empty those lists: a sweep before the heap would touch new memory, which makes empty units free for any size, and `poll`. When nothing has happened for 20 ms and at least 16 KB was taken since the last time, `poll` sweeps, gives every empty page back and goes on waiting for the rest of the time. Programs that never call `poll` keep their memory until they end.
+
+`Martel/Semantics/Heap.lean` proves, for the instructions `martel` emits and every input, that a page is only chosen when none of its four units is in use (`emitSpare_computes`, `spare_isSet`), and that a block of `n` units claims exactly those `n` (`emitSpanBits_computes`, `spanBits_isSet`). The rest of the allocator is tested, not proven: `difftest memory`, below, fills random blocks, checks every byte when it frees them, and measures what was given back.
+
 Known limit: an object's reference count has 4 bytes. If a thread raises a count of 4,294,967,295 while other threads run, it wraps to zero and that object is never freed. An 8-byte helper would carry into the object's size field and corrupt it, so the helper stays as it is. Without threads the count wraps too, and there it can free an object that is still in use: `Array.replicate 4294967297 x`, with `x` on the heap, should leave a count of 1. That takes about 32 GiB and we read it from the code, we did not run it. Stock Lean freezes such a count instead; `martel` does not yet.
 
 ### Compare `martel` with the stock Lean compiler on random programs
 
-`DiffTest.lean` generates well-typed, terminating programs from fixed seeds, builds each with `martel` and with stock Lean's C backend, and compares stdout, stderr, exit code, crashes and memory growth. `cases` holds the smallest program for each mismatch it has found. `memory` runs a program under a small `ulimit -v` and expects `INTERNAL PANIC: out of memory` and exit status 1 for a failed heap chunk, large block and thread stack.
+`DiffTest.lean` generates well-typed, terminating programs from fixed seeds, builds each with `martel` and with stock Lean's C backend, and compares stdout, stderr, exit code, crashes and memory growth. `cases` holds the smallest program for each mismatch it has found. `memory` runs a program under a small `ulimit -v` and expects `INTERNAL PANIC: out of memory` and exit status 1 for a failed heap chunk, large block and thread stack. It also checks random blocks byte by byte, with and without threads, and that freed memory goes back to Linux.
 
 ```sh
 cd packages/martel/scripts

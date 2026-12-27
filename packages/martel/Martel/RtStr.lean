@@ -42,9 +42,18 @@ def emitCountUtf8Chars (ptr : VReg) (len : VReg) : BldM VReg := do
 
 def emitMemcpy (dst : VReg) (src : VReg) (len : VReg) : BldM Unit := do
   let i ← cI64 0
+  let lbl_wide ← freshLbl
   let lbl_q ← freshLbl
   let lbl_b ← freshLbl
   let lbl_done ← freshLbl
+  label lbl_wide
+  let i32 ← ibinImm .add i 32
+  brCmp .ugt i32 len lbl_q
+  let mut four : List (Int × VReg) := []
+  for at_ in [24, 16, 8, 0] do four := (at_, ← loadIdx .i64 src i 1 at_) :: four
+  for (at_, w) in four do storeIdx .i64 dst i 1 at_ w
+  mov i i32
+  jmp lbl_wide
   label lbl_q
   let i8 ← ibinImm .add i 8
   brCmp .ugt i8 len lbl_b
