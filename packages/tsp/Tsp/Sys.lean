@@ -38,7 +38,9 @@ def peek (addr : USize) (n : Nat) : IO ByteArray := do
   if n == 0 then return ByteArray.empty
   withMem fun fd path => do
     let _ ← Posix.write fd addr (USize.ofNat n)
-    IO.FS.readBinFile path
+    let got ← IO.FS.readBinFile path
+    if got.size != n then throw (IO.userError "reading memory failed")
+    pure got
 
 def poke (addr : USize) (data : ByteArray) : IO Unit := do
   if data.isEmpty then return ()
@@ -46,7 +48,7 @@ def poke (addr : USize) (data : ByteArray) : IO Unit := do
     let h ← IO.FS.Handle.mk path .write
     h.write data
     h.flush
-    let _ ← Posix.read fd addr (USize.ofNat data.size)
+    if (← Posix.read fd addr (USize.ofNat data.size)).toNat != data.size then throw (IO.userError "writing memory failed")
 
 def le (width n : Nat) : ByteArray :=
   (List.range width).foldl (fun b i => b.push (UInt8.ofNat (n >>> (8 * i)))) ByteArray.empty
