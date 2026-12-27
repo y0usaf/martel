@@ -802,7 +802,7 @@ def buildBaCopySlice (rt : RtIds) : IrFunc := mkFn .i64 do
     mov ncap new_sz
     let lbl_ex ← freshLbl
     brCmpImm .ne exact 0 lbl_ex
-    let dbl ← ibinImm .shl dcap 1
+    let dbl ← ibinImm .shl dsz 1
     brCmp .uge ncap dbl lbl_ex
     mov ncap dbl
     label lbl_ex
