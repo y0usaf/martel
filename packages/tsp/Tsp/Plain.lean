@@ -104,6 +104,7 @@ def leaf (sym : Symbols) (kind : String) (p : Props) : Option (List String) :=
   | "kbd" => some [String.intercalate "+" ((((p.lookup "keys").bind Json.items?).getD []).map textOf)]
   | "icon" => some []
   | "image" => some [s!"[{t "alt"}]"]
+  | "attachment" => some [s!"[{t "name"}]"]
   | "item" => some [words [t "label", t "detail", t "value"]]
   | "tabs" =>
     let active := t "active"
