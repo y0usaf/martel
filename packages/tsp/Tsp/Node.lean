@@ -80,6 +80,8 @@ def arriving (n : Node) : Node := n.add [("stream", .bool true)]
 def aged (ms : Nat) (n : Node) : Node := n.add [("age", enc ms)]
 def noWrap (n : Node) : Node := n.add [("wrap", .str "none")]
 def hostChips (names : List String) (n : Node) : Node := n.add [("hostChips", enc names)]
+
+def composerPart (part : String) (n : Node) : Node := n.add [("composerPart", .str part)]
 def headed (n head : Node) : Node := n.slot "head" (some head)
 def tone (t : Tone) (n : Node) : Node := n.add [("tone", enc t)]
 def tooltip (s : String) (n : Node) : Node := n.add [("title", .str s)]
@@ -216,6 +218,12 @@ def icon (name : Icon) : Node := make "icon" [("name", enc name)]
 
 def image (blob : Blob) (alt : String) (width height : Option Nat := none) : Node :=
   make "image" ([("blob", .str blob.id), ("alt", .str alt)] ++ opt "w" width ++ opt "h" height)
+
+def attachment (name : String) (variant : Option String := none) (blob : Option Blob := none)
+    (path : Option String := none) (size : Option Nat := none) (removable : Bool := false) : Node :=
+  make "attachment" ([("name", .str name)] ++ opt "variant" variant ++
+    (blob.map fun b => ("blob", .str b.id)).toList ++ opt "path" path ++ opt "size" size ++
+    flag "removable" removable)
 
 def item (label : Text) (detail value : Option Text := none) (icon : Option Icon := none)
     (hint : List String := []) (disabled : Bool := false) : Node :=
