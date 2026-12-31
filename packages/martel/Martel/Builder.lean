@@ -23,11 +23,11 @@ def bssHeapLock : UInt32 := 808
 def bssMtFlag : UInt32 := 816
 def bssWinchFlag : UInt32 := 824
 def bssStdStreams : UInt32 := 832
-def bssSearch : UInt32 := 856
-def bssUnitsUsed : UInt32 := 888
-def bssUnitsLeft : UInt32 := 896
-def bssUnitsNew : UInt32 := 904
-def bssMemoBase : UInt32 := 912
+def bssSearch : UInt32 := 880
+def bssUnitsUsed : UInt32 := 912
+def bssUnitsLeft : UInt32 := 920
+def bssUnitsNew : UInt32 := 928
+def bssMemoBase : UInt32 := 936
 def taskStackBytes : Int := 2 * 1024 * 1024
 
 structure U64Pair where

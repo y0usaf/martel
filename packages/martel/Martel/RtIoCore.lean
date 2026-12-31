@@ -305,10 +305,16 @@ def buildGetStdStream (rt : RtIds) (fd : Int) : IrFunc := mkFn .i64 do
     emitIncInline rt cur 1
     ret cur
     label lbl_default
+    let kept ← load .i64 slot 24
+    let lbl_make ← freshLbl
+    brCmpImm .eq kept 0 lbl_make
+    ret kept
+    label lbl_make
     let fdv ← cI64 fd
     let z ← cI64 0
     let h ← call rt.allocHandle #[fdv, z]
     let st ← call rt.ioMakeStream #[h]
+    store .i64 slot 24 st
     ret st
     pure #[]
 
