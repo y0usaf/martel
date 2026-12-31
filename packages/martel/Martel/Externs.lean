@@ -257,6 +257,8 @@ inductive PosixOp where
   | dynamic
   | signal
   | findByte
+  | load (kind : LoadKind)
+  | store (kind : StoreKind)
   deriving Inhabited
 
 inductive ExternKind where
@@ -392,6 +394,14 @@ def externTable : Array ExternDesc := #[
   { name := "Posix.read", minArity := 3, kind := .posix (.sys 0 0 false) },
   { name := "Posix.write", minArity := 3, kind := .posix (.sys 1 0 false) },
   { name := "Posix.memrchr", minArity := 3, kind := .posix (.findByte) },
+  { name := "Posix.load8", minArity := 1, kind := .posix (.load .u8) },
+  { name := "Posix.load16", minArity := 1, kind := .posix (.load .u16) },
+  { name := "Posix.load32", minArity := 1, kind := .posix (.load .u32) },
+  { name := "Posix.load64", minArity := 1, kind := .posix (.load .i64) },
+  { name := "Posix.store8", minArity := 2, kind := .posix (.store .u8) },
+  { name := "Posix.store16", minArity := 2, kind := .posix (.store .u16) },
+  { name := "Posix.store32", minArity := 2, kind := .posix (.store .u32) },
+  { name := "Posix.store64", minArity := 2, kind := .posix (.store .i64) },
   { name := "Posix.memfd", minArity := 2, kind := .posix (.sys 319 0 true) },
   { name := "IO.Process.Child.pid", minArity := 2, kind := .childPid },
   { name := "IO.Process.Child.kill", minArity := 2, kind := .rtCall .ioChildKill #[1] },
@@ -753,6 +763,10 @@ def emitPosix (op : PosixOp) (args : Array VReg) : BldM VReg := do
     mov out at_
     label lblDone
     pure out
+  | .load kind => load kind (arrGetD args 0 VReg.none) 0
+  | .store kind =>
+    store kind (arrGetD args 0 VReg.none) 0 (arrGetD args 1 VReg.none)
+    cI64 1
 
 def emitExternCall (funName : String) (args : Array VReg) (rt : RtIds) :
     BldM (Except String VReg) := do
