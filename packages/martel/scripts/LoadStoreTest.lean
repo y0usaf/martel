@@ -42,6 +42,14 @@ def refused (t : Tools) (name extern_ : String) : IO (Option String) := do
   | .error e =>
     return if e.startsWith "martel:" && e.contains s!"unsupported Lean extern: {extern_}" then none else some e
 
+def unusedLoad (t : Tools) : IO (Option String) := do
+  let source := "@[extern \"w\"] opaque Posix.load8 (addr : USize) : BaseIO UInt64\n\
+    def main : IO Unit := do\n  let _ ← Posix.load8 0\n  IO.println \"skipped\"\n"
+  if let .error e ← build t "Unused" source then return some e
+  let out ← run t (t.dir / "Unused").toString #[]
+  return if out.exitCode != 0 && !out.stdout.contains "skipped" then none
+    else some s!"a load of address 0 did not happen: exit {out.exitCode} {out.stdout}"
+
 def program (t : Tools) (source : String) : IO (Option String) := do
   if let .error e ← build t "LoadStore" source then return some e
   let input := ByteArray.mk ((Array.range 48).map fun i => UInt8.ofNat (0x81 + 5 * i))
@@ -72,7 +80,8 @@ def main (args : List String) : IO UInt32 := do
   let source ← IO.FS.readFile (here / "packages" / "martel" / "scripts" / "loadstore" / "LoadStore.lean")
   let t : Tools := { martel := (bin / "martel").toString, exporter := (bin / "martel-ir-export").toString, dir }
   let tests : List (String × IO (Option String)) :=
-    [("program", program t source), ("width 3 does not compile", refused t "Three" "Posix.load3"),
+    [("program", program t source), ("a load whose value is unused still reads", unusedLoad t),
+      ("width 3 does not compile", refused t "Three" "Posix.load3"),
       ("a width chosen at run time does not compile", refused t "Dynamic" "Posix.load")]
   let mut failed := 0
   for (name, test) in tests do

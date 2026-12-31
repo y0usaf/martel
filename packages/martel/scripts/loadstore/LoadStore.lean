@@ -127,6 +127,38 @@ def handover (at_ : USize) (rounds : Nat) : IO Nat := do
   let _ ← IO.wait producer
   pure bad
 
+def atTheEdge : IO Nat := do
+  let m ← Posix.syscall6 9 0 8192 3 0x22 (0 - 1) 0
+  if m == 0 - 1 then return 1
+  if (← Posix.syscall6 10 (m + 4096) 4096 0 0 0 0) != 0 then return 1
+  let mut bad := 0
+  for w in widths do
+    let last := m + USize.ofNat (4096 - w.bytes)
+    store last 0xa5a5a5a5a5a5a5a5 w
+    if (← load last w) != little (fun _ => 0xa5) 0 w.bytes then bad := bad + 1
+  pure bad
+
+def side (at_ mine theirs : USize) (w : Width) (mask : UInt64) (rounds : Nat) : IO Nat := do
+  Posix.store8 mine 1
+  for _ in [0:2 ^ 40] do
+    if (← Posix.load8 theirs) != 0 then break
+  let mut bad := 0
+  for i in [0:rounds] do
+    let v := UInt64.ofNat i &&& mask
+    store at_ v w
+    if (← load at_ w) != v then bad := bad + 1
+  pure bad
+
+def neighbours (at_ : USize) (w : Width) (mask : UInt64) (rounds : Nat) : IO Nat := do
+  Posix.store64 at_ 0
+  Posix.store64 (at_ + 8) 0
+  Posix.store8 (at_ + 64) 0
+  Posix.store8 (at_ + 128) 0
+  let other ← IO.asTask (prio := .dedicated)
+    (side (at_ + USize.ofNat w.bytes) (at_ + 128) (at_ + 64) w mask rounds)
+  let mine ← side at_ (at_ + 64) (at_ + 128) w mask rounds
+  pure (mine + (← IO.ofExcept other.get))
+
 def peakKiB : IO Nat := do
   let status ← IO.FS.Handle.mk "/proc/self/status" .read
   let text := String.fromUTF8! (← status.read 4096)
@@ -153,6 +185,10 @@ def main : IO UInt32 := do
     ("loads of bytes the kernel wrote, every width at every offset", fromKernel at_),
     ("stores against a model, every byte after each", againstModel at_ 100000),
     ("primitives passed as values", asValues at_),
+    ("an access ending on the last mapped byte reads and writes nothing past it", atTheEdge),
+    ("a 1 byte store leaves its neighbour alone", neighbours (at_ + 4096) .w1 0xff 5000000),
+    ("a 2 byte store leaves its neighbour alone", neighbours (at_ + 4096) .w2 0xffff 5000000),
+    ("a 4 byte store leaves its neighbour alone", neighbours (at_ + 4096) .w4 0xffffffff 5000000),
     ("2 bytes are never torn", tearing (at_ + 4096) .w2 0xffff 5000000),
     ("4 bytes are never torn", tearing (at_ + 4096) .w4 0xffffffff 5000000),
     ("8 bytes are never torn", tearing (at_ + 4096) .w8 0xffffffffffffffff 5000000),

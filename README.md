@@ -81,7 +81,7 @@ lean --run packages/martel/scripts/TrustTest.lean packages/martel/.lake/build/bi
 
 ### Read and write raw memory
 
-A program may declare `Posix.load8`, `load16`, `load32` and `load64`, which take an address, and `Posix.store8`, `store16`, `store32` and `store64`, which take an address and a value. Each is one machine load or store of that many bytes, so there is no other width to ask for: `martel` refuses any other name. A load fills the upper bytes of its result with zero and a store writes the value's low bytes. Nothing checks the address. They are tested, not proven:
+A program may declare `Posix.load8`, `load16`, `load32` and `load64`, which take an address, and `Posix.store8`, `store16`, `store32` and `store64`, which take an address and a value. Each is one machine load or store of that many bytes, so there is no other width to ask for: `martel` refuses any other name. A load fills the upper bytes of its result with zero and a store writes the value's low bytes. A 2, 4 or 8 byte access is guaranteed to be whole only when its address is a multiple of that size; an unaligned one may be seen half done by another thread, a kernel or a device. Nothing checks the address. They are tested, not proven:
 
 ```bash
 lean --run packages/martel/scripts/LoadStoreTest.lean packages/martel/.lake/build/bin
