@@ -132,8 +132,10 @@ theorem oscEnd_stops_at_first (l : List UInt8) :
   · exact whole
 
 theorem osc_takes_only_clipboard (body : List UInt8) :
-    ((∃ text, osc body = .clipboard text) ∧ ascii "5522;" <+: body) ∨
-      (osc body = .ignored ∧ ¬ ascii "5522;" <+: body) := by
+    ((∃ text, osc body = .clipboard text) ∧ [53, 53, 50, 50, 59] <+: body) ∨
+      (osc body = .ignored ∧ ¬ [53, 53, 50, 50, 59] <+: body) := by
+  have key : ascii "5522;" = [53, 53, 50, 50, 59] := by decide +kernel
+  rw [← key]
   have sound : ∀ s l r : List UInt8, strip s l = some r → l = s ++ r := by
     intro s l r
     fun_induction strip s l <;> simp_all
@@ -150,7 +152,9 @@ theorem osc_takes_only_clipboard (body : List UInt8) :
     rw [← h, complete] at found
     cases found
 
-theorem osc_hands_over (text : String) : osc (ascii "5522;" ++ text.toUTF8.data.toList) = .clipboard text := by
+theorem osc_hands_over (text : String) : osc ([53, 53, 50, 50, 59] ++ text.toUTF8.data.toList) = .clipboard text := by
+  have key : ascii "5522;" = [53, 53, 50, 50, 59] := by decide +kernel
+  rw [← key]
   have complete : ∀ s r : List UInt8, strip s (s ++ r) = some r := by
     intro s r
     induction s <;> simp_all [strip]
