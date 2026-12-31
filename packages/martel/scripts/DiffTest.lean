@@ -1021,7 +1021,7 @@ def ioOne : M Tm := do
     return .s s!"(do let h ← IO.FS.Handle.mk \"{p}\" .{m}; say (Sh.sh (← h.read (USize.ofNat (" ++ nat ++ .s " % 9 + 1)))); say (Sh.sh (← h.read 100000))); "
   | 28 | 29 | 30 | 31 =>
     let a ← pick procs
-    return .s s!"(do let o ← IO.Process.output {a}; say (Sh.sh (o.exitCode, o.stdout, o.stderr.length))); "
+    return .s s!"(do (← IO.getStdout).flush; let o ← IO.Process.output {a}; say (Sh.sh (o.exitCode, o.stdout, o.stderr.length))); "
   | 32 =>
     return .s "(do let c ← IO.Process.spawn { cmd := \"cat\", stdin := .piped, stdout := .piped }; let (i, c) ← c.takeStdin; i.putStr " ++ str ++
       .s "; i.flush; let o ← IO.asTask (c.stdout.readToEnd); let _ := i; say (Sh.sh (← IO.ofExcept o.get)); say (Sh.sh (← c.wait))); "
