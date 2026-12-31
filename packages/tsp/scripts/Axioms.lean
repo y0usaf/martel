@@ -10,6 +10,10 @@ import Tsp
 #print axioms Tsp.Safe.bytes
 #print axioms Tsp.Flow.never_over
 #print axioms Tsp.Flow.take_needs_credit
+#print axioms Tsp.Flow.resume_is_idle
+#print axioms Tsp.Input.oscEnd_stops_at_first
+#print axioms Tsp.Input.osc_takes_only_clipboard
+#print axioms Tsp.Input.osc_hands_over
 #print axioms Tsp.Session.frame_needs_credit
 #print axioms Tsp.Session.silent_keeps_flow
 #print axioms Tsp.Tree.region_without
@@ -18,6 +22,7 @@ import Tsp
 #print axioms Tsp.App.page_apart
 #print axioms Tsp.App.same_mood_silent
 #print axioms Tsp.App.closing_names_it
+#print axioms Tsp.App.farewell_bytes
 #print axioms Tsp.App.no_page_silent
 #print axioms Tsp.App.ctrl_c_ends
 #print axioms Tsp.App.page_ack_stays

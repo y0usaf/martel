@@ -90,6 +90,79 @@ def osc (body : List UInt8) : Item :=
   | some rest => .clipboard (decodeText rest)
   | none => .ignored
 
+theorem oscEnd_stops_at_first (l : List UInt8) :
+    match oscEnd [] l with
+    | some (body, rest) => (l = body ++ 7 :: rest ∨ l = body ++ 27 :: 92 :: rest) ∧ 7 ∉ body ∧ ¬ [27, 92] <:+: body
+    | none => 7 ∉ l ∧ ¬ [27, 92] <:+: l := by
+  have from_ : ∀ acc l : List UInt8,
+      match oscEnd acc l with
+      | some (body, rest) => ∃ mid, body = acc.reverse ++ mid ∧
+          (l = mid ++ 7 :: rest ∨ l = mid ++ 27 :: 92 :: rest) ∧ 7 ∉ mid ∧ ¬ [27, 92] <:+: mid
+      | none => 7 ∉ l ∧ ¬ [27, 92] <:+: l := by
+    intro acc l
+    fun_induction oscEnd acc l with
+    | case1 => simp
+    | case2 acc rest => exact ⟨[], by simp⟩
+    | case3 acc rest => exact ⟨[], by simp⟩
+    | case4 => simp [List.infix_cons_iff]
+    | case5 acc b rest bell st lone ih =>
+      have apart : ∀ tail, [27, 92] <+: b :: tail → tail <+: rest → False := by
+        intro tail head within
+        rw [List.cons_prefix_cons] at head
+        obtain ⟨rfl, next⟩ := head
+        obtain ⟨more, rfl⟩ := next.trans within
+        exact st more rfl rfl
+      split at ih
+      · rename_i body after found
+        obtain ⟨mid, rfl, split_, quiet, unsplit⟩ := ih
+        refine ⟨b :: mid, by simp, ?_, ?_, ?_⟩
+        · rcases split_ with rfl | rfl <;> simp
+        · simp only [List.mem_cons, not_or]
+          exact ⟨fun h => bell h.symm, quiet⟩
+        · rw [List.infix_cons_iff, not_or]
+          refine ⟨fun head => apart mid head ?_, unsplit⟩
+          rcases split_ with rfl | rfl <;> exact List.prefix_append _ _
+      ·
+        simp only [List.mem_cons, List.infix_cons_iff, not_or]
+        exact ⟨⟨fun h => bell h.symm, ih.1⟩, fun head => apart rest head (List.prefix_refl _), ih.2⟩
+  have whole := from_ [] l
+  split at whole
+  · obtain ⟨mid, rfl, rest_⟩ := whole
+    exact rest_
+  · exact whole
+
+theorem osc_takes_only_clipboard (body : List UInt8) :
+    ((∃ text, osc body = .clipboard text) ∧ ascii "5522;" <+: body) ∨
+      (osc body = .ignored ∧ ¬ ascii "5522;" <+: body) := by
+  have sound : ∀ s l r : List UInt8, strip s l = some r → l = s ++ r := by
+    intro s l r
+    fun_induction strip s l <;> simp_all
+    assumption
+  have complete : ∀ s r : List UInt8, strip s (s ++ r) = some r := by
+    intro s r
+    induction s <;> simp_all [strip]
+  unfold osc
+  split
+  · rename_i rest found
+    exact .inl ⟨⟨_, rfl⟩, rest, (sound _ _ _ found).symm⟩
+  · rename_i found
+    refine .inr ⟨rfl, fun ⟨rest, h⟩ => ?_⟩
+    rw [← h, complete] at found
+    cases found
+
+theorem osc_hands_over (text : String) : osc (ascii "5522;" ++ text.toUTF8.data.toList) = .clipboard text := by
+  have complete : ∀ s r : List UInt8, strip s (s ++ r) = some r := by
+    intro s r
+    induction s <;> simp_all [strip]
+  unfold osc
+  rw [complete]
+  have same : text.toUTF8.data.toList.toByteArray = text.toUTF8 := by
+    apply ByteArray.ext
+    simp
+  unfold decodeText
+  simp only [same]
+  simp [String.fromUTF8?, text.isValidUTF8, String.fromUTF8]
+
 def withMods (k : Key) (m : Nat) : Key :=
   let m := m - 1
   { k with

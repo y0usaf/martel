@@ -241,6 +241,12 @@ def farewell (inline pasteEvents : Bool) : ByteArray :=
   let off := if pasteEvents then "\x1b[?5522l\x1b[<u\x1b[?2004l" else "\x1b[<u\x1b[?2004l"
   clear.toUTF8 ++ closing surface ++ off.toUTF8
 
+theorem farewell_bytes (inline pasteEvents : Bool) :
+    farewell inline pasteEvents = ((if inline then "\x1b]7501;state=clear\x1b\\" else "") ++
+      "\x1b_tsp;x;{\"id\":\"app\",\"keep\":false}\x1b\\" ++
+      (if pasteEvents then "\x1b[?5522l" else "") ++ "\x1b[<u\x1b[?2004l").toUTF8 := by
+  cases inline <;> cases pasteEvents <;> decide +kernel
+
 def run {σ : Type} (app : App σ) (init : IO σ) : IO (Option σ) := do
   let some link ← connect app.name | return none
   try

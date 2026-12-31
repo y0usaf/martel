@@ -22,6 +22,10 @@ def take (f : Flow) : Option (Nat × Flow) :=
 def ack (f : Flow) (s : Nat) : Flow :=
   { f with acked := max f.acked (min s f.sent), ok := by have := f.ok; omega }
 
+theorem resume_is_idle (credits after : Nat) :
+    (resume credits after).inFlight = 0 ∧ (resume credits after).sent = after ∧ (resume credits after).credits = credits :=
+  ⟨Nat.sub_self after, rfl, rfl⟩
+
 theorem never_over (f : Flow) : f.inFlight ≤ f.credits := by
   have := f.ok
   unfold inFlight
