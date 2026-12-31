@@ -23,8 +23,9 @@ structure OpenFile where
   deriving Inhabited
 
 structure Kernel where
-  paths : Array (String × Node) := #[("/", .dir), ("/work", .dir), ("/proc", .dir), ("/proc/self", .dir)]
-  contents : Array ByteArray := #[]
+  paths : Array (String × Node) :=
+    #[("/", .dir), ("/work", .dir), ("/proc", .dir), ("/proc/self", .dir), ("/proc/self/status", .file 0)]
+  contents : Array ByteArray := #["Name:\tmartel\nVmRSS:\t    1000 kB\n".toUTF8]
   files : Array OpenFile := #[]
   stdin : ByteArray := ByteArray.empty
   stdinAt : Nat := 0
@@ -88,8 +89,6 @@ def statBytes (k : Kernel) (node : Option Node) : ByteArray :=
     | none => (0o10600, 0)
   leBytes 8 1 ++ leBytes 8 1 ++ leBytes 8 1 ++ leBytes 4 mode ++ leBytes 20 0 ++ leBytes 8 size ++ leBytes 88 0
 
-def Kernel.procStatus : ByteArray := "Name:\tmartel\nVmRSS:\t    1000 kB\n".toUTF8
-
 def freeNumber (files : Array OpenFile) (n : Nat) : Nat → Nat
   | 0 => n
   | f + 1 => if files.any (·.number == n) then freeNumber files (n + 1) f else n
@@ -100,24 +99,21 @@ def Kernel.open_ (k : Kernel) (path : String) (flags : Nat) : Word × Kernel :=
   let give (k : Kernel) (path : String) (node : Option Node) : Word × Kernel :=
     let number := freeNumber k.files 3 k.files.size
     (number.toUInt64, { k with files := k.files.push { number, path, node, offset := 0, read := access != 1, write := access != 0, append := has 0o2000 } })
-  if path == "/proc/self/status" then
-    let id := k.contents.size
-    give { k with contents := k.contents.push Kernel.procStatus } path (some (.file id))
-  else match k.check path with
-    | .error e => (errno e, k)
-    | .ok (full, some .dir) =>
-      if has 0o100 && has 0o200 then (errno 17, k) else if access != 0 || has 0o100 then (errno 21, k) else give k full (some .dir)
-    | .ok (full, some (.file id)) =>
-      if has 0o100 && has 0o200 then (errno 17, k)
-      else if has 0o200000 then (errno 20, k)
-      else if has 0o1000 && access != 0 then give { k with contents := aset k.contents id ByteArray.empty } full (some (.file id))
-      else give k full (some (.file id))
-    | .ok (full, none) =>
-      if path.endsWith "/" && has 0o100 then (errno 21, k)
-      else if has 0o100 then
-        let id := k.contents.size
-        give { k with contents := k.contents.push ByteArray.empty, paths := k.paths.push (full, .file id) } full (some (.file id))
-      else (errno 2, k)
+  match k.check path with
+  | .error e => (errno e, k)
+  | .ok (full, some .dir) =>
+    if has 0o100 && has 0o200 then (errno 17, k) else if access != 0 || has 0o100 then (errno 21, k) else give k full (some .dir)
+  | .ok (full, some (.file id)) =>
+    if has 0o100 && has 0o200 then (errno 17, k)
+    else if has 0o200000 then (errno 20, k)
+    else if has 0o1000 && access != 0 then give { k with contents := aset k.contents id ByteArray.empty } full (some (.file id))
+    else give k full (some (.file id))
+  | .ok (full, none) =>
+    if path.endsWith "/" && has 0o100 then (errno 21, k)
+    else if has 0o100 then
+      let id := k.contents.size
+      give { k with contents := k.contents.push ByteArray.empty, paths := k.paths.push (full, .file id) } full (some (.file id))
+    else (errno 2, k)
 
 def writeAt (old new : ByteArray) (at_ : Nat) : ByteArray :=
   let old := if old.size < at_ then old ++ leBytes (at_ - old.size) 0 else old

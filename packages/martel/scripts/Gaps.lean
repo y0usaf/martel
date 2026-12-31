@@ -1037,7 +1037,6 @@ unproven Martel.SemanticsRun.Kernel.check
 unproven Martel.SemanticsRun.Kernel.lookup
 unproven Martel.SemanticsRun.Kernel.modifyFile
 unproven Martel.SemanticsRun.Kernel.open_
-unproven Martel.SemanticsRun.Kernel.procStatus
 unproven Martel.SemanticsRun.Kernel.read
 unproven Martel.SemanticsRun.Kernel.syscall
 unproven Martel.SemanticsRun.Kernel.write
