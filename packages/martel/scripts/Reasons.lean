@@ -106,7 +106,10 @@ unproven Martel.LeanIr.buildWait | runtime code martel emits: poll, with a sweep
 unproven Martel.LeanIr.emitSpanBits | emitSpanBits_computes in Martel/Semantics/Heap.lean proves which bits the emitted instructions give
 unproven Martel.LeanIr.emitWholePages | emitWholePages_computes in Martel/Semantics/Heap.lean proves which bits the emitted instructions give
 unproven Martel.LeanIr.emitSpare | emitSpare_computes and spare_isSet in Martel/Semantics/Heap.lean prove that only pages without a used unit are given back
-unproven Martel.LeanIr.emitPathByte | emitPathByte_inside in Martel/Semantics/Search.lean proves that the emitted instructions write no byte outside the buffer
+unproven Martel.LeanIr.takeRoom | takeRoom_reserves in Martel/Semantics/Search.lean proves that it reserves at least the bytes its type names; the address is private to Martel/PathBuf.lean, so nothing else can write through it
+unproven Martel.LeanIr.emitPathByte | path_bytes_stay_in_their_room in Martel/Semantics/Search.lean proves that its one store lands inside what takeRoom reserved. Only tests hold that the search puts the right bytes in the right order, and that its path ends with a zero byte
+unproven Martel.LeanIr.emitExec | execve, then /bin/sh for a file without a #! line; scripts/cases/ScriptIO.lean and PathSearchIO.lean compare it with stock Lean
+unproven Martel.LeanIr.emitPathExec | emitPathExec_writes_elsewhere in Martel/Semantics/Search.lean proves that its stores go to the argument list and to eight bytes of their own; that Linux only reads the path is trusted
 unproven Martel.LeanIr.pathBytes | a number: the bytes of the longest path Linux takes, its end included
 unproven Martel.LeanIr.bssChunks | where the runtime keeps its first chunk
 unproven Martel.LeanIr.bssSearch | where the runtime keeps the place its next search starts

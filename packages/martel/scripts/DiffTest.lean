@@ -1217,7 +1217,7 @@ def rss : IO Nat := do
 def renderFile (ps : Array (Nat × Bool × String)) : String :=
   let body := ps.foldl (fun s (_, _, x) => s ++ x) prelude
   let arms := ps.foldl (fun s (k, io, _) => s ++ s!"  | \"{k}\" => drive {io} P{k}.run\n") ""
-  body ++ "\ndef main (args : List String) : IO UInt32 := do\n  IO.eprintln \"DTMAIN\"\n  match args.headD \"\" with\n" ++ arms ++ "  | _ => return 99\n  return 7\n"
+  body ++ "\ndef main (args : List String) : IO UInt32 := do\n  try IO.eprintln \"DTMAIN\" catch _ => pure ()\n  match args.headD \"\" with\n" ++ arms ++ "  | _ => return 99\n  return 7\n"
 
 structure Cfg where
   martel : String

@@ -47,4 +47,6 @@ import Martel.Semantics.Search
 #print axioms Martel.Semantics.Heap.spanBits_isSet
 #print axioms Martel.Semantics.Heap.emitSpare_computes
 #print axioms Martel.Semantics.Heap.spare_isSet
-#print axioms Martel.Semantics.Search.emitPathByte_inside
+#print axioms Martel.Semantics.Search.takeRoom_reserves
+#print axioms Martel.Semantics.Search.path_bytes_stay_in_their_room
+#print axioms Martel.Semantics.Search.emitPathExec_writes_elsewhere

@@ -13,6 +13,7 @@ import Martel.Allocate
 import Martel.X86
 import Martel.Elf
 import Martel.Builder
+import Martel.PathBuf
 import Martel.RtAlloc
 import Martel.RtNum
 import Martel.RtBignum

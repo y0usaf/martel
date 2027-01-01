@@ -123,7 +123,15 @@ cd ../../..
 /tmp/difftest --work /tmp/difftest-work shrink 526
 ```
 
-Known differences from stock Lean: `martel` rejects programs that use runtime calls it lacks (for example `Array.swapIfInBounds` and `Float.toString`); it evaluates top-level constants on first use instead of before `main`; it writes stdout unbuffered; `IO.FS.Handle.read` on a pipe may return fewer bytes than asked for before end of file; a file path containing a NUL byte is cut at that byte instead of being refused; child processes get the default `SIGPIPE` action instead of inheriting an ignored one; and after a `PATH` folder of 4,096 letters or more that is not the last, a command is not also looked for in the current folder.
+Known differences from stock Lean: `martel` rejects programs that use runtime calls it lacks (for example `Array.swapIfInBounds` and `Float.toString`); it evaluates top-level constants on first use instead of before `main`; it writes stdout unbuffered; `IO.FS.Handle.read` on a pipe may return fewer bytes than asked for before end of file; a file path containing a NUL byte is cut at that byte instead of being refused; child processes get the default `SIGPIPE` action instead of inheriting an ignored one; and starting programs differs in these cases:
+
+- After a `PATH` folder of 4,096 letters or more that is not the last, a command is not also looked for in the current folder.
+- Without a `PATH`, a command is looked for in `/bin` and `/usr/bin`. Stock Lean uses the list built into the C library, which some systems extend.
+- Stock Lean ignores what follows a NUL byte in a command name. Here a `/` after it still turns off the search in `PATH`, and its letters still count towards the 4,096. In the message of a failed start, a command or folder name is printed whole instead of up to the NUL byte.
+- In stock Lean a failed start prints once more what the program had written to stdout but not flushed, unless the child's stdout is discarded. Here it does not.
+- A failed start whose stderr is a closed pipe ends with 141 instead of 255, because of `SIGPIPE`.
+- When a start fails because too many files are open or no process can be made, the pipes made for it are closed; stock Lean leaves them open.
+- In a program started with stdin, stdout and stderr all closed, starting programs works; stock Lean's child aborts with 134.
 
 ### Check register assignment against the meaning of `martel`'s instructions
 

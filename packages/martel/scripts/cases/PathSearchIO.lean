@@ -11,6 +11,9 @@ def run (_ : Nat) : IO String := do
   r := r ++ (← out "tool" ["/none", s!"/{long 5000}:"])
   for n in [4000, 4100, 4200, 8000] do
     r := r ++ (← out "echo" [s!"/{long n}:{path}"] #["hi"])
+  let here := (← IO.currentDir).toString
+  for n in [4095, 4096] do
+    r := r ++ (← out "tool" ["".pushn '/' (n - here.length - 5) ++ here])
   r := r ++ (← out (long 5000) [path])
   r := r ++ (← out s!"./{long 100000}" [path])
   return r

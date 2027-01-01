@@ -1,4 +1,4 @@
-import Martel.Builder
+import Martel.PathBuf
 
 set_option maxRecDepth 4096
 
@@ -108,9 +108,7 @@ def emitWriteStopStatus (status_path : VReg) (pid : VReg) : BldM Unit := do
   let _ ← syscall 3 #[fd]
   label lbl_done
 
-def emitChildFail (execPipe : VReg) (pre : UInt32) (preLen : Nat) (what : VReg) (post : UInt32) : BldM Unit := do
-    let w ← load .u32 execPipe 4
-    let _ ← syscall 3 #[w]
+def emitChildFail (pre : UInt32) (preLen : Nat) (what : VReg) (post : UInt32) : BldM Unit := do
     let fd ← cI64 2
     let p0 ← leaRodata pre
     let n0 ← cI64 preLen
@@ -133,12 +131,6 @@ def emitChildFail (execPipe : VReg) (pre : UInt32) (preLen : Nat) (what : VReg) 
     let c255 ← cI64 255
     let _ ← syscall 231 #[c255]
 
-def pathBytes : Nat := 4096
-
-def emitPathByte (buf at_ byte : VReg) (full : UInt32) : BldM Unit := do
-  brCmpImm .uge at_ pathBytes full
-  storeIdx .u8 buf at_ 1 0 byte
-
 def buildProcessSpawn (rt : RtIds) (ro : RodataPool) : IrFunc × RodataPool :=
   Id.run do
   let mut ro := ro
@@ -146,7 +138,7 @@ def buildProcessSpawn (rt : RtIds) (ro : RodataPool) : IrFunc × RodataPool :=
   ro := ro'
   let (path_env_key, ro') := ro.internCStr "PATH"
   ro := ro'
-  let (def_path, ro') := ro.internCStr "/usr/local/bin:/usr/bin:/bin"
+  let (def_path, ro') := ro.internCStr "/bin:/usr/bin"
   ro := ro'
   let (chdir_msg, ro') := ro.internCStr "could not change directory to "
   ro := ro'
@@ -319,77 +311,42 @@ def buildProcessSpawn (rt : RtIds) (ro : RodataPool) : IrFunc × RodataPool :=
       storeIdx .i64 child_envp to_ 8 0 z
       jmp lbl_item
       label lbl_items
-      let exec (path : VReg) : BldM VReg := do
-        let rc ← syscall 59 #[path, argv_ptr, child_envp]
-        let lbl_ran ← freshLbl
-        brCmpImm .ne rc (-8) lbl_ran
-        let sh_off ← allocStack 8
-        let sh ← stackAddr sh_off
-        let sh_text ← cI64 0x68732f6e69622f
-        store .i64 sh 0 sh_text
-        store .i64 argv_buf 0 sh
-        store .i64 argv_buf 8 path
-        let sh_rc ← syscall 59 #[sh, argv_buf, child_envp]
-        mov rc sh_rc
-        store .i64 argv_buf 8 cmd_cstr
-        label lbl_ran
-        pure rc
-      let pipes_off ← allocStack 32
+      let pipes_off ← allocStack 24
       let in_p ← stackAddr pipes_off
       let out_p ← stackAddr (pipes_off + 8)
       let err_p ← stackAddr (pipes_off + 16)
-      let exec_p ← stackAddr (pipes_off + 24)
       let neg1 ← cI64 (-1)
-      store .u32 in_p 0 neg1
-      store .u32 in_p 4 neg1
-      store .u32 out_p 0 neg1
-      store .u32 out_p 4 neg1
-      store .u32 err_p 0 neg1
-      store .u32 err_p 4 neg1
+      for ends in #[in_p, out_p, err_p] do store .i64 ends 0 neg1
       let o_cloexec ← cI64 0x80000
-      let _ ← syscall 293 #[exec_p, o_cloexec]
-      let lbl_p1 ← freshLbl
-      brCmpImm .ne in_mode 0 lbl_p1
-      let _ ← syscall 293 #[in_p, o_cloexec]
-      label lbl_p1
-      let lbl_p2 ← freshLbl
-      brCmpImm .ne out_mode 0 lbl_p2
-      let _ ← syscall 293 #[out_p, o_cloexec]
-      label lbl_p2
-      let lbl_p3 ← freshLbl
-      brCmpImm .ne err_mode 0 lbl_p3
-      let _ ← syscall 293 #[err_p, o_cloexec]
-      label lbl_p3
-      let pid ← syscall 57 #[]
+      let dirfd ← cI64 (-100)
+      let dn_ptr ← leaRodata dev_null
+      let o_path_cloexec ← cI64 0x280000
+      let lbl_std ← freshLbl
+      label lbl_std
+      let held ← syscall 257 #[dirfd, dn_ptr, o_path_cloexec, z]
+      brCmpImm .ule held 2 lbl_std
+      let _ ← syscall 3 #[held]
+      let pid ← allocI64
       let lbl_child ← freshLbl
+      let lbl_parent ← freshLbl
       let lbl_fork_err ← freshLbl
+      for (mode, ends) in #[(in_mode, in_p), (out_mode, out_p), (err_mode, err_p)] do
+        let lbl_skip ← freshLbl
+        brCmpImm .ne mode 0 lbl_skip
+        let rc ← syscall 293 #[ends, o_cloexec]
+        mov pid rc
+        brCmpImm .lt rc 0 lbl_parent
+        label lbl_skip
+      let forked ← syscall 57 #[]
+      mov pid forked
       brCmpImm .eq pid 0 lbl_child
+      label lbl_parent
       callVoid rt.free #[child_envp]
       callVoid rt.free #[argv_buf]
       brCmpImm .lt pid 0 lbl_fork_err
-      let ep_r ← load .u32 exec_p 0
-      let ep_w ← load .u32 exec_p 4
-      let _ ← syscall 3 #[ep_w]
-      let lbl_ci ← freshLbl
-      brCmpImm .ne in_mode 0 lbl_ci
-      let ip_r ← load .u32 in_p 0
-      let _ ← syscall 3 #[ip_r]
-      label lbl_ci
-      let lbl_co ← freshLbl
-      brCmpImm .ne out_mode 0 lbl_co
-      let op_w ← load .u32 out_p 4
-      let _ ← syscall 3 #[op_w]
-      label lbl_co
-      let lbl_ce ← freshLbl
-      brCmpImm .ne err_mode 0 lbl_ce
-      let er_w ← load .u32 err_p 4
-      let _ ← syscall 3 #[er_w]
-      label lbl_ce
-      let err_no_off ← allocStack 8
-      let err_no_ptr ← stackAddr err_no_off
-      let c4 ← cI64 4
-      let _ ← syscall 0 #[ep_r, err_no_ptr, c4]
-      let _ ← syscall 3 #[ep_r]
+      for (ends, half) in #[(in_p, 0), (out_p, 4), (err_p, 4)] do
+        let fd ← load .u32 ends half
+        let _ ← syscall 3 #[fd]
       let h_in ← cI64 1
       let lbl_hi ← freshLbl
       brCmpImm .ne in_mode 0 lbl_hi
@@ -431,8 +388,6 @@ def buildProcessSpawn (rt : RtIds) (ro : RodataPool) : IrFunc × RodataPool :=
       let sp_act_off ← allocStack 32
       let sp_act ← stackAddr sp_act_off
       emitSetSig sp_act 13 0
-      let cep_r ← load .u32 exec_p 0
-      let _ ← syscall 3 #[cep_r]
       let lbl_no_sid ← freshLbl
       brCmpImm .eq setsid_flag 0 lbl_no_sid
       let _ ← syscall 112 #[]
@@ -440,8 +395,6 @@ def buildProcessSpawn (rt : RtIds) (ro : RodataPool) : IrFunc × RodataPool :=
       let fd0 ← cI64 0
       let fd1 ← cI64 1
       let fd2 ← cI64 2
-      let dirfd ← cI64 (-100)
-      let dn_ptr ← leaRodata dev_null
       let lbl_in_done ← freshLbl
       let lbl_in_null ← freshLbl
       brCmpImm .eq in_mode 1 lbl_in_done
@@ -486,7 +439,7 @@ def buildProcessSpawn (rt : RtIds) (ro : RodataPool) : IrFunc × RodataPool :=
       let cwd_c ← ibinImm .add cwd_s 32
       let cwd_rc ← syscall 80 #[cwd_c]
       brCmpImm .eq cwd_rc 0 lbl_no_cwd
-      emitChildFail exec_p chdir_msg 30 cwd_s newline
+      emitChildFail chdir_msg 30 cwd_s newline
       label lbl_no_cwd
       let cmd_msz ← load .i64 cmd_str 8
       let cmd_len ← ibinImm .sub cmd_msz 1
@@ -507,13 +460,10 @@ def buildProcessSpawn (rt : RtIds) (ro : RodataPool) : IrFunc × RodataPool :=
       mov si si1
       jmp lbl_sl
       label lbl_sd
-      let last_eno ← cI64 2
       let lbl_path_search ← freshLbl
       let lbl_exec_fail ← freshLbl
       brCmpImm .eq has_slash 0 lbl_path_search
-      let erc ← exec cmd_cstr
-      let eno_d ← ibin .sub z erc
-      mov last_eno eno_d
+      let _ ← emitExec argv_buf argv_ptr child_envp cmd_cstr cmd_cstr
       jmp lbl_exec_fail
       label lbl_path_search
       let path_val ← leaRodata def_path
@@ -536,8 +486,7 @@ def buildProcessSpawn (rt : RtIds) (ro : RodataPool) : IrFunc × RodataPool :=
       mov pe_i pe_i1
       jmp lbl_pe
       label lbl_ped
-      let cand_off ← allocStack pathBytes.toUInt32
-      let cand ← stackAddr cand_off
+      let cand ← takeRoom pathBytes
       let pp ← allocI64
       mov pp path_val
       let lbl_dir_loop ← freshLbl
@@ -580,10 +529,9 @@ def buildProcessSpawn (rt : RtIds) (ro : RodataPool) : IrFunc × RodataPool :=
       label lbl_ccd
       let end_off ← ibin .add woff cmd_len
       emitPathByte cand end_off z lbl_keep_eno
-      let erc2 ← exec cand
-      let eno2 ← ibin .sub z erc2
-      brCmpImm .ne eno2 13 lbl_keep_eno
-      mov last_eno eno2
+      let rc ← emitPathExec argv_buf argv_ptr child_envp cmd_cstr cand
+      for go_on in #[2, 13, 19, 20, 36, 110, 116] do brCmpImm .eq rc (-go_on) lbl_keep_eno
+      jmp lbl_exec_fail
       label lbl_keep_eno
       let end_ch ← loadIdx .u8 pp dlen 1 0
       brCmpImm .eq end_ch 0 lbl_exec_fail
@@ -591,11 +539,15 @@ def buildProcessSpawn (rt : RtIds) (ro : RodataPool) : IrFunc × RodataPool :=
       mov pp pp_next
       jmp lbl_dir_loop
       label lbl_exec_fail
-      emitChildFail exec_p exec_msg 36 cmd_str exec_end
+      emitChildFail exec_msg 36 cmd_str exec_end
       label lbl_fork_err
+      for ends in #[in_p, out_p, err_p] do
+        for half in #[0, 4] do
+          let fd ← load .u32 ends half
+          let _ ← syscall 3 #[fd]
       let eno_f ← ibin .sub z pid
-      let err_f ← call rt.ioErrnoErr #[eno_f, cmd_str]
       let c1_sc ← cI64 1
+      let err_f ← call rt.ioErrnoErr #[eno_f, c1_sc]
       callVoid rt.dec #[sargs, c1_sc]
       ret err_f
       pure #[(sargs, .i64)]
