@@ -123,7 +123,7 @@ cd ../../..
 /tmp/difftest --work /tmp/difftest-work shrink 526
 ```
 
-Known differences from stock Lean: `martel` rejects programs that use runtime calls it lacks (for example `Array.swapIfInBounds` and `Float.toString`); it evaluates top-level constants on first use instead of before `main`; it writes stdout unbuffered; `IO.FS.Handle.read` on a pipe may return fewer bytes than asked for before end of file; a file path containing a NUL byte is cut at that byte instead of being refused; and child processes get the default `SIGPIPE` action instead of inheriting an ignored one.
+Known differences from stock Lean: `martel` rejects programs that use runtime calls it lacks (for example `Array.swapIfInBounds` and `Float.toString`); it evaluates top-level constants on first use instead of before `main`; it writes stdout unbuffered; `IO.FS.Handle.read` on a pipe may return fewer bytes than asked for before end of file; a file path containing a NUL byte is cut at that byte instead of being refused; child processes get the default `SIGPIPE` action instead of inheriting an ignored one; and after a `PATH` folder of 4,096 letters or more that is not the last, a command is not also looked for in the current folder.
 
 ### Check register assignment against the meaning of `martel`'s instructions
 

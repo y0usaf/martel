@@ -6,6 +6,7 @@ import Martel.Semantics.Calls.Helpers
 import Martel.Semantics.Calls.Proven
 import Martel.Semantics.Refused
 import Martel.Semantics.Heap
+import Martel.Semantics.Search
 
 #print axioms Martel.Semantics.spill_across_call_runs
 #print axioms Martel.Semantics.separate_accepted
@@ -46,3 +47,4 @@ import Martel.Semantics.Heap
 #print axioms Martel.Semantics.Heap.spanBits_isSet
 #print axioms Martel.Semantics.Heap.emitSpare_computes
 #print axioms Martel.Semantics.Heap.spare_isSet
+#print axioms Martel.Semantics.Search.emitPathByte_inside

@@ -108,7 +108,9 @@ def emitWriteStopStatus (status_path : VReg) (pid : VReg) : BldM Unit := do
   let _ ← syscall 3 #[fd]
   label lbl_done
 
-def emitChildFail (pre : UInt32) (preLen : Nat) (what : VReg) (post : UInt32) : BldM Unit := do
+def emitChildFail (execPipe : VReg) (pre : UInt32) (preLen : Nat) (what : VReg) (post : UInt32) : BldM Unit := do
+    let w ← load .u32 execPipe 4
+    let _ ← syscall 3 #[w]
     let fd ← cI64 2
     let p0 ← leaRodata pre
     let n0 ← cI64 preLen
@@ -130,6 +132,12 @@ def emitChildFail (pre : UInt32) (preLen : Nat) (what : VReg) (post : UInt32) : 
     let _ ← syscall 1 #[fd, p2, n3]
     let c255 ← cI64 255
     let _ ← syscall 231 #[c255]
+
+def pathBytes : Nat := 4096
+
+def emitPathByte (buf at_ byte : VReg) (full : UInt32) : BldM Unit := do
+  brCmpImm .uge at_ pathBytes full
+  storeIdx .u8 buf at_ 1 0 byte
 
 def buildProcessSpawn (rt : RtIds) (ro : RodataPool) : IrFunc × RodataPool :=
   Id.run do
@@ -478,7 +486,7 @@ def buildProcessSpawn (rt : RtIds) (ro : RodataPool) : IrFunc × RodataPool :=
       let cwd_c ← ibinImm .add cwd_s 32
       let cwd_rc ← syscall 80 #[cwd_c]
       brCmpImm .eq cwd_rc 0 lbl_no_cwd
-      emitChildFail chdir_msg 30 cwd_s newline
+      emitChildFail exec_p chdir_msg 30 cwd_s newline
       label lbl_no_cwd
       let cmd_msz ← load .i64 cmd_str 8
       let cmd_len ← ibinImm .sub cmd_msz 1
@@ -528,14 +536,13 @@ def buildProcessSpawn (rt : RtIds) (ro : RodataPool) : IrFunc × RodataPool :=
       mov pe_i pe_i1
       jmp lbl_pe
       label lbl_ped
-      let cand_off ← allocStack 4096
+      let cand_off ← allocStack pathBytes.toUInt32
       let cand ← stackAddr cand_off
       let pp ← allocI64
       mov pp path_val
       let lbl_dir_loop ← freshLbl
       label lbl_dir_loop
-      let p0 ← load .u8 pp 0
-      brCmpImm .eq p0 0 lbl_exec_fail
+      let lbl_keep_eno ← freshLbl
       let dlen ← cI64 0
       let lbl_scan ← freshLbl
       let lbl_scand ← freshLbl
@@ -543,7 +550,9 @@ def buildProcessSpawn (rt : RtIds) (ro : RodataPool) : IrFunc × RodataPool :=
       let pc ← loadIdx .u8 pp dlen 1 0
       brCmpImm .eq pc 0 lbl_scand
       brCmpImm .eq pc 58 lbl_scand
-      storeIdx .u8 cand dlen 1 0 pc
+      let lbl_long ← freshLbl
+      emitPathByte cand dlen pc lbl_long
+      label lbl_long
       let dl1 ← ibinImm .add dlen 1
       mov dlen dl1
       jmp lbl_scan
@@ -553,7 +562,7 @@ def buildProcessSpawn (rt : RtIds) (ro : RodataPool) : IrFunc × RodataPool :=
       let lbl_noslash ← freshLbl
       brCmpImm .eq woff 0 lbl_noslash
       let c47 ← cI64 47
-      storeIdx .u8 cand woff 1 0 c47
+      emitPathByte cand woff c47 lbl_keep_eno
       let woff1 ← ibinImm .add woff 1
       mov woff woff1
       label lbl_noslash
@@ -564,16 +573,15 @@ def buildProcessSpawn (rt : RtIds) (ro : RodataPool) : IrFunc × RodataPool :=
       brCmp .uge ci cmd_len lbl_ccd
       let ch ← loadIdx .u8 cmd_cstr ci 1 0
       let dst_off ← ibin .add woff ci
-      storeIdx .u8 cand dst_off 1 0 ch
+      emitPathByte cand dst_off ch lbl_keep_eno
       let ci1 ← ibinImm .add ci 1
       mov ci ci1
       jmp lbl_cc
       label lbl_ccd
       let end_off ← ibin .add woff cmd_len
-      storeIdx .u8 cand end_off 1 0 z
+      emitPathByte cand end_off z lbl_keep_eno
       let erc2 ← exec cand
       let eno2 ← ibin .sub z erc2
-      let lbl_keep_eno ← freshLbl
       brCmpImm .ne eno2 13 lbl_keep_eno
       mov last_eno eno2
       label lbl_keep_eno
@@ -583,7 +591,7 @@ def buildProcessSpawn (rt : RtIds) (ro : RodataPool) : IrFunc × RodataPool :=
       mov pp pp_next
       jmp lbl_dir_loop
       label lbl_exec_fail
-      emitChildFail exec_msg 36 cmd_str exec_end
+      emitChildFail exec_p exec_msg 36 cmd_str exec_end
       label lbl_fork_err
       let eno_f ← ibin .sub z pid
       let err_f ← call rt.ioErrnoErr #[eno_f, cmd_str]

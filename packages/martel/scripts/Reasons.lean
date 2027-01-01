@@ -106,6 +106,8 @@ unproven Martel.LeanIr.buildWait | runtime code martel emits: poll, with a sweep
 unproven Martel.LeanIr.emitSpanBits | emitSpanBits_computes in Martel/Semantics/Heap.lean proves which bits the emitted instructions give
 unproven Martel.LeanIr.emitWholePages | emitWholePages_computes in Martel/Semantics/Heap.lean proves which bits the emitted instructions give
 unproven Martel.LeanIr.emitSpare | emitSpare_computes and spare_isSet in Martel/Semantics/Heap.lean prove that only pages without a used unit are given back
+unproven Martel.LeanIr.emitPathByte | emitPathByte_inside in Martel/Semantics/Search.lean proves that the emitted instructions write no byte outside the buffer
+unproven Martel.LeanIr.pathBytes | a number: the bytes of the longest path Linux takes, its end included
 unproven Martel.LeanIr.bssChunks | where the runtime keeps its first chunk
 unproven Martel.LeanIr.bssSearch | where the runtime keeps the place its next search starts
 unproven Martel.LeanIr.bssUnitsUsed | where the runtime counts the units in use
