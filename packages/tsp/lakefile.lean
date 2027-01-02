@@ -1,6 +1,8 @@
 import Lake
 open Lake DSL
 
+require jinki from ".." / ".." / ".." / "jinki"
+
 package tsp where
   leanOptions := #[
     ⟨`warningAsError, true⟩,

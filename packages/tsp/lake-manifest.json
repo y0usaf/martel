@@ -1,6 +1,14 @@
 {"version": "1.3.0",
  "packagesDir": ".lake/packages",
- "packages": [],
+ "packages":
+ [{"type": "path",
+   "scope": "",
+   "name": "jinki",
+   "manifestFile": "lake-manifest.json",
+   "inherited": false,
+   "dir": "../../../jinki",
+   "copy": false,
+   "configFile": "lakefile.lean"}],
  "name": "tsp",
  "lakeDir": ".lake",
  "fixedToolchain": false}
